@@ -10,8 +10,8 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { findCore, runExec } from "./core.ts";
-import { buildRequest, formatResult } from "./request.ts";
+import { findCore } from "./core.ts";
+import { buildRequest, formatResult, runExecRedacted } from "./request.ts";
 import { ApprovalModal, type ApprovalResult } from "./approval-modal.ts";
 
 // Exact strings required by the spec (broker-v1.md, T4 detail steps 2 and 4).
@@ -127,24 +127,25 @@ export default function (pi: ExtensionAPI) {
         sudoPassword: result.sudoPassword,
         timeoutSeconds: timeout_seconds,
       });
+      // Defense in depth: redact the secret values again before returning, and
+      // redact every error the run throws (R1-002). Tool args, content and
+      // details are persisted: none may hold a secret.
+      const secretValues = [
+        ...Object.values(result.values),
+        ...(result.sudoPassword ? [result.sudoPassword] : []),
+      ];
       // The tool signal kills the core child on abort.
       let resp;
       try {
-        resp = await runExec(bin, request, signal);
+        resp = await runExecRedacted(bin, request, secretValues, signal);
       } catch (err) {
         if (signal?.aborted) {
           // The command already started: it may have had partial effects.
           throw new Error("Cancelled: the command was stopped while running and may have partially run.");
         }
-        throw err;
+        throw err; // already redacted by runExecRedacted
       }
 
-      // Defense in depth: redact the secret values again before returning.
-      // Tool args, content and details are persisted: none may hold a secret.
-      const secretValues = [
-        ...Object.values(result.values),
-        ...(result.sudoPassword ? [result.sudoPassword] : []),
-      ];
       const text = formatResult(resp, secretValues);
       return { content: [{ type: "text", text }], details: {} };
     },

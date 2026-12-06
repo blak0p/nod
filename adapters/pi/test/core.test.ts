@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findCore, runExec } from "../src/core.ts";
+import { runExecRedacted } from "../src/request.ts";
 
 // The exact string required by the spec (broker-v1.md, T4 detail step 3).
 const NOT_FOUND =
@@ -108,6 +109,32 @@ test("runExec: an already-aborted signal rejects without running", async () => {
     () => runExec(join(dir, "missing"), { version: 1, command: "echo hi" }, ac.signal),
     /abort/i,
   );
+});
+
+test("R1-002: runExecRedacted redacts a secret printed by a non-JSON core error", async () => {
+  const fake = join(dir, "leaky-nod");
+  const secret = "L34KFAKESECRET"; // fake test value, not a credential
+  writeFileSync(
+    fake,
+    `#!/bin/sh\necho "leaked ${secret} value" >&2\nprintf 'not json'\n`,
+  );
+  chmodSync(fake, 0o755);
+  await assert.rejects(
+    () => runExecRedacted(fake, { version: 1, command: "true" }, [secret]),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.ok(!err.message.includes(secret), "secret leaked into the thrown error");
+      assert.ok(err.message.includes("[REDACTED]"), "redaction marker missing");
+      assert.match(err.message, /nod core exec produced no response/);
+      return true;
+    },
+  );
+});
+
+test("runExecRedacted: successful runs pass through unchanged", async () => {
+  const resp = await runExecRedacted(bin, { version: 1, command: "echo hi" }, ["unused"]);
+  assert.equal(resp.ok, true);
+  assert.match(resp.output, /hi/);
 });
 
 test("runExec: a missing core fails with the exact install hint", async () => {

@@ -4,8 +4,10 @@
 variables injected, or with sudo, after you approve it in the chat. The core
 binary runs the command and returns the output with every secret value replaced
 by `[REDACTED]`; this adapter redacts the values again before the agent sees
-them. Secret values are typed into masked fields (bullets only), are never
-stored, and never appear in the command text, the session file or the logs.
+them — including in any error thrown after the secrets are known (for example a
+core that prints a secret to stderr while failing). Secret values are typed
+into masked fields (bullets only), are never stored, and never appear in the
+command text, the session file or the logs.
 
 The logic lives in pure modules (`src/core.ts`, `src/request.ts`,
 `src/masked-input.ts`, `src/approval-modal.ts`) with no Pi imports, tested
@@ -49,6 +51,9 @@ opens in the chat, styled with your configured Pi theme:
 - It shows the exact, complete command (wrapped, never truncated), plus the
   cwd, the secret names and whether sudo is used. When sudo is set, a
   `runs as root` warning is shown.
+- Control characters in the command and in the secret names are shown escaped
+  (`\t`, `\n`, `\r`, `\xNN`), so the approved text cannot hide what actually
+  runs; the command sent to the core is unchanged.
 - One masked field per secret name (plus one for the sudo password): bullets
   only, never the value. `Tab`/`Up`/`Down` move between fields, `Enter` runs
   once every field is filled (it jumps to the first empty one otherwise).
