@@ -406,10 +406,29 @@ export class ApprovalModal {
     const { theme, wrap } = this.opts;
     const wrapWidth = Math.max(1, inner - 2); // two-space indent
     const middle: Row[] = [];
-    // Escape before wrapping so no raw control byte reaches any line (R1-001).
-    for (const line of wrap(escapeControlChars(this.opts.command), wrapWidth)) {
-      middle.push({ plain: `  ${line}` });
-    }
+    // T9: each \n of the command starts a new display row, marked with a
+    // muted ↵ at the end of the row before the break (so trailing newlines
+    // and empty lines stay visible). Split BEFORE escaping: every segment is
+    // then escaped (R1-001), so \r, \t and the other control characters stay
+    // escaped and no raw control byte — never a raw \r — reaches a row.
+    const segments = this.opts.command.split("\n");
+    segments.forEach((segment, i) => {
+      const lastSegment = i === segments.length - 1;
+      const wrapped = wrap(escapeControlChars(segment), wrapWidth);
+      wrapped.forEach((line, j) => {
+        if (!lastSegment && j === wrapped.length - 1) {
+          // End of a logical line: show the break as a muted ↵.
+          middle.push({
+            plain: `  ${line} ↵`,
+            // Composed from the plain text; frame() falls back to `plain`
+            // when the box is too narrow for the styled form.
+            style: () => `  ${line} ${theme.fg("muted", "↵")}`,
+          });
+        } else {
+          middle.push({ plain: `  ${line}` });
+        }
+      });
+    });
     middle.push({ plain: "" });
     middle.push({ plain: `cwd: ${this.opts.cwd}`, style: (t) => theme.fg("muted", t) });
     const secrets = this.opts.secretNames.length > 0

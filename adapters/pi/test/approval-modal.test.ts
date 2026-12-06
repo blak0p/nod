@@ -329,7 +329,12 @@ test("R1-001: control characters in the command render escaped, never raw", () =
   const rendered = strip(lines.join("\n"));
   assert.ok(rendered.includes("\\x1b[8m"), "escaped ESC form missing");
   assert.ok(rendered.includes("\\r"), "escaped CR form missing");
-  assert.ok(rendered.includes("\\n"), "escaped LF form missing");
+  // T9: \n is no longer the literal "\n" escape — it becomes a real row
+  // break marked with ↵ (the \r before it stays escaped).
+  assert.ok(rendered.includes("↵"), "line-break marker missing");
+  const rows = lines.map(strip);
+  assert.ok(rows.some((l) => l.includes("echo") && !l.includes("world")), "first logical line lost");
+  assert.ok(rows.some((l) => l.includes("world") && !l.includes("echo")), "second logical line lost");
 });
 
 test("R1-001: tabs and C1 control characters in commands and secret names render escaped", () => {
@@ -534,4 +539,104 @@ test("T8: chunked input mixing legacy and kitty sequences still works", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
   modal.handleInput("ab\x1b[9ucd\r"); // ab into field 1, kitty tab, cd into field 2, Enter
   assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "ab", OTHER: "cd" } }]);
+});
+
+// ---------------------------------------------------------------------------
+// T9: each command line on its own row (\n -> real break + muted ↵)
+// ---------------------------------------------------------------------------
+
+test("T9: each \\n of the command starts a new row and the break shows ↵", () => {
+  const { modal } = makeModal({ command: "echo one\necho two" });
+  const raw = modal.render(60);
+  const lines = raw.map(strip);
+  assert.ok(
+    !lines.some((l) => l.includes("echo one") && l.includes("echo two")),
+    "both lines glued into one row",
+  );
+  const first = lines.find((l) => l.includes("echo one")) ?? "";
+  const second = lines.find((l) => l.includes("echo two")) ?? "";
+  assert.ok(first.includes("↵"), "break marker missing at the end of the first line");
+  assert.ok(!second.includes("↵"), "last line must not carry a break marker");
+  // The ↵ mark is styled muted through the theme.
+  assert.ok(raw.join("\n").includes("<muted>↵</muted>"), "↵ not colored via theme");
+});
+
+test("T9: trailing newline and blank lines stay visible", () => {
+  const { modal } = makeModal({ command: "a\n\nb\n" });
+  const lines = modal.render(60).map(strip);
+  const aLine = lines.findIndex((l) => l.includes("a") && l.includes("↵"));
+  assert.ok(aLine !== -1, "first line with break marker missing");
+  // The empty second row keeps its own row: a lone ↵ row between "a ↵" and "b ↵".
+  const lone = lines.filter((l) => /^[│\s]*↵[│\s]*$/.test(l));
+  assert.ok(lone.length >= 1, "blank line with ↵ marker missing");
+  const bLine = lines.findIndex((l) => l.includes("b") && l.includes("↵"));
+  assert.ok(bLine > aLine, "'b ↵' must follow the blank row");
+  // The trailing \n leaves one empty row after "b ↵".
+  const after = lines.slice(bLine + 1);
+  assert.ok(
+    after.some((l) => /^[│\s]*$/.test(l)),
+    "trailing newline did not leave an empty row",
+  );
+});
+
+test("T9: a \\r\\n sequence shows as escaped \\r + ↵ + break, never a raw CR", () => {
+  const { modal } = makeModal({ command: "first\r\nsecond" });
+  const raw = modal.render(60);
+  const lines = raw.map(strip);
+  const first = lines.find((l) => l.includes("first")) ?? "";
+  assert.ok(first.includes("\\r"), "escaped \\r form missing");
+  assert.ok(first.includes("↵"), "break marker missing after the \\r");
+  assert.ok(!first.includes("second"), "second logical line must be on its own row");
+  assert.ok(lines.some((l) => l.includes("second") && !l.includes("↵")));
+  for (const line of raw) {
+    assert.ok(
+      !/[\x00-\x1f\x7f-\x9f]/.test(strip(line)),
+      `raw control byte in line: ${JSON.stringify(strip(line))}`,
+    );
+  }
+});
+
+test("T9: wrapped continuation rows keep the two-space indent", () => {
+  const { modal } = makeModal({ command: "word ".repeat(40).trim() });
+  const lines = modal.render(40).map(strip);
+  const wrapped = lines.filter((l) => l.includes("word"));
+  assert.ok(wrapped.length >= 2, "long line did not wrap");
+  for (const line of wrapped) {
+    assert.ok(line.startsWith("│  "), `continuation row not indented: ${JSON.stringify(line)}`);
+  }
+});
+
+test("T9: secret names stay fully escaped — a \\n inside never breaks a row", () => {
+  const { modal } = makeModal({ secretNames: ["BAD\nNAME"] });
+  const raw = modal.render(80);
+  const rendered = strip(raw.join("\n"));
+  assert.ok(rendered.includes("BAD\\nNAME"), "escaped newline in secret name missing");
+  for (const line of raw) {
+    assert.ok(
+      !/[\x00-\x1f\x7f-\x9f]/.test(strip(line)),
+      `raw control byte in line: ${JSON.stringify(strip(line))}`,
+    );
+  }
+});
+
+test("T9: scrolling reaches the last row of a 60-line command", () => {
+  const command = Array.from({ length: 60 }, (_, i) => `line-${String(i).padStart(2, "0")}`)
+    .join("\n");
+  const { modal } = makeModal({ command, secretNames: ["API_TOKEN"] });
+  const initial = strip(modal.render(60, 12).join("\n"));
+  assert.ok(initial.includes("line-00"), "first row visible initially");
+  assert.ok(!initial.includes("line-59"), "last row hidden initially");
+  let reached = false;
+  for (let i = 0; i < 25; i++) {
+    modal.handleInput("\x1b[6~"); // PageDown
+    const lines = modal.render(60, 12);
+    assert.ok(lines.length <= 12, `maxRows bound broken at step ${i}`);
+    const text = strip(lines.join("\n"));
+    assert.ok(text.includes("›"), "focused field must stay visible while scrolling");
+    if (text.includes("line-59")) {
+      reached = true;
+      break;
+    }
+  }
+  assert.ok(reached, "the last command row must be reachable by scrolling");
 });

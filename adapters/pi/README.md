@@ -51,9 +51,13 @@ opens in the chat, styled with your configured Pi theme:
 - It shows the exact, complete command (wrapped, never truncated), plus the
   cwd, the secret names and whether sudo is used. When sudo is set, a
   `runs as root` warning is shown.
-- Control characters in the command and in the secret names are shown escaped
-  (`\t`, `\n`, `\r`, `\xNN`), so the approved text cannot hide what actually
-  runs; the command sent to the core is unchanged.
+- Each line of a multi-line command gets its own row, marked with a muted `↵`
+  at the break, so trailing newlines and empty lines stay visible; each row is
+  still wrapped to the box width.
+- Other control characters in the command (`\t`, `\r`, `\xNN`, C1, DEL) and
+  all control characters in the secret names are shown escaped, so the
+  approved text cannot hide what actually runs (a raw `\r` could overwrite
+  earlier text); the command sent to the core is unchanged.
 - One masked field per secret name (plus one for the sudo password): bullets
   only, never the value. `Tab`/`Up`/`Down` move between fields, `Enter` runs
   once every field is filled (it jumps to the first empty one otherwise).
