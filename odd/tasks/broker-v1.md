@@ -33,6 +33,7 @@ Design decisions derived from verification (see Log L3):
 - T3 [S1,S7] core: sudo via askpass socket served once — inline — commit: fb5427d
 - T4 [S2,S3,S4,S5,S8,S10,S11,S12] Pi adapter: core detection, tool, approval, masked input, wiring — subagent (user asked: "podes usar sub agentes que quiero probar el modelo local que le puse") — commit: a7d46a3
 - T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — done: sudo whoami → root via modal; secret TEST_TOKEN injected (len 6) and redacted in stdout and stderr; session file holds no sudo_password or secret values
+- T7 [S3,S8,S9] fix review findings R1-001, R1-002, R3 chunked input, R3 test — subagent (local model) — commit: 40d2073
 - T6 [S2,S3,S10,S14] centered themed approval modal — subagent (local model) — commit: 727e90e (abort-while-running message changed by parent to a distinct "Cancelled: ...")
 
 ### T6 detail (centered approval modal, `adapters/pi/`)
@@ -70,6 +71,15 @@ Behavior:
 5. Masked prompt per secret name and one for sudo (S2): shows the name and `•` per character; Enter submits (empty value is not accepted), Escape cancels, Backspace deletes. Values live only in memory for the call.
 6. Spawn the core (`execFile`/`spawn` of `nod exec`), write the request JSON to stdin, parse the response. Before returning, redact the secret values again in the adapter (defense in depth). Result text: first line `ok (exit 0)` or `failed (exit N)` / `error: <error>`, then the output; `truncated` noted.
 7. Pure logic (request building, response formatting, redaction, masked-input state machine, core detection parsing) lives in modules with no Pi imports, tested with `node --test` (Node 26 runs .ts directly).
+
+### T7 detail (review findings on PR #2, `adapters/pi/`)
+
+From the native review of PR #2 (lineage review-17e4e57cbb2c92c3), fix:
+- R1-001: before rendering, escape C0/C1 control characters (U+0000-U+001F except none, U+007F, U+0080-U+009F) in the command and in every secret name shown in the modal, e.g. as `\x1b` style visible text (`\xNN`), so the approved text cannot differ from what runs. The value sent to the core stays unchanged. Tabs and newlines in the command are shown escaped too (`\t`, `\n`) so multi-line commands remain visible. Test: a command containing `\x1b[8m`, `\r` and `\n` renders with no raw control byte in any line and shows the escaped forms.
+- R1-002: every error the tool throws or returns after the secrets are known (including the non-JSON core output error from runExec) passes through the same redaction as successful output. Test with a fake core that prints a secret to stderr and invalid JSON to stdout: the error message contains `[REDACTED]`, never the value.
+- R3 chunked input: the modal must handle a multi-character chunk key by key: printable text goes to the focused field; an Enter, Tab or Esc inside the chunk acts as the modal key at that position (Enter submits or moves focus, Esc denies). Bracketed paste (`\x1b[200~...\x1b[201~`) is still one paste; newlines inside a bracketed paste are dropped, not treated as Enter. A MaskedInput used by the modal must never end in a finished state that ignores later input. Tests: `"token\r"` as one chunk fills the field and submits; `"abc\x1b"` denies; after `"ab\t"` focus moved and the first field still edits on refocus.
+- R3 test-passes-for-wrong-reason: fix the test at approval-modal.test.ts ("after resolving, further input and deny() are ignored") so the modal is resolved by Enter before the later input and deny(), and assert the first result is the approval.
+- Not in scope (follow-up): overlay height scrolling and kitty-protocol key matching (R3-overlay-height-clipping).
 
 ## Log
 

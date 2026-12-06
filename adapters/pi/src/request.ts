@@ -2,6 +2,7 @@
 // Pure module: no imports from @earendil-works/* or typebox, so node --test
 // can run it directly.
 
+import { runExec } from "./core.ts";
 import type { CoreResponse } from "./core.ts";
 
 export interface BuildRequestInput {
@@ -36,6 +37,26 @@ export function redact(text: string, secretValues: string[]): string {
     out = out.split(value).join("[REDACTED]");
   }
   return out;
+}
+
+/**
+ * Run `nod exec` and redact every thrown error message with the secret values
+ * (R1-002): after the secrets are known, no error — including the non-JSON
+ * core output error, which embeds the core's stderr — may reach the agent
+ * carrying a secret value.
+ */
+export async function runExecRedacted(
+  bin: string,
+  request: unknown,
+  secretValues: string[],
+  signal?: AbortSignal,
+): Promise<CoreResponse> {
+  try {
+    return await runExec(bin, request, signal);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(redact(message, secretValues));
+  }
 }
 
 /**

@@ -215,11 +215,13 @@ test("Esc resolves denied", () => {
 
 test("after resolving, further input and deny() are ignored", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  // Resolved by Enter (inside the chunk) BEFORE the later input and deny().
   modal.handleInput("aaa\r");
   modal.deny();
   modal.handleInput("\x1b");
   modal.handleInput("bbb\r");
   assert.equal(results.length, 1);
+  assert.deepEqual(results[0], { approved: true, values: { API_TOKEN: "aaa" } });
 });
 
 test("no-field mode shows Run and Deny buttons; Left/Right move, Enter chooses", () => {
@@ -276,6 +278,73 @@ test("shows cwd, secret names and the exact command", () => {
   assert.ok(rendered.includes("nod · approve command"), "title in the top border");
   assert.ok(rendered.includes("esc"), "esc hint");
   assert.ok(rendered.includes("tab next • enter run • esc deny"), "footer hint");
+});
+
+test("R3: a chunked key sequence \"token\\r\" fills the field and submits", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("token\r");
+  assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "token" } }]);
+});
+
+test("R3: a chunked \"abc\\x1b\" denies at the Esc position", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("abc\x1b");
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("R3: a chunked \"ab\\t\" moves focus and the first field still edits on refocus", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  modal.handleInput("ab\t"); // a,b into API_TOKEN, then Tab moves to OTHER
+  assertFocusOn(modal.render(60), "OTHER");
+  modal.handleInput("\x1b[Z"); // shift+tab back to API_TOKEN
+  assertFocusOn(modal.render(60), "API_TOKEN");
+  modal.handleInput("c"); // first field still editable after the chunk
+  modal.handleInput("\t"); // -> OTHER
+  modal.handleInput("d\r"); // d into OTHER, Enter: both filled -> approve
+  assert.deepEqual(results, [
+    { approved: true, values: { API_TOKEN: "abc", OTHER: "d" } },
+  ]);
+});
+
+test("R3: newlines inside a bracketed paste are dropped, not treated as Enter", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("\x1b[200~ab\ncd\x1b[201~");
+  assert.deepEqual(results, []); // not submitted
+  const rendered = modal.render(60).join("\n");
+  assert.ok(rendered.includes("••••"), "four bullets for ab+cd");
+  assert.ok(!rendered.includes("•••••"), "no bullet for the dropped newline");
+});
+
+test("R1-001: control characters in the command render escaped, never raw", () => {
+  const { modal } = makeModal({ command: "echo \x1b[8m hi\r\nworld" });
+  const lines = modal.render(60);
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    const plain = strip(line);
+    assert.ok(
+      !/[\x00-\x1f\x7f-\x9f]/.test(plain),
+      `raw control byte in line: ${JSON.stringify(plain)}`,
+    );
+  }
+  const rendered = strip(lines.join("\n"));
+  assert.ok(rendered.includes("\\x1b[8m"), "escaped ESC form missing");
+  assert.ok(rendered.includes("\\r"), "escaped CR form missing");
+  assert.ok(rendered.includes("\\n"), "escaped LF form missing");
+});
+
+test("R1-001: tabs and C1 control characters in commands and secret names render escaped", () => {
+  const { modal } = makeModal({
+    command: "echo one\techo \u0085 two",
+    secretNames: ["BAD\u0007NAME", "OK_NAME"],
+  });
+  const rendered = strip(modal.render(80).join("\n"));
+  assert.ok(rendered.includes("\\t"), "escaped tab form missing");
+  assert.ok(rendered.includes("\\x85"), "escaped C1 form missing");
+  assert.ok(rendered.includes("BAD\\x07NAME"), "escaped control in secret name missing");
+  assert.ok(rendered.includes("OK_NAME"), "clean secret name unchanged");
+  for (const line of strip(modal.render(80).join("\n")).split("\n")) {
+    assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(line), `raw control byte: ${JSON.stringify(line)}`);
+  }
 });
 
 test("bracketed paste into the focused field inserts bullets without leaks", () => {

@@ -38,11 +38,35 @@ export interface ApprovalModalOptions {
   onResolve: (result: ApprovalResult) => void;
 }
 
+/**
+ * Escape C0 (U+0000-U+001F), DEL (U+007F) and C1 (U+0080-U+009F) control
+ * characters as visible text (`\t`, `\n`, `\r`, `\xNN`) so the approved text
+ * cannot differ from what runs (R1-001). Display-only: the value sent to the
+ * core stays unchanged.
+ */
+export function escapeControlChars(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) as number;
+    if (ch === "\t") out += "\\t";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) {
+      out += `\\x${cp.toString(16).padStart(2, "0")}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 const TITLE = "nod · approve command";
 const FOOTER = "tab next • enter run • esc deny";
 const BULLET = "•";
 const CURSOR = "▏";
 const FOCUS_MARK = "›";
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
 
 interface Field {
   /** Secret env-var name, or undefined for the sudo password field. */
@@ -57,11 +81,18 @@ export class ApprovalModal {
   private focus = 0;
   private buttonFocus = 0; // 0 = Run, 1 = Deny
   private settled = false;
+  private pending = "";
 
   constructor(opts: ApprovalModalOptions) {
     this.opts = opts;
     this.fields = [
-      ...opts.secretNames.map((name) => ({ name, label: name, input: masked(name) })),
+      // Field labels are shown in the modal: escape control chars (R1-001).
+      // `name` (used to key the values map) stays the raw secret name.
+      ...opts.secretNames.map((name) => ({
+        name,
+        label: escapeControlChars(name),
+        input: masked(escapeControlChars(name)),
+      })),
       ...(opts.sudo ? [{ label: "sudo password", input: masked("sudo password") }] : []),
     ];
   }
@@ -74,11 +105,8 @@ export class ApprovalModal {
   /** Feed raw terminal input (printable text, control keys, bracketed paste). */
   handleInput(data: string): void {
     if (this.settled) return;
-    if (this.fields.length === 0) {
-      this.handleButtonInput(data);
-    } else {
-      this.handleFieldInput(data);
-    }
+    this.pending += data;
+    this.drain();
   }
 
   /** Resolve as deny; used when the tool call is aborted. Idempotent. */
@@ -99,8 +127,64 @@ export class ApprovalModal {
     return lines;
   }
 
-  private handleFieldInput(data: string): void {
-    switch (data) {
+  /**
+   * Consume pending input key by key (R3): printable text goes to the focused
+   * field; an Enter, Tab or Esc inside a multi-character chunk acts as the
+   * modal key at its position. A bracketed paste stays one paste unit (its
+   * newlines are dropped, never treated as Enter); an incomplete escape or
+   * paste waits for the rest of the data.
+   */
+  private drain(): void {
+    while (!this.settled && this.pending.length > 0) {
+      if (this.pending.startsWith(PASTE_START)) {
+        const end = this.pending.indexOf(PASTE_END, PASTE_START.length);
+        if (end === -1) return; // wait for the rest of the paste
+        const paste = this.pending.slice(PASTE_START.length, end);
+        // In no-field mode there is no text field: the paste is dropped.
+        if (this.fields.length > 0) {
+          this.fields[this.focus].input.insertText(paste);
+        }
+        this.pending = this.pending.slice(end + PASTE_END.length);
+        continue;
+      }
+      if (this.pending.startsWith(PASTE_END)) {
+        // Stray paste terminator: drop it.
+        this.pending = this.pending.slice(PASTE_END.length);
+        continue;
+      }
+      if (this.pending[0] === "\x1b") {
+        if (this.pending.length === 1) {
+          // Bare Escape: deny (S10).
+          this.pending = "";
+          this.deny();
+          continue; // settled: the loop ends
+        }
+        const csi = /^\x1b\[[0-9;?]*[ -\/]*[@-~]/.exec(this.pending);
+        if (csi) {
+          this.key(csi[0]);
+          this.pending = this.pending.slice(csi[0].length);
+          continue;
+        }
+        if (/^\x1b[^[]/.test(this.pending)) {
+          // Complete two-character escape sequence: ignore it.
+          this.pending = this.pending.slice(2);
+          continue;
+        }
+        return; // incomplete escape sequence: wait for more data
+      }
+      const ch = this.pending[0];
+      this.pending = this.pending.slice(1);
+      this.key(ch);
+    }
+  }
+
+  /** One key: a single character or a complete escape sequence. */
+  private key(k: string): void {
+    if (this.fields.length === 0) {
+      this.buttonKey(k);
+      return;
+    }
+    switch (k) {
       case "\t":
       case "\x1b[B": // down
         this.focus = (this.focus + 1) % this.fields.length;
@@ -110,33 +194,38 @@ export class ApprovalModal {
         this.focus = (this.focus - 1 + this.fields.length) % this.fields.length;
         return;
       case "\r":
-      case "\n": {
-        const empty = this.fields.findIndex((f) => f.input.value === "");
-        if (empty === -1) {
-          const values: Record<string, string> = {};
-          let sudoPassword: string | undefined;
-          for (const f of this.fields) {
-            if (f.name) values[f.name] = f.input.value;
-            else sudoPassword = f.input.value;
-          }
-          this.settle(sudoPassword === undefined
-            ? { approved: true, values }
-            : { approved: true, values, sudoPassword });
-        } else {
-          this.focus = empty; // move to the first empty field instead
-        }
+      case "\n":
+        this.submitOrMove();
         return;
-      }
       case "\x1b":
         this.deny();
         return;
       default:
-        this.fields[this.focus].input.handleInput(data);
+        // Printable text and editing keys go to the focused field.
+        this.fields[this.focus].input.handleInput(k);
     }
   }
 
-  private handleButtonInput(data: string): void {
-    switch (data) {
+  /** Enter: submit when every field is filled, else focus the first empty one. */
+  private submitOrMove(): void {
+    const empty = this.fields.findIndex((f) => f.input.value === "");
+    if (empty === -1) {
+      const values: Record<string, string> = {};
+      let sudoPassword: string | undefined;
+      for (const f of this.fields) {
+        if (f.name) values[f.name] = f.input.value;
+        else sudoPassword = f.input.value;
+      }
+      this.settle(sudoPassword === undefined
+        ? { approved: true, values }
+        : { approved: true, values, sudoPassword });
+    } else {
+      this.focus = empty; // move to the first empty field instead
+    }
+  }
+
+  private buttonKey(k: string): void {
+    switch (k) {
       case "\t":
       case "\x1b[C": // right
         this.buttonFocus = (this.buttonFocus + 1) % 2;
@@ -205,13 +294,14 @@ export class ApprovalModal {
 
     rows.push({ plain: "Command", style: (t) => theme.bold(t) });
     const wrapWidth = Math.max(1, inner - 2); // two-space indent
-    for (const line of wrap(this.opts.command, wrapWidth)) {
+    // Escape before wrapping so no raw control byte reaches any line (R1-001).
+    for (const line of wrap(escapeControlChars(this.opts.command), wrapWidth)) {
       rows.push({ plain: `  ${line}` });
     }
     rows.push({ plain: "" });
     rows.push({ plain: `cwd: ${this.opts.cwd}`, style: (t) => theme.fg("muted", t) });
     const secrets = this.opts.secretNames.length > 0
-      ? this.opts.secretNames.join(", ")
+      ? this.opts.secretNames.map(escapeControlChars).join(", ")
       : "none";
     rows.push({ plain: `secrets: ${secrets}`, style: (t) => theme.fg("muted", t) });
     rows.push({ plain: `sudo: ${this.opts.sudo ? "yes" : "no"}`, style: (t) => theme.fg("muted", t) });

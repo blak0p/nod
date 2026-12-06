@@ -38,6 +38,15 @@ export class MaskedInput {
     this.drain();
   }
 
+  /**
+   * Insert completed bracketed-paste text directly (used by the modal, which
+   * owns paste framing). Newlines inside a paste are dropped, never treated
+   * as Enter (R3).
+   */
+  insertText(text: string): void {
+    this.buf += text.replace(/[\r\n]/g, "");
+  }
+
   /** Render the label and one bullet per character; never the value. */
   render(width: number): string[] {
     const line = `${this.opts.label}: ${BULLET.repeat(this.buf.length)}`;
@@ -52,7 +61,8 @@ export class MaskedInput {
       if (this.pending.startsWith(PASTE_START)) {
         const end = this.pending.indexOf(PASTE_END, PASTE_START.length);
         if (end === -1) return; // wait for the rest of the paste
-        this.buf += this.pending.slice(PASTE_START.length, end);
+        // Newlines inside a paste are dropped, never treated as Enter (R3).
+        this.buf += this.pending.slice(PASTE_START.length, end).replace(/[\r\n]/g, "");
         this.pending = this.pending.slice(end + PASTE_END.length);
         continue;
       }
