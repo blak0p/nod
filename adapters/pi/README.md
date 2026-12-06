@@ -4,12 +4,12 @@
 variables injected, or with sudo, after you approve it in the chat. The core
 binary runs the command and returns the output with every secret value replaced
 by `[REDACTED]`; this adapter redacts the values again before the agent sees
-them. Secret values are typed into a masked prompt (bullets only), are never
+them. Secret values are typed into masked fields (bullets only), are never
 stored, and never appear in the command text, the session file or the logs.
 
 The logic lives in pure modules (`src/core.ts`, `src/request.ts`,
-`src/masked-input.ts`) with no Pi imports, tested with `node --test`.
-`src/index.ts` is thin glue around the Pi extension API.
+`src/masked-input.ts`, `src/approval-modal.ts`) with no Pi imports, tested
+with `node --test`. `src/index.ts` is thin glue around the Pi extension API.
 
 ## Install the core
 
@@ -43,9 +43,21 @@ Then run `/reload` in Pi (or restart it).
 ## Use it
 
 Ask the agent to run something that needs a secret or sudo; it calls `nod_run`
-with the command (referencing secrets as `$NAME`), you approve the exact
-command in a confirmation window, type the secret values into masked prompts,
-and the agent receives only the redacted output.
+with the command (referencing secrets as `$NAME`). A centered overlay modal
+opens in the chat, styled with your configured Pi theme:
+
+- It shows the exact, complete command (wrapped, never truncated), plus the
+  cwd, the secret names and whether sudo is used. When sudo is set, a
+  `runs as root` warning is shown.
+- One masked field per secret name (plus one for the sudo password): bullets
+  only, never the value. `Tab`/`Up`/`Down` move between fields, `Enter` runs
+  once every field is filled (it jumps to the first empty one otherwise).
+- With no secrets and no sudo, the modal shows `[ Run ]` / `[ Deny ]` buttons;
+  `Left`/`Right`/`Tab` move, `Enter` chooses.
+- `Esc` anywhere denies; the agent receives the explicit rejection
+  `Denied by the user: the command was not run.` and nothing is executed.
+
+Interrupting the tool call (abort) also denies and kills the core process.
 
 ## Threat model
 

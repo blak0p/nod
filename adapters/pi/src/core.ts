@@ -48,8 +48,17 @@ interface Capture {
   code: number | null;
 }
 
-function runCapture(bin: string, args: string[], stdinData?: string): Promise<Capture> {
+function runCapture(
+  bin: string,
+  args: string[],
+  stdinData?: string,
+  signal?: AbortSignal,
+): Promise<Capture> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("nod core run aborted"));
+      return;
+    }
     let child;
     try {
       child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"] });
@@ -60,11 +69,20 @@ function runCapture(bin: string, args: string[], stdinData?: string): Promise<Ca
     let stdout = "";
     let stderr = "";
     let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      child.kill(); // stop the core (and the command it spawned) on abort
+      reject(new Error("nod core run aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (d: Buffer) => (stdout += d));
     child.stderr.on("data", (d: Buffer) => (stderr += d));
     child.on("error", (err: NodeJS.ErrnoException) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", onAbort);
       if (err.code === "ENOENT" || err.code === "EACCES") {
         reject(new CoreNotFoundError());
       } else {
@@ -74,6 +92,7 @@ function runCapture(bin: string, args: string[], stdinData?: string): Promise<Ca
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", onAbort);
       resolve({ stdout, stderr, code });
     });
     child.stdin.end(stdinData);
@@ -108,9 +127,21 @@ export async function findCore(
   return { bin, version: version as CoreVersion };
 }
 
-/** Spawn `nod exec`, write the request JSON to stdin, parse the response. */
-export async function runExec(bin: string, request: unknown): Promise<CoreResponse> {
-  const { stdout, stderr, code } = await runCapture(bin, ["exec"], `${JSON.stringify(request)}\n`);
+/**
+ * Spawn `nod exec`, write the request JSON to stdin, parse the response.
+ * When `signal` aborts, the child is killed and the promise rejects.
+ */
+export async function runExec(
+  bin: string,
+  request: unknown,
+  signal?: AbortSignal,
+): Promise<CoreResponse> {
+  const { stdout, stderr, code } = await runCapture(
+    bin,
+    ["exec"],
+    `${JSON.stringify(request)}\n`,
+    signal,
+  );
   let resp: CoreResponse;
   try {
     resp = JSON.parse(stdout) as CoreResponse;

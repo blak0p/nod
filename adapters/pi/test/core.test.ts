@@ -83,6 +83,33 @@ test("runExec: an invalid request comes back as an error response", async () => 
   assert.ok((resp.error ?? "").length > 0);
 });
 
+test("runExec: an aborted signal kills the child and rejects", async () => {
+  const slow = join(dir, "slow-nod");
+  writeFileSync(slow, "#!/bin/sh\nsleep 30\n");
+  chmodSync(slow, 0o755);
+  const ac = new AbortController();
+  const start = Date.now();
+  const t = setTimeout(() => ac.abort(), 200);
+  try {
+    await assert.rejects(
+      () => runExec(slow, { version: 1, command: "sleep 30" }, ac.signal),
+      /abort/i,
+    );
+  } finally {
+    clearTimeout(t);
+  }
+  assert.ok(Date.now() - start < 10_000, "abort did not kill the child promptly");
+});
+
+test("runExec: an already-aborted signal rejects without running", async () => {
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    () => runExec(join(dir, "missing"), { version: 1, command: "echo hi" }, ac.signal),
+    /abort/i,
+  );
+});
+
 test("runExec: a missing core fails with the exact install hint", async () => {
   await assert.rejects(
     () => runExec(join(dir, "missing"), { version: 1, command: "echo hi" }),

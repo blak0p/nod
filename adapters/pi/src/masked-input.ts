@@ -17,13 +17,18 @@ const PASTE_END = "\x1b[201~";
 const BULLET = "•";
 
 export class MaskedInput {
-  private value = "";
+  private buf = "";
   private pending = "";
   private finished = false;
   private readonly opts: MaskedInputOptions;
 
   constructor(opts: MaskedInputOptions) {
     this.opts = opts;
+  }
+
+  /** The typed value so far (never rendered; bullets only). Read-only use. */
+  get value(): string {
+    return this.buf;
   }
 
   /** Feed raw terminal input (printable chars, control keys, bracketed paste). */
@@ -35,7 +40,7 @@ export class MaskedInput {
 
   /** Render the label and one bullet per character; never the value. */
   render(width: number): string[] {
-    const line = `${this.opts.label}: ${BULLET.repeat(this.value.length)}`;
+    const line = `${this.opts.label}: ${BULLET.repeat(this.buf.length)}`;
     if (width > 0 && line.length > width) {
       return [line.slice(0, width)];
     }
@@ -47,7 +52,7 @@ export class MaskedInput {
       if (this.pending.startsWith(PASTE_START)) {
         const end = this.pending.indexOf(PASTE_END, PASTE_START.length);
         if (end === -1) return; // wait for the rest of the paste
-        this.value += this.pending.slice(PASTE_START.length, end);
+        this.buf += this.pending.slice(PASTE_START.length, end);
         this.pending = this.pending.slice(end + PASTE_END.length);
         continue;
       }
@@ -80,17 +85,17 @@ export class MaskedInput {
       const ch = this.pending[0];
       this.pending = this.pending.slice(1);
       if (ch === "\r" || ch === "\n") {
-        if (this.value.length > 0) {
-          const value = this.value;
+        if (this.buf.length > 0) {
+          const value = this.buf;
           this.finished = true;
           this.opts.onSubmit(value);
         }
         // An empty value is not accepted: keep listening.
       } else if (ch === "\x7f" || ch === "\b") {
-        this.value = this.value.slice(0, -1);
+        this.buf = this.buf.slice(0, -1);
       } else if (ch >= " ") {
         // Printable character (code point >= 0x20).
-        this.value += ch;
+        this.buf += ch;
       }
       // Other control characters are ignored.
     }
