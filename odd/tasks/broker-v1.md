@@ -35,7 +35,7 @@ Design decisions derived from verification (see Log L3):
 - T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — done: sudo whoami → root via modal; secret TEST_TOKEN injected (len 6) and redacted in stdout and stderr; session file holds no sudo_password or secret values
 - T7 [S3,S8,S9] fix review findings R1-001, R1-002, R3 chunked input, R3 test — subagent (local model) — commit: 40d2073
 - T6 [S2,S3,S10,S14] centered themed approval modal — subagent (local model) — commit: 727e90e (abort-while-running message changed by parent to a distinct "Cancelled: ...")
-- T8 [S3,S14] Pi modal follow-ups: overlay height scrolling and kitty-protocol keys (R3-overlay-height-clipping) — subagent — commit: pending
+- T8 [S3,S14] Pi modal follow-ups: overlay height scrolling and kitty-protocol keys (R3-overlay-height-clipping) — subagent — commit: 3e1f541 (621 lines incl. tests, over the ~400 slice; boundary recorded here)
 
 ### T6 detail (centered approval modal, `adapters/pi/`)
 
