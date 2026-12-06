@@ -6,6 +6,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
   decodeKittyPrintable,
+  isKeyRelease,
+  parseKey,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
@@ -13,6 +15,7 @@ import {
 import { findCore } from "./core.ts";
 import { buildRequest, formatResult, runExecRedacted } from "./request.ts";
 import { ApprovalModal, type ApprovalResult } from "./approval-modal.ts";
+import { modalKeyFromKeyId } from "./keys.ts";
 
 // Exact strings required by the spec (broker-v1.md, T4 detail steps 2 and 4).
 const NO_UI_MESSAGE =
@@ -88,11 +91,29 @@ export default function (pi: ExtensionAPI) {
         modalDeny = () => modal.deny();
         return {
           render(width: number): string[] {
-            return modal.render(width);
+            // Bound the overlay height like its maxHeight "80%": never render
+            // past 80% of the terminal rows (optional chaining, fallback:
+            // unlimited).
+            const rows = tui?.terminal?.rows;
+            const maxRows =
+              typeof rows === "number" && rows > 0
+                ? Math.max(1, Math.floor(rows * 0.8))
+                : undefined;
+            return modal.render(width, maxRows);
           },
           handleInput(data: string): void {
-            const printable = decodeKittyPrintable(data);
-            modal.handleInput(printable ?? data);
+            // Key-release events carry no action (kitty protocol flag 2).
+            if (!isKeyRelease(data)) {
+              // Recognized named keys (enter, escape, tab, shift+tab, arrows,
+              // pageUp/pageDown, backspace) map to the modal's key tokens,
+              // whether the terminal sends legacy sequences or kitty CSI-u
+              // ones. Everything else falls through: the modal decodes chunked
+              // input, bracketed paste and kitty printable text itself.
+              const keyId = parseKey(data);
+              const token = keyId === undefined ? undefined : modalKeyFromKeyId(keyId);
+              const printable = decodeKittyPrintable(data);
+              modal.handleInput(token ?? printable ?? data);
+            }
             tui.requestRender?.();
           },
           invalidate(): void {},

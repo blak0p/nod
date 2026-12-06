@@ -354,3 +354,184 @@ test("bracketed paste into the focused field inserts bullets without leaks", () 
   assert.ok(!rendered.includes("past"));
   assert.ok(rendered.includes("••••"));
 });
+// ---------------------------------------------------------------------------
+// T8: overlay height scrolling (R3-overlay-height-clipping)
+// ---------------------------------------------------------------------------
+
+// A command long enough to overflow any small maxRows: head and tail markers
+// on distinct wrapped lines.
+const SCROLL_COMMAND =
+  "HEAD curl -H \"Authorization: Bearer $API_TOKEN\" " + "z".repeat(240) + " TAIL";
+
+test("T8: render never returns more lines than maxRows", () => {
+  const { modal } = makeModal({ command: SCROLL_COMMAND, secretNames: ["API_TOKEN"] });
+  for (const maxRows of [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 20, 40]) {
+    const lines = modal.render(60, maxRows);
+    assert.ok(
+      lines.length <= maxRows,
+      `render(60, ${maxRows}) returned ${lines.length} lines`,
+    );
+  }
+});
+
+test("T8: when clipped, title, focused field and footer stay visible", () => {
+  const { modal } = makeModal({ command: SCROLL_COMMAND, secretNames: ["API_TOKEN"] });
+  const lines = modal.render(60, 10).map(strip);
+  assert.ok(lines[0].includes("nod · approve command"), "title line missing at top");
+  assert.ok(lines.some((l) => l.includes("›")), "focused field line missing");
+  assert.ok(lines.some((l) => l.includes("tab next • enter run")), "footer missing");
+  assert.ok(lines[lines.length - 1].includes("╰"), "bottom border is the last line");
+});
+
+test("T8: a muted scroll indicator appears when the command overflows", () => {
+  const { modal } = makeModal({ command: SCROLL_COMMAND, secretNames: ["API_TOKEN"] });
+  const initial = strip(modal.render(60, 10).join("\n"));
+  assert.match(initial, /↓ \d+ more/, "missing 'N more lines below' indicator");
+  assert.ok(!initial.includes("↑"), "no 'above' indicator before scrolling");
+  modal.handleInput("\x1b[6~"); // PageDown
+  const scrolled = strip(modal.render(60, 10).join("\n"));
+  assert.match(scrolled, /↑ \d+/, "missing 'N lines above' indicator after PageDown");
+});
+
+test("T8: PageDown reveals later command lines and the full command is reachable", () => {
+  const { modal } = makeModal({ command: SCROLL_COMMAND, secretNames: ["API_TOKEN"] });
+  const head = strip(modal.render(60, 10).join("\n"));
+  assert.ok(head.includes("HEAD"), "command head visible initially");
+  assert.ok(!head.includes("TAIL"), "command tail must be hidden initially");
+  let reachedTail = false;
+  for (let i = 0; i < 12; i++) {
+    modal.handleInput("\x1b[6~"); // PageDown
+    const lines = modal.render(60, 10);
+    assert.ok(lines.length <= 10, `PageDown broke the maxRows bound at step ${i}`);
+    const text = strip(lines.join("\n"));
+    assert.ok(text.includes("›"), "focused field must stay visible while scrolling");
+    if (text.includes("TAIL")) {
+      reachedTail = true;
+      break;
+    }
+  }
+  assert.ok(reachedTail, "the full command must be reachable by scrolling (TAIL never seen)");
+});
+
+test("T8: the pgup/pgdn footer hint appears only when scrolling is possible", () => {
+  const { modal } = makeModal({ command: SCROLL_COMMAND, secretNames: ["API_TOKEN"] });
+  assert.ok(!strip(modal.render(60).join("\n")).includes("pgup"), "hint without maxRows");
+  assert.ok(!strip(modal.render(60, 100).join("\n")).includes("pgup"), "hint when content fits");
+  assert.ok(
+    strip(modal.render(60, 10).join("\n")).includes("pgup/pgdn scroll"),
+    "hint missing when the command overflows",
+  );
+});
+
+test("T8: buttons mode scrolls the command with Up/Down when it overflows", () => {
+  const { modal, results } = makeModal({ command: SCROLL_COMMAND });
+  const initial = strip(modal.render(60, 8).join("\n"));
+  assert.ok(initial.includes("HEAD"), "head visible initially");
+  assert.ok(!initial.includes("TAIL"), "tail hidden initially");
+  let reachedTail = false;
+  for (let i = 0; i < 12; i++) {
+    modal.handleInput("\x1b[B"); // down: scroll, not button focus
+    const lines = modal.render(60, 8);
+    assert.ok(lines.length <= 8, "maxRows bound broken while scrolling");
+    const text = strip(lines.join("\n"));
+    assert.ok(text.includes("[ Run ]") && text.includes("[ Deny ]"), "buttons stay visible");
+    if (text.includes("TAIL")) {
+      reachedTail = true;
+      break;
+    }
+  }
+  assert.ok(reachedTail, "tail reachable with Down in buttons mode");
+  // Up scrolls back to the head.
+  for (let i = 0; i < 12; i++) modal.handleInput("\x1b[A");
+  assert.ok(strip(modal.render(60, 8).join("\n")).includes("HEAD"), "head reachable with Up");
+  // Enter still chooses after scrolling.
+  modal.handleInput("\r");
+  assert.deepEqual(results, [{ approved: true, values: {} }]);
+});
+
+test("T8: fields mode keeps Up/Down on focus when the command overflows", () => {
+  const { modal } = makeModal({
+    command: SCROLL_COMMAND,
+    secretNames: ["API_TOKEN", "OTHER"],
+  });
+  assertFocusOn(modal.render(60, 10), "API_TOKEN");
+  modal.handleInput("\x1b[B"); // down moves focus, does not scroll
+  assertFocusOn(modal.render(60, 10), "OTHER");
+  modal.handleInput("\x1b[A"); // up moves focus back
+  assertFocusOn(modal.render(60, 10), "API_TOKEN");
+});
+
+test("T8: minimal sizes degrade sanely — never throw, never exceed maxRows", () => {
+  const { modal } = makeModal({ command: SCROLL_COMMAND, secretNames: ["API_TOKEN"] });
+  for (let maxRows = 1; maxRows <= 8; maxRows++) {
+    const lines = modal.render(60, maxRows);
+    assert.ok(lines.length > 0, `no lines rendered for maxRows=${maxRows}`);
+    assert.ok(lines.length <= maxRows, `maxRows=${maxRows} exceeded: ${lines.length}`);
+  }
+});
+
+test("T8: a minimal maxRows still shows title, one command line, the field and the footer", () => {
+  // 1 field: fixed cost = top + header + field + blank + footer + bottom = 6,
+  // so maxRows=7 leaves one viewport line for the command.
+  const { modal } = makeModal({ command: "alpha " + "beta ".repeat(60), secretNames: ["API_TOKEN"] });
+  const lines = modal.render(60, 7).map(strip);
+  assert.equal(lines.length, 7);
+  assert.ok(lines[0].includes("nod · approve command"), "title missing");
+  assert.ok(lines.some((l) => l.includes("alpha")), "one command line missing");
+  assert.ok(lines.some((l) => l.includes("›")), "focused field missing");
+  assert.ok(lines.some((l) => l.includes("tab next • enter run")), "footer missing");
+});
+
+// ---------------------------------------------------------------------------
+// T8: kitty keyboard protocol keys (fake kitty sequences, pure module)
+// ---------------------------------------------------------------------------
+
+test("T8: kitty enter \\x1b[13u submits like Enter", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("tok\x1b[13u");
+  assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "tok" } }]);
+});
+
+test("T8: kitty escape \\x1b[27u denies like Esc", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("tok\x1b[27u");
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("T8: kitty tab \\x1b[9u and shift+tab \\x1b[9;2u move focus", () => {
+  const { modal } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  modal.handleInput("\x1b[9u");
+  assertFocusOn(modal.render(60), "OTHER");
+  modal.handleInput("\x1b[9;2u");
+  assertFocusOn(modal.render(60), "API_TOKEN");
+});
+
+test("T8: kitty backspace \\x1b[127u deletes a character", () => {
+  const { modal } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("abcd\x1b[127u");
+  const rendered = strip(modal.render(60).join("\n"));
+  assert.ok(rendered.includes("•••"), "three bullets after backspace");
+  assert.ok(!rendered.includes("••••"), "four bullets leaked");
+});
+
+test("T8: a kitty release event \\x1b[13;1:3u is ignored", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  modal.handleInput("tok\x1b[13;1:3u"); // release of enter: no submit, no focus move
+  assert.deepEqual(results, []);
+  assertFocusOn(modal.render(60), "API_TOKEN");
+  modal.handleInput("\x1b[9u"); // a real press still works afterwards
+  assertFocusOn(modal.render(60), "OTHER");
+});
+
+test("T8: kitty printable CSI-u text types into the focused field", () => {
+  const { modal } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("x\x1b[97uy");
+  const rendered = strip(modal.render(60).join("\n"));
+  assert.ok(rendered.includes("•••"), "three bullets for x+a+y");
+});
+
+test("T8: chunked input mixing legacy and kitty sequences still works", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  modal.handleInput("ab\x1b[9ucd\r"); // ab into field 1, kitty tab, cd into field 2, Enter
+  assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "ab", OTHER: "cd" } }]);
+});

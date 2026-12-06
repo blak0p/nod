@@ -59,6 +59,15 @@ opens in the chat, styled with your configured Pi theme:
   once every field is filled (it jumps to the first empty one otherwise).
 - With no secrets and no sudo, the modal shows `[ Run ]` / `[ Deny ]` buttons;
   `Left`/`Right`/`Tab` move, `Enter` chooses.
+- The overlay is height-bounded to 80% of the terminal: when a long command
+  does not fit, its section becomes a scrollable viewport with a muted
+  `↑ N` / `↓ N more` indicator while the title, the fields/buttons and the
+  footer stay visible. `PageUp`/`PageDown` scroll it (in buttons mode
+  `Up`/`Down` do too), and the footer adds a `pgup/pgdn scroll` hint only when
+  scrolling is possible.
+- Keys work with both legacy terminal sequences and the kitty keyboard
+  protocol (`Enter`, `Esc`, `Tab`/`Shift+Tab`, arrows, `PageUp`/`PageDown`,
+  `Backspace`); kitty key-release events are ignored.
 - `Esc` anywhere denies; the agent receives the explicit rejection
   `Denied by the user: the command was not run.` and nothing is executed.
 

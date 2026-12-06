@@ -8,6 +8,7 @@
 // markup never widens a line.
 
 import { MaskedInput } from "./masked-input.ts";
+import { isKittyReleaseEvent, normalizeEscapeSequence } from "./keys.ts";
 
 export type ApprovalColor = "accent" | "muted" | "warning";
 
@@ -75,6 +76,12 @@ interface Field {
   input: MaskedInput;
 }
 
+/** One box row: plain text for layout, optional style for rendering. */
+interface Row {
+  plain: string;
+  style?: (text: string) => string;
+}
+
 export class ApprovalModal {
   private readonly opts: ApprovalModalOptions;
   private readonly fields: Field[];
@@ -82,6 +89,11 @@ export class ApprovalModal {
   private buttonFocus = 0; // 0 = Run, 1 = Deny
   private settled = false;
   private pending = "";
+  // Command-viewport scroll state (T8), recomputed on every render.
+  private scrollY = 0;
+  private scrollable = false;
+  private middleCount = 0;
+  private contentH = 0;
 
   constructor(opts: ApprovalModalOptions) {
     this.opts = opts;
@@ -114,17 +126,93 @@ export class ApprovalModal {
     this.settle({ approved: false });
   }
 
-  /** Render the full overlay; every line is exactly padded/truncated to `width`. */
-  render(width: number): string[] {
+  /**
+   * Render the full overlay; every line is exactly padded/truncated to `width`.
+   * `maxRows` (optional, unlimited when omitted) bounds the total line count
+   * (T8): when the content does not fit, the top border+title, the "Command"
+   * header, the focused field/buttons area and the footer stay visible while
+   * the command section becomes a scrollable viewport with a muted indicator.
+   */
+  render(width: number, maxRows?: number): string[] {
     const w = Math.max(1, Math.floor(width));
     const inner = Math.max(1, w - 4); // content width between "│ " and " │"
+    const { header, middle, fields } = this.sections(inner);
+    const { theme } = this.opts;
 
-    const lines: string[] = [this.renderTop(w)];
-    for (const row of this.contentRows(inner)) {
-      lines.push(this.frame(row.plain, row.style, inner));
+    const top = this.renderTop(w);
+    const bottom = this.renderBottom(w);
+    const headerLine = this.frame(header.plain, header.style, inner);
+    const fieldLines = fields.map((row) => this.frame(row.plain, row.style, inner));
+    const blankLine = this.frame("", undefined, inner);
+    const footerLine = (scrolling: boolean) => this.frame(
+      scrolling ? `${FOOTER} • pgup/pgdn scroll` : FOOTER,
+      (t) => theme.fg("muted", t),
+      inner,
+    );
+    // Fixed cost: top border + header + fields + blank + footer + bottom border.
+    const fixed = fields.length + 5;
+    const m = maxRows === undefined ? undefined : Math.floor(maxRows);
+
+    if (m !== undefined && m < fixed) {
+      // Tiny box: degrade sanely, still capped at maxRows, never throws.
+      this.scrollable = false;
+      this.contentH = 0;
+      const priority = [top, headerLine, ...fieldLines, blankLine, footerLine(false), bottom];
+      return priority.slice(0, Math.max(0, m));
     }
-    lines.push(this.renderBottom(w));
-    return lines;
+
+    let viewport: string[];
+    let scrolling = false;
+    if (m === undefined) {
+      this.scrollable = false;
+      this.contentH = 0;
+      viewport = middle.map((row) => this.frame(row.plain, row.style, inner));
+    } else {
+      const viewportH = m - fixed; // >= 1 when m >= fixed; 0 when m === fixed
+      this.middleCount = middle.length;
+      const maxScroll = Math.max(0, middle.length - viewportH);
+      this.scrollY = Math.max(0, Math.min(this.scrollY, maxScroll));
+      scrolling = viewportH >= 1 && middle.length > viewportH;
+      this.scrollable = scrolling;
+      if (!scrolling) {
+        this.contentH = 0;
+        if (viewportH === 0) {
+          // The fixed cost already fills maxRows: no viewport room left.
+          viewport = [];
+        } else {
+          // Everything fits: the whole middle renders, no indicator.
+          viewport = middle.map((row) => this.frame(row.plain, row.style, inner));
+        }
+      } else {
+        // The indicator takes one viewport line, except in a 1-line viewport
+        // where the command line itself wins (minimal-size guarantee).
+        let showIndicator = true;
+        if (viewportH === 1) showIndicator = false;
+        this.contentH = showIndicator ? viewportH - 1 : viewportH;
+        const window = middle.slice(this.scrollY, this.scrollY + this.contentH);
+        viewport = window.map((row) => this.frame(row.plain, row.style, inner));
+        if (showIndicator) {
+          const parts: string[] = [];
+          if (this.scrollY > 0) parts.push(`↑ ${this.scrollY}`);
+          const below = Math.max(0, middle.length - (this.scrollY + this.contentH));
+          if (below > 0) parts.push(`↓ ${below}`);
+          if (parts.length > 0) {
+            viewport.push(
+              this.frame(`${parts.join(" · ")} more`, (t) => theme.fg("muted", t), inner),
+            );
+          }
+        }
+      }
+    }
+
+    return [top, headerLine, ...viewport, ...fieldLines, blankLine, footerLine(scrolling), bottom];
+  }
+
+  /** Scroll the command viewport by one page in `dir` (-1 up, +1 down). */
+  private scrollPage(dir: number): void {
+    if (!this.scrollable || this.contentH <= 0) return;
+    const maxScroll = Math.max(0, this.middleCount - this.contentH);
+    this.scrollY = Math.max(0, Math.min(maxScroll, this.scrollY + dir * this.contentH));
   }
 
   /**
@@ -159,10 +247,17 @@ export class ApprovalModal {
           this.deny();
           continue; // settled: the loop ends
         }
-        const csi = /^\x1b\[[0-9;?]*[ -\/]*[@-~]/.exec(this.pending);
+        // The parameter class includes `:` so kitty CSI-u sequences with an
+        // event sub-parameter (e.g. `\x1b[13;1:3u`) match here too.
+        const csi = /^\x1b\[[0-9;:?]*[ -\/]*[@-~]/.exec(this.pending);
         if (csi) {
-          this.key(csi[0]);
-          this.pending = this.pending.slice(csi[0].length);
+          const seq = csi[0];
+          this.pending = this.pending.slice(seq.length);
+          if (isKittyReleaseEvent(seq)) continue; // key release: no action
+          // Normalize kitty CSI-u keys to the legacy tokens key() handles;
+          // unrecognized sequences fall through to the focused field, which
+          // ignores escape sequences.
+          this.key(normalizeEscapeSequence(seq) ?? seq);
           continue;
         }
         if (/^\x1b[^[]/.test(this.pending)) {
@@ -192,6 +287,12 @@ export class ApprovalModal {
       case "\x1b[Z": // shift+tab
       case "\x1b[A": // up
         this.focus = (this.focus - 1 + this.fields.length) % this.fields.length;
+        return;
+      case "\x1b[5~": // pageUp: scroll the command viewport
+        this.scrollPage(-1);
+        return;
+      case "\x1b[6~": // pageDown: scroll the command viewport
+        this.scrollPage(1);
         return;
       case "\r":
       case "\n":
@@ -233,6 +334,14 @@ export class ApprovalModal {
       case "\x1b[D": // left
       case "\x1b[Z":
         this.buttonFocus = (this.buttonFocus - 1 + 2) % 2;
+        return;
+      case "\x1b[5~": // pageUp
+      case "\x1b[A": // up: no fields, so the arrows scroll the command
+        this.scrollPage(-1);
+        return;
+      case "\x1b[6~": // pageDown
+      case "\x1b[B": // down
+        this.scrollPage(1);
         return;
       case "\r":
       case "\n":
@@ -288,34 +397,38 @@ export class ApprovalModal {
     return `${accentBorder} ${content} ${accentBorder}`;
   }
 
-  private contentRows(inner: number): { plain: string; style?: (text: string) => string }[] {
+  /**
+   * The modal content split into layout sections (T8): the "Command" header and
+   * the field/buttons area are always visible; `middle` (the wrapped command and
+   * the muted info lines) is the scrollable viewport when the box is height-bounded.
+   */
+  private sections(inner: number): { header: Row; middle: Row[]; fields: Row[] } {
     const { theme, wrap } = this.opts;
-    const rows: { plain: string; style?: (text: string) => string }[] = [];
-
-    rows.push({ plain: "Command", style: (t) => theme.bold(t) });
     const wrapWidth = Math.max(1, inner - 2); // two-space indent
+    const middle: Row[] = [];
     // Escape before wrapping so no raw control byte reaches any line (R1-001).
     for (const line of wrap(escapeControlChars(this.opts.command), wrapWidth)) {
-      rows.push({ plain: `  ${line}` });
+      middle.push({ plain: `  ${line}` });
     }
-    rows.push({ plain: "" });
-    rows.push({ plain: `cwd: ${this.opts.cwd}`, style: (t) => theme.fg("muted", t) });
+    middle.push({ plain: "" });
+    middle.push({ plain: `cwd: ${this.opts.cwd}`, style: (t) => theme.fg("muted", t) });
     const secrets = this.opts.secretNames.length > 0
       ? this.opts.secretNames.map(escapeControlChars).join(", ")
       : "none";
-    rows.push({ plain: `secrets: ${secrets}`, style: (t) => theme.fg("muted", t) });
-    rows.push({ plain: `sudo: ${this.opts.sudo ? "yes" : "no"}`, style: (t) => theme.fg("muted", t) });
+    middle.push({ plain: `secrets: ${secrets}`, style: (t) => theme.fg("muted", t) });
+    middle.push({ plain: `sudo: ${this.opts.sudo ? "yes" : "no"}`, style: (t) => theme.fg("muted", t) });
     if (this.opts.sudo) {
-      rows.push({ plain: "⚠ runs as root", style: (t) => theme.fg("warning", t) });
+      middle.push({ plain: "⚠ runs as root", style: (t) => theme.fg("warning", t) });
     }
-    rows.push({ plain: "" });
+    middle.push({ plain: "" });
 
+    const fields: Row[] = [];
     if (this.fields.length > 0) {
       this.fields.forEach((field, i) => {
         const focused = i === this.focus;
         const bullets = BULLET.repeat(field.input.value.length);
         const plain = `${focused ? FOCUS_MARK : " "} ${field.label}  ${bullets}${focused ? CURSOR : ""}`;
-        rows.push({ plain, style: focused ? (t) => theme.fg("accent", t) : undefined });
+        fields.push({ plain, style: focused ? (t) => theme.fg("accent", t) : undefined });
       });
     } else {
       const run = this.buttonFocus === 0
@@ -324,18 +437,15 @@ export class ApprovalModal {
       const deny = this.buttonFocus === 1
         ? theme.fg("accent", theme.bold("[ Deny ]"))
         : theme.fg("muted", "[ Deny ]");
-      const plain = "  [ Run ]   [ Deny ]";
-      rows.push({
-        plain,
+      fields.push({
+        plain: "  [ Run ]   [ Deny ]",
         // Composed from fixed button labels; frame() drops the style and
         // falls back to plain text when the box is too narrow for them.
         style: () => `  ${run}   ${deny}`,
       });
     }
 
-    rows.push({ plain: "" });
-    rows.push({ plain: FOOTER, style: (t) => theme.fg("muted", t) });
-    return rows;
+    return { header: { plain: "Command", style: (t) => theme.bold(t) }, middle, fields };
   }
 }
 

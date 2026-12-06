@@ -35,6 +35,7 @@ Design decisions derived from verification (see Log L3):
 - T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — done: sudo whoami → root via modal; secret TEST_TOKEN injected (len 6) and redacted in stdout and stderr; session file holds no sudo_password or secret values
 - T7 [S3,S8,S9] fix review findings R1-001, R1-002, R3 chunked input, R3 test — subagent (local model) — commit: 40d2073
 - T6 [S2,S3,S10,S14] centered themed approval modal — subagent (local model) — commit: 727e90e (abort-while-running message changed by parent to a distinct "Cancelled: ...")
+- T8 [S3,S14] Pi modal follow-ups: overlay height scrolling and kitty-protocol keys (R3-overlay-height-clipping) — subagent — commit: pending
 
 ### T6 detail (centered approval modal, `adapters/pi/`)
 
@@ -81,6 +82,12 @@ From the native review of PR #2 (lineage review-17e4e57cbb2c92c3), fix:
 - R3 test-passes-for-wrong-reason: fix the test at approval-modal.test.ts ("after resolving, further input and deny() are ignored") so the modal is resolved by Enter before the later input and deny(), and assert the first result is the approval.
 - Not in scope (follow-up): overlay height scrolling and kitty-protocol key matching (R3-overlay-height-clipping).
 
+### T8 detail (Pi modal follow-ups, `adapters/pi/`)
+
+Follow-ups from the review of PR #2 that were out of T7 scope (R3-overlay-height-clipping), approved by the user (L7):
+- Height / scrolling (S3: the full command must always be reachable, never truncated): the overlay opens with maxHeight "80%" but the component never bounded its height, so a long command was cut off past 80% of the terminal height. `ApprovalModal.render(width, maxRows?)` (maxRows optional = unlimited, existing callers/tests unchanged): the box never returns more lines than maxRows. When content does not fit, the top border+title, the focused field/buttons area and the footer always stay visible, and the Command section becomes a scrollable viewport with a muted scroll indicator (`↑ 3 more` / `↓ 12 more`). PageUp/PageDown scroll the command viewport by a page; Up/Down keep moving between fields when there are fields (existing behavior) and scroll the command when there are no fields (buttons mode). `pgup/pgdn scroll` is added to the footer only when scrolling is possible. Minimal maxRows degrades sanely (a tiny maxRows still shows at least title, one command line, the focused field or buttons, footer; never throws). `src/index.ts` passes the real limit: 80% of `tui.terminal.rows` (optional chaining, fallback unlimited), matching the overlay maxHeight "80%".
+- Kitty keyboard protocol: in `src/index.ts` translate raw input with Pi's helpers from `@earendil-works/pi-tui` (`parseKey(data)`, `matchesKey(data, keyId)`, `isKeyRelease(data)`, `decodeKittyPrintable(data)`); key ids include "up" "down" "left" "right" "tab" "shift+tab" "enter" "escape" "backspace" "pageUp" "pageDown". Key-release events are ignored. Recognized named keys map to the modal's key actions so Enter/Esc/Tab/Shift+Tab/arrows/PageUp/PageDown/Backspace work whether the terminal sends legacy sequences or kitty CSI-u sequences. The pure modules stay free of Pi imports: a new pure `src/keys.ts` normalizes kitty sequences to the legacy tokens the modal already handles and is tested with fake kitty sequences (`\x1b[13u` enter, `\x1b[27u` escape, `\x1b[9u` tab, `\x1b[9;2u` shift+tab, `\x1b[127u` backspace, and the release event `\x1b[13;1:3u`, which must be ignored). T7's chunked-input and bracketed-paste behavior must remain (existing tests stay green).
+
 ## Log
 
 - L1 (user, original request): "# Broker de secretos para agentes, v1 … Un núcleo (Go o Rust) que ejecuta comandos con sudo o secretos tras tu aprobación, sin que el agente vea nunca el valor, más un adaptador nativo por agente. … quiero hacer algo asi pero no se como mas menos oseas la idea es eso y eso si vamos hacerlo a partirlo mucho porfa"
@@ -89,3 +96,4 @@ From the native review of PR #2 (lineage review-17e4e57cbb2c92c3), fix:
 - L4 (user): "dale primero con pi que asi lo probamos y tal aqui nativament4"
 - L6 (evidence): T4 built by gentle-ai-worker on llama.cpp/qwen4-35b-a3b after fixing llama-server.service (running a deleted b13026 binary). 26/26 adapter tests pass; core-not-found message corrected to `cd core && go build -o ~/.local/bin/nod ./cmd/nod` (old command failed from repo root, go.mod lives in core/). src/index.ts glue reviewed by parent, untested until T5.
 - L5 (decision): sudo password served once so a wrong password costs one attempt (pam_faillock); `sudo -k` dropped because ticket is ppid-scoped without a tty.
+- L7 (user): "dale" — approved T8 (modal follow-ups: overlay scroll, kitty keys).
