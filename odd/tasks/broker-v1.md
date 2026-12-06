@@ -21,14 +21,14 @@ This slice delivers the core and the Pi adapter (covers Gentle Shell). Claude Co
 
 Design decisions derived from verification (see Log L3):
 - Secrets are injected as environment variables; the agent references them as `$NAME`, so the value never appears in the command text or argv.
-- sudo password reaches sudo through an askpass helper served over a private unix socket; never in argv or the command's env. Cached sudo credentials are dropped (`sudo -k`) after the run.
+- sudo password reaches sudo through an askpass helper served once over a private unix socket; never in argv or the command's env. No `sudo -k`: without a tty the sudo ticket is tied to the command's parent shell, which dies with the run (see L5).
 - Pi has no masked `ctx.ui.input`; masked entry is a custom `ctx.ui.custom()` component.
 - Without an interactive TUI (subagents, print/json mode) the Pi tool always refuses.
 
 ## Tasks
 
-- T1 [S5,S6] scaffold monorepo (core/, adapters/pi) — inline — commit: pending
-- T2 [S1,S6,S9] core: protocol v1, `nod version`, `nod exec` with env secrets and redaction — inline — commit: pending
+- T1 [S5,S6] scaffold monorepo (core/, adapters/pi) — inline — commit: bb24a27
+- T2 [S1,S6,S9] core: protocol v1, `nod version`, `nod exec` with env secrets and redaction — inline — commit: b314a2d (674 lines, over the ~400 slice; boundary recorded here)
 - T3 [S1,S7] core: sudo via askpass socket + `sudo -k` — inline — commit: pending
 - T4 [S3,S4,S5,S10,S11,S12] Pi adapter: core detection, tool, approval, masked input, wiring — inline — commit: pending
 - T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — pending
@@ -39,3 +39,4 @@ Design decisions derived from verification (see Log L3):
 - L2 (user decisions): threat model "Fuga accidental (Recomendado)"; language "la verdad no se en que lenguaje hacerlo" → Go; partition "Verificaciones primero".
 - L3 (verification): Pi `ctx.ui.input` has no mask option (dist/core/extensions/types.d.ts:89); `ctx.ui.custom()` allows a custom component; tool results persist to the session file; Gentle Shell tool_call handlers do not block third-party tools in the primary session. Claude Code 2.1.318 has the mods API. OpenCode 2.4.4 has no masked input (secret must be collected outside OpenCode).
 - L4 (user): "dale primero con pi que asi lo probamos y tal aqui nativament4"
+- L5 (decision): sudo password served once so a wrong password costs one attempt (pam_faillock); `sudo -k` dropped because ticket is ppid-scoped without a tty.

@@ -1,0 +1,81 @@
+// Package protocol defines the versioned JSON messages exchanged between an
+// agent adapter and the nod core. The adapter writes one Request to the core's
+// stdin and reads one Response from its stdout.
+package protocol
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// Version is the protocol version this core speaks.
+const Version = 1
+
+// Request asks the core to run one shell command.
+type Request struct {
+	Version int    `json:"version"`
+	Command string `json:"command"`
+	// Cwd is the working directory; empty means the core's own.
+	Cwd string `json:"cwd,omitempty"`
+	// Secrets are injected as environment variables; the command refers to
+	// them as $NAME so their values never appear in the command text.
+	Secrets map[string]string `json:"secrets,omitempty"`
+	// SudoPassword, when set, is handed to sudo through an askpass helper.
+	SudoPassword string `json:"sudo_password,omitempty"`
+	// TimeoutSeconds bounds the run; zero means DefaultTimeoutSeconds.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+}
+
+// DefaultTimeoutSeconds is used when a request does not set a timeout.
+const DefaultTimeoutSeconds = 600
+
+// Response reports the outcome. Output is redacted of every secret value.
+type Response struct {
+	Version   int    `json:"version"`
+	OK        bool   `json:"ok"`
+	ExitCode  int    `json:"exit_code"`
+	Output    string `json:"output"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+var secretName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// Validate checks the request before anything runs.
+func (r Request) Validate() error {
+	if r.Version != Version {
+		return fmt.Errorf("unsupported protocol version %d (this nod speaks %d)", r.Version, Version)
+	}
+	if strings.TrimSpace(r.Command) == "" {
+		return errors.New("command is empty")
+	}
+	for name, value := range r.Secrets {
+		if !secretName.MatchString(name) {
+			return fmt.Errorf("invalid secret name %q: use letters, digits and _ and do not start with a digit", name)
+		}
+		if strings.HasPrefix(name, "NOD_") {
+			return fmt.Errorf("invalid secret name %q: the NOD_ prefix is reserved", name)
+		}
+		if value == "" {
+			return fmt.Errorf("secret %q is empty", name)
+		}
+	}
+	if r.TimeoutSeconds < 0 {
+		return errors.New("timeout_seconds must not be negative")
+	}
+	return nil
+}
+
+// SecretValues lists every value that must never reach the agent.
+func (r Request) SecretValues() []string {
+	values := make([]string, 0, len(r.Secrets)+1)
+	for _, v := range r.Secrets {
+		values = append(values, v)
+	}
+	if r.SudoPassword != "" {
+		values = append(values, r.SudoPassword)
+	}
+	return values
+}
