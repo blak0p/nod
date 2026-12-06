@@ -1,0 +1,152 @@
+// Pi extension for nod: registers the `nod_run` tool. Thin glue only — all
+// logic lives in the pure modules ./core.ts, ./request.ts, ./masked-input.ts
+// and ./approval-modal.ts (loaded with jiti, TypeScript without build).
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import {
+  decodeKittyPrintable,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+import { findCore, runExec } from "./core.ts";
+import { buildRequest, formatResult } from "./request.ts";
+import { ApprovalModal, type ApprovalResult } from "./approval-modal.ts";
+
+// Exact strings required by the spec (broker-v1.md, T4 detail steps 2 and 4).
+const NO_UI_MESSAGE =
+  "nod_run needs the interactive Pi UI to ask for approval; it never runs from subagents or print mode.";
+const DENIED_MESSAGE = "Denied by the user: the command was not run.";
+
+export default function (pi: ExtensionAPI) {
+  pi.registerTool({
+    name: "nod_run",
+    label: "nod run",
+    description:
+      "Run a shell command with secret environment variables injected or via sudo, " +
+      "after the user approves it in this chat. The agent only sees the output with " +
+      "every secret value redacted.",
+    promptSnippet: "nod_run: run commands that need sudo or secrets, with in-chat approval",
+    promptGuidelines: [
+      "nod_run: it runs a shell command just like bash (same shell syntax, cwd, pipes and redirects); use it instead of bash for anything that needs sudo or a secret.",
+      "nod_run: to put a secret into a file, change only the key you need in place (sed for KEY=value files, jq --arg for JSON) instead of rewriting the whole file.",
+      "nod_run: reference secrets as $NAME in the command and list the names in secrets.",
+      "nod_run: set sudo: true when the command uses sudo.",
+      "nod_run: never ask the user to paste a secret in chat; values are typed into a masked prompt.",
+    ],
+    parameters: Type.Object({
+      command: Type.String({
+        description: "The shell command to run; refer to secrets as $NAME.",
+      }),
+      secrets: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "Env-var names whose values must be injected (asked masked, never stored).",
+        }),
+      ),
+      sudo: Type.Optional(
+        Type.Boolean({ description: "True when the command uses sudo." }),
+      ),
+      timeout_seconds: Type.Optional(
+        Type.Number({ description: "Run timeout in seconds (core default: 600)." }),
+      ),
+    }),
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const { command, secrets: secretNames = [], sudo = false, timeout_seconds } = params as {
+        command: string;
+        secrets?: string[];
+        sudo?: boolean;
+        timeout_seconds?: number;
+      };
+
+      // Without an interactive TUI there is no way to ask for approval: refuse.
+      if (!ctx.hasUI || ctx.mode !== "tui") {
+        throw new Error(NO_UI_MESSAGE);
+      }
+
+      // Find the core and check protocol v1 before anything else runs.
+      const { bin } = await findCore();
+
+      // One centered overlay per call (S4, S14): the exact, complete command
+      // (S3), one masked field per secret name plus the sudo password (S2),
+      // and Esc = explicit denial (S10). Values live only in memory.
+      // Set by the factory below; the abort listener uses it to deny.
+      let modalDeny: (() => void) | undefined;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const pending = ctx.ui.custom<ApprovalResult>((tui: any, theme: any, _keybindings: any, done: (value: ApprovalResult) => void) => {
+        const modal = new ApprovalModal({
+          command,
+          cwd: ctx.cwd,
+          secretNames,
+          sudo,
+          theme,
+          wrap: wrapTextWithAnsi,
+          visibleWidth,
+          truncate: truncateToWidth,
+          onResolve: (result) => done(result),
+        });
+        modalDeny = () => modal.deny();
+        return {
+          render(width: number): string[] {
+            return modal.render(width);
+          },
+          handleInput(data: string): void {
+            const printable = decodeKittyPrintable(data);
+            modal.handleInput(printable ?? data);
+            tui.requestRender?.();
+          },
+          invalidate(): void {},
+        };
+      }, {
+        overlay: true,
+        overlayOptions: { anchor: "center", width: "60%", minWidth: 50, maxHeight: "80%" },
+      });
+
+      // Aborting the tool call resolves the approval as deny (S10). The
+      // factory runs synchronously inside ctx.ui.custom, so modalDeny is set.
+      const onAbort = () => modalDeny?.();
+      if (signal?.aborted) {
+        modalDeny?.();
+      } else {
+        signal?.addEventListener("abort", onAbort, { once: true });
+      }
+      let result: ApprovalResult;
+      try {
+        result = await pending;
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+      }
+      if (!result.approved) {
+        throw new Error(DENIED_MESSAGE);
+      }
+
+      const request = buildRequest({
+        command,
+        cwd: ctx.cwd,
+        secrets: result.values,
+        sudoPassword: result.sudoPassword,
+        timeoutSeconds: timeout_seconds,
+      });
+      // The tool signal kills the core child on abort.
+      let resp;
+      try {
+        resp = await runExec(bin, request, signal);
+      } catch (err) {
+        if (signal?.aborted) {
+          // The command already started: it may have had partial effects.
+          throw new Error("Cancelled: the command was stopped while running and may have partially run.");
+        }
+        throw err;
+      }
+
+      // Defense in depth: redact the secret values again before returning.
+      // Tool args, content and details are persisted: none may hold a secret.
+      const secretValues = [
+        ...Object.values(result.values),
+        ...(result.sudoPassword ? [result.sudoPassword] : []),
+      ];
+      const text = formatResult(resp, secretValues);
+      return { content: [{ type: "text", text }], details: {} };
+    },
+  });
+}

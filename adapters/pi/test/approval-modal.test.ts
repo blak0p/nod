@@ -1,0 +1,287 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ApprovalModal } from "../src/approval-modal.ts";
+import type { ApprovalResult, ModalTheme } from "../src/approval-modal.ts";
+
+// Fake theme that ADDS width (tags/asterisks), so the width tests prove the
+// module measures plain text, not styled output.
+const theme: ModalTheme = {
+  fg: (c, t) => `<${c}>${t}</${c}>`,
+  bold: (t) => `*${t}*`,
+};
+
+function strip(s: string): string {
+  return s.replace(/<[^>]*>|\*/g, "");
+}
+
+// Local helpers injected into the module (index.ts injects the pi-tui ones).
+function visibleWidth(s: string): number {
+  return [...s].length;
+}
+
+function truncate(s: string, width: number): string {
+  return [...s].slice(0, Math.max(0, width)).join("");
+}
+
+function wrap(text: string, width: number): string[] {
+  if (width <= 0) return [text];
+  const out: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (candidate.length <= width) {
+      line = candidate;
+    } else if (word.length > width) {
+      if (line) {
+        out.push(line);
+        line = "";
+      }
+      let rest = word;
+      while (rest.length > width) {
+        out.push(rest.slice(0, width));
+        rest = rest.slice(width);
+      }
+      line = rest;
+    } else {
+      if (line) {
+        out.push(line);
+      }
+      out.push(word);
+      line = "";
+    }
+  }
+  if (line) out.push(line);
+  return out.length > 0 ? out : [""];
+}
+
+interface ModalOverrides {
+  command?: string;
+  cwd?: string;
+  secretNames?: string[];
+  sudo?: boolean;
+}
+
+function makeModal(over: ModalOverrides = {}) {
+  const results: ApprovalResult[] = [];
+  const modal = new ApprovalModal({
+    command: over.command ?? "echo hi",
+    cwd: over.cwd ?? "/tmp/proj",
+    secretNames: over.secretNames ?? [],
+    sudo: over.sudo ?? false,
+    theme,
+    wrap,
+    visibleWidth,
+    truncate,
+    onResolve: (r) => results.push(r),
+  });
+  return { modal, results };
+}
+
+// The single line carrying the focus marker `›`, checked by label.
+function focusedLines(lines: string[]): string[] {
+  return lines.map(strip).filter((l) => l.includes("›"));
+}
+
+function assertFocusOn(lines: string[], label: string): void {
+  const focused = focusedLines(lines);
+  assert.equal(focused.length, 1, `exactly one focused line, got: ${JSON.stringify(focused)}`);
+  assert.ok(focused[0].includes(label), `focus on ${label}, got: ${focused[0]}`);
+}
+
+test("every rendered line fits the given width, even with a width-adding theme", () => {
+  const { modal } = makeModal({
+    command: "curl -H \"Authorization: Bearer $API_TOKEN\" https://example.com/" + "z".repeat(120),
+    secretNames: ["API_TOKEN"],
+    sudo: true,
+  });
+  for (const width of [80, 60, 40, 20, 10]) {
+    const lines = modal.render(width);
+    assert.ok(lines.length > 0);
+    for (const line of lines) {
+      const plain = strip(line);
+      assert.ok(
+        plain.length <= width,
+        `line exceeds width ${width}: (${plain.length}) ${JSON.stringify(plain)}`,
+      );
+    }
+  }
+});
+
+test("the full command is wrapped and never truncated", () => {
+  const longToken = "z".repeat(120);
+  const command = `curl https://example.com/${longToken} --secret $API_TOKEN trailing-word-9999`;
+  const { modal } = makeModal({ command, secretNames: ["API_TOKEN"] });
+  const rendered = modal.render(60).map(strip).join("\n");
+  // Head and tail of the command survive: nothing was cut off.
+  assert.ok(rendered.includes("curl"), "command head missing");
+  assert.ok(rendered.includes("trailing-word-9999"), "command tail missing (truncated?)");
+  assert.ok(rendered.includes("--secret"), "middle of command missing");
+  // The long token is split across lines, but no character is dropped.
+  const zCount = (rendered.match(/z/g) ?? []).length;
+  assert.ok(zCount >= 120, `expected >=120 z characters, got ${zCount}`);
+  // No single line carries the whole token.
+  assert.ok(!modal.render(60).some((l) => strip(l).includes(longToken)));
+});
+
+test("typed secret values never appear in any rendered line, only bullets", () => {
+  const { modal } = makeModal({ secretNames: ["API_TOKEN"], sudo: true });
+  modal.handleInput("s3cr3t");
+  modal.handleInput("\t");
+  modal.handleInput("sudo-pw-42");
+  const rendered = modal.render(60).join("\n");
+  assert.ok(!rendered.includes("s3cr3t"), "secret value leaked into rendering");
+  assert.ok(!rendered.includes("sudo-pw-42"), "sudo password leaked into rendering");
+  assert.ok(rendered.includes("••••••"), "six bullets for s3cr3t");
+  assert.ok(rendered.includes("••••••••••"), "eleven bullets for sudo-pw-42");
+});
+
+test("backspace deletes a character before render", () => {
+  const { modal } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("abcd");
+  modal.handleInput("\x7f");
+  const rendered = modal.render(60).map(strip).join("\n");
+  assert.ok(rendered.includes("•••"));
+  assert.ok(!rendered.includes("••••"));
+});
+
+test("Tab and Down move focus forward, Up and Shift+Tab move it back", () => {
+  const { modal } = makeModal({ secretNames: ["API_TOKEN", "OTHER"], sudo: true });
+  assertFocusOn(modal.render(60), "API_TOKEN");
+  modal.handleInput("\t");
+  assertFocusOn(modal.render(60), "OTHER");
+  modal.handleInput("\t");
+  assertFocusOn(modal.render(60), "sudo password");
+  modal.handleInput("\x1b[B"); // down: wraps to first
+  assertFocusOn(modal.render(60), "API_TOKEN");
+  modal.handleInput("\x1b[A"); // up: wraps to last
+  assertFocusOn(modal.render(60), "sudo password");
+  modal.handleInput("\x1b[Z"); // shift+tab back
+  assertFocusOn(modal.render(60), "OTHER");
+});
+
+test("typing goes only to the focused field", () => {
+  const { modal } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  modal.handleInput("\t"); // focus OTHER
+  modal.handleInput("xyz");
+  const rendered = modal.render(60).map(strip).join("\n");
+  // Field lines carry the label but not the "secrets:" summary line.
+  const fieldLine = (label: string): string =>
+    rendered.split("\n").find((l) => l.includes(label) && !l.includes("secrets:")) ?? "";
+  assert.ok(!fieldLine("API_TOKEN").includes("•"), "unfocused field must show no bullets");
+  assert.ok(fieldLine("OTHER").includes("•••"), "focused field shows the typed bullets");
+  assert.ok(fieldLine("OTHER").includes("›"), "focus marker on OTHER");
+});
+
+test("Enter with an empty field does not submit and moves focus to the first empty one", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  modal.handleInput("aaa"); // API_TOKEN filled, focus still on it
+  modal.handleInput("\t");
+  modal.handleInput("\r"); // OTHER empty: no submit
+  assert.deepEqual(results, []);
+  assertFocusOn(modal.render(60), "OTHER");
+  modal.handleInput("\t"); // back to API_TOKEN (filled)
+  modal.handleInput("\r"); // OTHER still empty: no submit, focus jumps to it
+  assert.deepEqual(results, []);
+  assertFocusOn(modal.render(60), "OTHER");
+});
+
+test("Enter with all fields filled resolves approved with the values", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  modal.handleInput("aaa");
+  modal.handleInput("\t");
+  modal.handleInput("bbb");
+  modal.handleInput("\r");
+  assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "aaa", OTHER: "bbb" } }]);
+});
+
+test("Enter with all fields filled includes the sudo password separately", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"], sudo: true });
+  modal.handleInput("aaa");
+  modal.handleInput("\t");
+  const typedSudo = "pw12"; // fake test input, not a credential
+  modal.handleInput(typedSudo);
+  modal.handleInput("\r");
+  assert.deepEqual(results, [
+    { approved: true, values: { API_TOKEN: "aaa" }, sudoPassword: typedSudo },
+  ]);
+});
+
+test("Esc resolves denied", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"], sudo: true });
+  modal.handleInput("partial");
+  modal.handleInput("\x1b");
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("after resolving, further input and deny() are ignored", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("aaa\r");
+  modal.deny();
+  modal.handleInput("\x1b");
+  modal.handleInput("bbb\r");
+  assert.equal(results.length, 1);
+});
+
+test("no-field mode shows Run and Deny buttons; Left/Right move, Enter chooses", () => {
+  const { modal, results } = makeModal({ command: "echo hi" });
+  const initial = modal.render(60).join("\n");
+  assert.ok(strip(initial).includes("[ Run ]"));
+  assert.ok(strip(initial).includes("[ Deny ]"));
+  // Run starts focused (accent+bold), Deny muted.
+  assert.ok(initial.includes("<accent>*[ Run ]*</accent>"), "Run focused initially");
+  assert.ok(initial.includes("<muted>[ Deny ]</muted>"), "Deny muted initially");
+  modal.handleInput("\x1b[C"); // right -> Deny
+  const moved = modal.render(60).join("\n");
+  assert.ok(moved.includes("<accent>*[ Deny ]*</accent>"), "Deny focused after right");
+  assert.ok(moved.includes("<muted>[ Run ]</muted>"), "Run muted after right");
+  modal.handleInput("\r");
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("no-field mode: Tab moves and Enter on Run approves with empty values", () => {
+  const { modal, results } = makeModal({ command: "echo hi" });
+  modal.handleInput("\t"); // -> Deny
+  modal.handleInput("\x1b[D"); // left -> Run
+  modal.handleInput("\r");
+  assert.deepEqual(results, [{ approved: true, values: {} }]);
+});
+
+test("Esc in no-field mode also denies", () => {
+  const { modal, results } = makeModal({ command: "echo hi" });
+  modal.handleInput("\x1b");
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("sudo shows the runs-as-root warning line", () => {
+  const withSudo = makeModal({ sudo: true });
+  const rendered = withSudo.modal.render(60).join("\n");
+  assert.ok(strip(rendered).includes("runs as root"), "warning line missing");
+  assert.ok(rendered.includes("<warning>"), "warning not colored via theme");
+  const withoutSudo = makeModal({ sudo: false });
+  assert.ok(!strip(withoutSudo.modal.render(60).join("\n")).includes("runs as root"));
+});
+
+test("shows cwd, secret names and the exact command", () => {
+  const { modal } = makeModal({
+    command: "deploy --env production",
+    cwd: "/home/user/project",
+    secretNames: ["API_TOKEN", "DB_URL"],
+    sudo: false,
+  });
+  const rendered = strip(modal.render(80).join("\n"));
+  assert.ok(rendered.includes("deploy --env production"));
+  assert.ok(rendered.includes("/home/user/project"));
+  assert.ok(rendered.includes("API_TOKEN"));
+  assert.ok(rendered.includes("DB_URL"));
+  assert.ok(rendered.includes("nod · approve command"), "title in the top border");
+  assert.ok(rendered.includes("esc"), "esc hint");
+  assert.ok(rendered.includes("tab next • enter run • esc deny"), "footer hint");
+});
+
+test("bracketed paste into the focused field inserts bullets without leaks", () => {
+  const { modal } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("\x1b[200~past\x1b[201~");
+  const rendered = modal.render(60).join("\n");
+  assert.ok(!rendered.includes("past"));
+  assert.ok(rendered.includes("••••"));
+});

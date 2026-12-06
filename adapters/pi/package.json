@@ -1,0 +1,11 @@
+{
+  "name": "nod-pi",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "pi": {
+    "extensions": ["./src/index.ts"]
+  }
+}

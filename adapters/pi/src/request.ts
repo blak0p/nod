@@ -1,0 +1,65 @@
+// Request building and result formatting for the nod core protocol v1.
+// Pure module: no imports from @earendil-works/* or typebox, so node --test
+// can run it directly.
+
+import type { CoreResponse } from "./core.ts";
+
+export interface BuildRequestInput {
+  command: string;
+  cwd?: string;
+  /** Secret values keyed by env-var name; injected by the core, never seen by the agent. */
+  secrets?: Record<string, string>;
+  sudoPassword?: string;
+  timeoutSeconds?: number;
+}
+
+/** Build the protocol v1 request, omitting empty optional fields. */
+export function buildRequest(input: BuildRequestInput): Record<string, unknown> {
+  const request: Record<string, unknown> = {
+    version: 1,
+    command: input.command,
+  };
+  if (input.cwd) request.cwd = input.cwd;
+  if (input.secrets && Object.keys(input.secrets).length > 0) {
+    request.secrets = input.secrets;
+  }
+  if (input.sudoPassword) request.sudo_password = input.sudoPassword;
+  if (input.timeoutSeconds) request.timeout_seconds = input.timeoutSeconds;
+  return request;
+}
+
+/** Replace every secret value with [REDACTED] (defense in depth; the core already redacts). */
+export function redact(text: string, secretValues: string[]): string {
+  let out = text;
+  for (const value of secretValues) {
+    if (!value) continue;
+    out = out.split(value).join("[REDACTED]");
+  }
+  return out;
+}
+
+/**
+ * Format the core response as tool text: first line `ok (exit 0)`,
+ * `failed (exit N)` or `error: <error>`, then the output, with truncation
+ * noted. Secret values are redacted again before anything is returned.
+ */
+export function formatResult(resp: CoreResponse, secretValues: string[]): string {
+  const output = redact(resp.output ?? "", secretValues);
+  const error = redact(resp.error ?? "", secretValues);
+  let head: string;
+  if (error) {
+    head = `error: ${error}`;
+  } else if (resp.ok) {
+    head = `ok (exit ${resp.exit_code})`;
+  } else {
+    head = `failed (exit ${resp.exit_code})`;
+  }
+  const lines = [head];
+  if (output.length > 0) {
+    lines.push(output.replace(/\n+$/, ""));
+  }
+  if (resp.truncated) {
+    lines.push("(output truncated)");
+  }
+  return lines.join("\n");
+}

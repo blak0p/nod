@@ -18,6 +18,7 @@ This slice delivers the core and the Pi adapter (covers Gentle Shell). Claude Co
 - S11 Acceptance: "Sin el núcleo instalado, el adaptador falla con mensaje claro"
 - S12 Threat model (user decision): "Fuga accidental" — approval lives in the agent UI, local stdio channel, no channel auth.
 - S13 Core language: Go (agent decision, user had no preference).
+- S14 Approval UI (user, after first real test): "mira funciona perfectamente pero la ui ahi no me gusta [...] me gustaria tipo en el centro algo tipo esto [command palette overlay] mas menos pero que coja la estetica de el pi que el chaval tenga configurado". Asking the secret every time stays (S2).
 
 Design decisions derived from verification (see Log L3):
 - Secrets are injected as environment variables; the agent references them as `$NAME`, so the value never appears in the command text or argv.
@@ -29,9 +30,46 @@ Design decisions derived from verification (see Log L3):
 
 - T1 [S5,S6] scaffold monorepo (core/, adapters/pi) — inline — commit: bb24a27
 - T2 [S1,S6,S9] core: protocol v1, `nod version`, `nod exec` with env secrets and redaction — inline — commit: b314a2d (674 lines, over the ~400 slice; boundary recorded here)
-- T3 [S1,S7] core: sudo via askpass socket + `sudo -k` — inline — commit: pending
-- T4 [S3,S4,S5,S10,S11,S12] Pi adapter: core detection, tool, approval, masked input, wiring — inline — commit: pending
-- T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — pending
+- T3 [S1,S7] core: sudo via askpass socket served once — inline — commit: fb5427d
+- T4 [S2,S3,S4,S5,S8,S10,S11,S12] Pi adapter: core detection, tool, approval, masked input, wiring — subagent (user asked: "podes usar sub agentes que quiero probar el modelo local que le puse") — commit: a7d46a3
+- T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — done: sudo whoami → root via modal; secret TEST_TOKEN injected (len 6) and redacted in stdout and stderr; session file holds no sudo_password or secret values
+- T6 [S2,S3,S10,S14] centered themed approval modal — subagent (local model) — commit: 727e90e (abort-while-running message changed by parent to a distinct "Cancelled: ...")
+
+### T6 detail (centered approval modal, `adapters/pi/`)
+
+Replace the `ctx.ui.confirm` + bottom masked prompts with ONE centered overlay per call:
+- Open with `ctx.ui.custom<Result>(factory, { overlay: true, overlayOptions: { anchor: "center", width: "60%", minWidth: 50, maxHeight: "80%" } })` (verified: OverlayAnchor includes "center"; width/maxHeight accept number or "N%"; minWidth is a number).
+- Look like Pi's own command palette: a rounded box (╭╮╰╯│─) drawn in `theme.fg("accent", …)`, title in the top border (`nod · approve command`), hint top-right `esc`. Colors ONLY through the injected `theme` so the user's configured Pi theme applies: use `theme.fg("accent" | "muted" | "warning", text)` and `theme.bold(text)`; no hard-coded ANSI colors.
+- Content: section `Command` with the exact full command wrapped (never truncated: S3) with `wrapTextWithAnsi(text, width)` from `@earendil-works/pi-tui`; then muted lines `cwd`, `secrets`, `sudo`; when sudo is true a warning line `runs as root`.
+- Fields: one masked field per secret name, then one for the sudo password (reuse MaskedInput state). The focused field shows `› NAME  •••••` plus a cursor; Tab / Shift+Tab or Up/Down move between fields; Enter on the last field submits only when every field is non-empty (otherwise moves focus to the first empty one).
+- Without fields (no secrets, no sudo): two buttons `[ Run ]  [ Deny ]`, Left/Right/Tab move, Enter chooses.
+- Esc anywhere = deny: the tool throws exactly `Denied by the user: the command was not run.` (S10).
+- Footer in muted: `tab next • enter run • esc deny`.
+- Every line is padded/truncated to the box width with `visibleWidth` / `truncateToWidth` from `@earendil-works/pi-tui` (no line wider than `width`).
+- Put rendering + key handling in a pure module `src/approval-modal.ts` that takes a minimal theme interface `{ fg(color, text), bold(text) }` and a width function, so it is tested with `node --test` using a fake theme (no Pi imports in the pure module; inject `wrap`, `visibleWidth` and `truncate` helpers or implement simple local ones for tests). `src/index.ts` only wires it to `ctx.ui.custom` and `decodeKittyPrintable`.
+- Also: pass the tool's `signal` so an aborted tool call stops waiting (call `done` with deny on abort) and kill the `nod exec` child on abort if `runExec` can take a signal.
+
+### T4 detail (Pi adapter, `adapters/pi/`)
+
+Core contract: see `core/README.md` (protocol v1). Find the core as `$NOD_BIN` if set, else `nod` on PATH. Detection runs `nod version` and checks `protocol === 1`.
+
+Pi extension API facts (verified, Pi 1.6.0; the worker cannot read Pi's install, so these are authoritative):
+- Entry: `export default function (pi: ExtensionAPI) { ... }`, types from `@earendil-works/pi-coding-agent` (import type only), schemas with `import { Type } from "typebox"`. Loaded with jiti, TypeScript without build. Package manifest: `package.json` with `"pi": { "extensions": ["./src/index.ts"] }`. Do not list `@earendil-works/*` or `typebox` in dependencies (host-provided).
+- `pi.registerTool({ name, label, description, promptSnippet?, promptGuidelines?: string[], parameters, async execute(toolCallId, params, signal, onUpdate, ctx) { return { content: [{ type: "text", text }], details: {} } } })`. Throwing from execute, or returning `isError: true`, reports an error to the model. Tool args, `content` AND `details` are persisted in the session file: none may hold a secret value.
+- `promptGuidelines` bullets are appended flat to the system prompt; each must name the tool.
+- `ctx.hasUI` false in print/json mode (subagents); `ctx.mode` is `"tui" | "rpc" | "json" | "print"`; `ctx.cwd` is the working directory.
+- `await ctx.ui.confirm(title: string, message: string): Promise<boolean>`.
+- `ctx.ui.input` has NO masking: do not use it for secrets.
+- Masked entry: `await ctx.ui.custom<string | undefined>((tui, theme, keybindings, done) => ({ render(width: number): string[], handleInput(data: string): void, invalidate(): void }))`. `done(value)` closes it. `keybindings.matches(data, "tui.select.confirm")` / `"tui.select.cancel"` detect Enter/Escape. From `@earendil-works/pi-tui`: `matchesKey(data, "backspace" | "enter" | "escape")`, `decodeKittyPrintable(data): string | undefined`, `truncateToWidth(text, width)`. Pasted text may arrive as `\x1b[200~...\x1b[201~` (bracketed paste). `theme.fg("accent" | "muted" | "warning", text)` styles text. Call `tui.requestRender()` after state changes if available (guard with optional chaining).
+
+Behavior:
+1. Tool name `nod_run`, params: `command` (string, required), `secrets` (array of env-var names, optional), `sudo` (boolean, optional), `timeout_seconds` (number, optional). Guidelines tell the model: reference secrets as `$NAME` in the command and list the names in `secrets`; set `sudo: true` when the command uses sudo; never ask the user to paste a secret in chat; use nod_run instead of bash for anything needing sudo or a secret.
+2. No UI (`!ctx.hasUI` or `ctx.mode !== "tui"`): refuse without running, error text `nod_run needs the interactive Pi UI to ask for approval; it never runs from subagents or print mode.`
+3. Core missing or wrong protocol (S11): error `nod core not found: install it with \`cd core && go build -o ~/.local/bin/nod ./cmd/nod\` or set NOD_BIN.` (or a protocol-mismatch message naming both versions).
+4. Approval (S3, S10): `ctx.ui.confirm` with the exact full command, cwd, secret names and whether sudo is used. Denied, or a masked prompt cancelled: return an error result `Denied by the user: the command was not run.`
+5. Masked prompt per secret name and one for sudo (S2): shows the name and `•` per character; Enter submits (empty value is not accepted), Escape cancels, Backspace deletes. Values live only in memory for the call.
+6. Spawn the core (`execFile`/`spawn` of `nod exec`), write the request JSON to stdin, parse the response. Before returning, redact the secret values again in the adapter (defense in depth). Result text: first line `ok (exit 0)` or `failed (exit N)` / `error: <error>`, then the output; `truncated` noted.
+7. Pure logic (request building, response formatting, redaction, masked-input state machine, core detection parsing) lives in modules with no Pi imports, tested with `node --test` (Node 26 runs .ts directly).
 
 ## Log
 
@@ -39,4 +77,5 @@ Design decisions derived from verification (see Log L3):
 - L2 (user decisions): threat model "Fuga accidental (Recomendado)"; language "la verdad no se en que lenguaje hacerlo" → Go; partition "Verificaciones primero".
 - L3 (verification): Pi `ctx.ui.input` has no mask option (dist/core/extensions/types.d.ts:89); `ctx.ui.custom()` allows a custom component; tool results persist to the session file; Gentle Shell tool_call handlers do not block third-party tools in the primary session. Claude Code 2.1.318 has the mods API. OpenCode 2.4.4 has no masked input (secret must be collected outside OpenCode).
 - L4 (user): "dale primero con pi que asi lo probamos y tal aqui nativament4"
+- L6 (evidence): T4 built by gentle-ai-worker on llama.cpp/qwen4-35b-a3b after fixing llama-server.service (running a deleted b13026 binary). 26/26 adapter tests pass; core-not-found message corrected to `cd core && go build -o ~/.local/bin/nod ./cmd/nod` (old command failed from repo root, go.mod lives in core/). src/index.ts glue reviewed by parent, untested until T5.
 - L5 (decision): sudo password served once so a wrong password costs one attempt (pam_faillock); `sudo -k` dropped because ticket is ppid-scoped without a tty.
