@@ -50,6 +50,33 @@ Response (stdout):
   timeout, or a command that could not start. `exit_code` is then `-1`.
 - The command's stdin is `/dev/null`.
 
+## sudo
+
+With `sudo_password` set, the core creates a private `0700` temporary
+directory holding:
+
+- a unix socket that serves the password **once**;
+- an askpass script that runs `nod askpass <socket>`;
+- a `sudo` shim that runs the real sudo with `-A`.
+
+The shim directory goes first on `PATH` and `SUDO_ASKPASS` points at the
+script, so `sudo …` in the command asks the core instead of a terminal. The
+password never appears on argv or in the command's environment, and the
+directory is removed when the command ends.
+
+Serving once means a wrong password costs one failed attempt, not three, so
+`pam_faillock` does not lock the account. With the right password, sudo caches
+the credential for the shell that ran it (no terminal, so the cache is tied to
+that parent process) and later `sudo` calls in the same command do not ask
+again. Limits:
+
+- `/usr/bin/sudo` called by absolute path bypasses the shim; use `sudo -A` or
+  plain `sudo`.
+- `sudo` nested in another shell (`bash -c 'sudo …'`) after the first one has
+  a different parent and gets no password.
+
+`nod askpass` is internal; it is not part of the usage text.
+
 ## Redaction
 
 Every secret value, and the sudo password, is replaced in the output and in

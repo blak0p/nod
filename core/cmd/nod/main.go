@@ -33,17 +33,13 @@ func main() {
 		writeJSON(map[string]any{"nod": nodVersion, "protocol": protocol.Version})
 	case "exec":
 		writeJSON(execRequest(os.Stdin))
+	case "askpass": // internal: SUDO_ASKPASS helper spawned by sudo
+		os.Exit(askpass(os.Args[2:]))
 	default:
-		if handled := runSubcommand(os.Args[1]); handled {
-			return
-		}
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
 }
-
-// runSubcommand handles internal subcommands added by later tasks.
-var runSubcommand = func(string) bool { return false }
 
 func execRequest(r io.Reader) protocol.Response {
 	var req protocol.Request
