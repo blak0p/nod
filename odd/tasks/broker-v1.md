@@ -33,7 +33,7 @@ Design decisions derived from verification (see Log L3):
 - T3 [S1,S7] core: sudo via askpass socket served once — inline — commit: fb5427d
 - T4 [S2,S3,S4,S5,S8,S10,S11,S12] Pi adapter: core detection, tool, approval, masked input, wiring — subagent (user asked: "podes usar sub agentes que quiero probar el modelo local que le puse") — commit: a7d46a3
 - T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — sudo whoami returned root on 2nd try; session grep pending
-- T6 [S2,S3,S10,S14] centered themed approval modal — subagent — commit: pending
+- T6 [S2,S3,S10,S14] centered themed approval modal — subagent (local model) — commit: 727e90e (abort-while-running message changed by parent to a distinct "Cancelled: ...")
 
 ### T6 detail (centered approval modal, `adapters/pi/`)
 
