@@ -476,15 +476,61 @@ test("T8: minimal sizes degrade sanely — never throw, never exceed maxRows", (
 });
 
 test("T8: a minimal maxRows still shows title, one command line, the field and the footer", () => {
-  // 1 field: fixed cost = top + header + field + blank + footer + bottom = 6,
-  // so maxRows=7 leaves one viewport line for the command.
+  // R1-001 budget: 5 fixed rows + the field + 2 viewport rows = 8 is the minimum full layout.
   const { modal } = makeModal({ command: "alpha " + "beta ".repeat(60), secretNames: ["API_TOKEN"] });
-  const lines = modal.render(60, 7).map(strip);
-  assert.equal(lines.length, 7);
+  const lines = modal.render(60, 8).map(strip);
+  assert.equal(lines.length, 8);
   assert.ok(lines[0].includes("nod · approve command"), "title missing");
   assert.ok(lines.some((l) => l.includes("alpha")), "one command line missing");
   assert.ok(lines.some((l) => l.includes("›")), "focused field missing");
   assert.ok(lines.some((l) => l.includes("tab next • enter run")), "footer missing");
+});
+
+// Review fix R1-001 (lineage review-2607cbea528e4a81): height budget.
+test("R1-001: 20 secrets on maxRows 19 collapse to the focused field plus a counter", () => {
+  const names = Array.from({ length: 20 }, (_, i) => `SECRET_${i}`);
+  const { modal } = makeModal({ command: "deploy --all $SECRET_0 $SECRET_1", secretNames: names });
+  for (let maxRows = 1; maxRows <= 19; maxRows++) {
+    assert.ok(modal.render(60, maxRows).length <= maxRows, `maxRows=${maxRows} exceeded`);
+  }
+  const lines = modal.render(60, 19).map(strip);
+  assert.ok(lines.some((l) => l.includes("deploy")), "command row missing");
+  assert.ok(lines.some((l) => l.includes("field 1 of 20")), "collapsed counter missing");
+  assert.ok(lines.some((l) => l.includes("tab next • enter run")), "footer missing");
+  assert.equal(lines.filter((l) => l.includes("›")).length, 1, "exactly one focused field row");
+  // Tab moves to field 2: the shown field follows focus, counter updates.
+  modal.handleInput("\t");
+  const after = modal.render(60, 19).map(strip);
+  const focused = after.filter((l) => l.includes("›"));
+  assert.equal(focused.length, 1);
+  assert.ok(focused[0].includes("SECRET_1"), `focus on field 2, got: ${focused[0]}`);
+  assert.ok(after.some((l) => l.includes("field 2 of 20")), "counter did not follow focus");
+});
+
+test("R1-001: a too-small maxRows shows a too-small message and Enter never approves", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  const lines = modal.render(60, 5);
+  assert.ok(lines.length > 0 && lines.length <= 5, `bad render: ${lines.length} lines`);
+  const text = strip(lines.join("\n"));
+  assert.ok(text.includes("too small"), "too-small message missing");
+  assert.ok(!text.includes("echo hi"), "command must not be shown in the too-small box");
+  modal.handleInput("aaa"); // fill the field anyway
+  modal.handleInput("\r"); // Enter must NOT approve
+  assert.deepEqual(results, []);
+  modal.handleInput("\x1b"); // esc still denies
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("R1-001: a too-small box blocks Enter in buttons mode too", () => {
+  const { modal, results } = makeModal({ command: "echo hi" });
+  modal.render(60, 5);
+  modal.handleInput("\r"); // Run focused: must not approve
+  assert.deepEqual(results, []);
+  modal.handleInput("\x1b[C"); // right -> Deny
+  modal.handleInput("\r"); // Enter on Deny: only esc/deny resolves
+  assert.deepEqual(results, []);
+  modal.handleInput("\x1b");
+  assert.deepEqual(results, [{ approved: false }]);
 });
 
 // ---------------------------------------------------------------------------

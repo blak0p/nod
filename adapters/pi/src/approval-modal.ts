@@ -94,6 +94,8 @@ export class ApprovalModal {
   private scrollable = false;
   private middleCount = 0;
   private contentH = 0;
+  // maxRows of the last bounded render; gates approval in the too-small box (R1-001).
+  private lastMaxRows?: number;
 
   constructor(opts: ApprovalModalOptions) {
     this.opts = opts;
@@ -129,16 +131,38 @@ export class ApprovalModal {
   /**
    * Render the full overlay; every line is exactly padded/truncated to `width`.
    * `maxRows` (optional, unlimited when omitted) bounds the total line count
-   * (T8): when the content does not fit, the top border+title, the "Command"
-   * header, the focused field/buttons area and the footer stay visible while
-   * the command section becomes a scrollable viewport with a muted indicator.
+   * (T8/R1-001): 5 fixed rows (top, header, blank, footer, bottom) + fields +
+   * a command viewport of >= 2 rows. When all fields
+   * don't fit they collapse to the focused one plus a muted `field N of M`
+   * counter; a too-small box blocks approval (approvalBlocked).
    */
   render(width: number, maxRows?: number): string[] {
     const w = Math.max(1, Math.floor(width));
     const inner = Math.max(1, w - 4); // content width between "│ " and " │"
-    const { header, middle, fields } = this.sections(inner);
     const { theme } = this.opts;
+    const m = maxRows === undefined ? undefined : Math.max(0, Math.floor(maxRows));
+    this.lastMaxRows = m;
 
+    // Height budget (R1-001): viewport >= 2 rows; fields collapse when they don't fit.
+    const n = this.fields.length;
+    const fullFieldRows = Math.max(1, n); // buttons mode: one button row
+    const needFull = 5 + fullFieldRows + 2;
+    const needCollapsed = 5 + (n > 1 ? 2 : 1) + 2;
+    if (m !== undefined && m < needCollapsed) {
+      // Too-small box: the command cannot be shown, so approval is blocked.
+      this.scrollable = false;
+      this.contentH = 0;
+      return [
+        this.renderTop(w),
+        this.frame("terminal too small to show the command", (t) => theme.fg("warning", t), inner),
+        this.frame("enlarge the terminal or press esc", (t) => theme.fg("muted", t), inner),
+        this.renderBottom(w),
+      ].slice(0, m);
+    }
+    const collapsed = n > 1 && m !== undefined && m < needFull;
+    const fieldRows = collapsed ? 2 : fullFieldRows;
+
+    const { header, middle, fields } = this.sections(inner, collapsed);
     const top = this.renderTop(w);
     const bottom = this.renderBottom(w);
     const headerLine = this.frame(header.plain, header.style, inner);
@@ -149,17 +173,6 @@ export class ApprovalModal {
       (t) => theme.fg("muted", t),
       inner,
     );
-    // Fixed cost: top border + header + fields + blank + footer + bottom border.
-    const fixed = fields.length + 5;
-    const m = maxRows === undefined ? undefined : Math.floor(maxRows);
-
-    if (m !== undefined && m < fixed) {
-      // Tiny box: degrade sanely, still capped at maxRows, never throws.
-      this.scrollable = false;
-      this.contentH = 0;
-      const priority = [top, headerLine, ...fieldLines, blankLine, footerLine(false), bottom];
-      return priority.slice(0, Math.max(0, m));
-    }
 
     let viewport: string[];
     let scrolling = false;
@@ -168,44 +181,41 @@ export class ApprovalModal {
       this.contentH = 0;
       viewport = middle.map((row) => this.frame(row.plain, row.style, inner));
     } else {
-      const viewportH = m - fixed; // >= 1 when m >= fixed; 0 when m === fixed
+      const viewportH = m - 5 - fieldRows; // >= 2 by construction above
       this.middleCount = middle.length;
       const maxScroll = Math.max(0, middle.length - viewportH);
       this.scrollY = Math.max(0, Math.min(this.scrollY, maxScroll));
-      scrolling = viewportH >= 1 && middle.length > viewportH;
+      scrolling = middle.length > viewportH;
       this.scrollable = scrolling;
       if (!scrolling) {
         this.contentH = 0;
-        if (viewportH === 0) {
-          // The fixed cost already fills maxRows: no viewport room left.
-          viewport = [];
-        } else {
-          // Everything fits: the whole middle renders, no indicator.
-          viewport = middle.map((row) => this.frame(row.plain, row.style, inner));
-        }
+        // Everything fits: the whole middle renders, no indicator.
+        viewport = middle.map((row) => this.frame(row.plain, row.style, inner));
       } else {
-        // The indicator takes one viewport line, except in a 1-line viewport
-        // where the command line itself wins (minimal-size guarantee).
-        let showIndicator = true;
-        if (viewportH === 1) showIndicator = false;
-        this.contentH = showIndicator ? viewportH - 1 : viewportH;
+        // The indicator takes one viewport row; the command keeps >= 1 row.
+        this.contentH = viewportH - 1;
         const window = middle.slice(this.scrollY, this.scrollY + this.contentH);
         viewport = window.map((row) => this.frame(row.plain, row.style, inner));
-        if (showIndicator) {
-          const parts: string[] = [];
-          if (this.scrollY > 0) parts.push(`↑ ${this.scrollY}`);
-          const below = Math.max(0, middle.length - (this.scrollY + this.contentH));
-          if (below > 0) parts.push(`↓ ${below}`);
-          if (parts.length > 0) {
-            viewport.push(
-              this.frame(`${parts.join(" · ")} more`, (t) => theme.fg("muted", t), inner),
-            );
-          }
+        const parts: string[] = [];
+        if (this.scrollY > 0) parts.push(`↑ ${this.scrollY}`);
+        const below = Math.max(0, middle.length - (this.scrollY + this.contentH));
+        if (below > 0) parts.push(`↓ ${below}`);
+        if (parts.length > 0) {
+          viewport.push(
+            this.frame(`${parts.join(" · ")} more`, (t) => theme.fg("muted", t), inner),
+          );
         }
       }
     }
 
     return [top, headerLine, ...viewport, ...fieldLines, blankLine, footerLine(scrolling), bottom];
+  }
+
+  // True when the last bounded render was the too-small box: the command is
+  // hidden, so Enter/Run must not approve (only esc/deny resolves) (R1-001).
+  private get approvalBlocked(): boolean {
+    const n = this.fields.length;
+    return this.lastMaxRows !== undefined && this.lastMaxRows < 5 + (n > 1 ? 2 : Math.max(1, n)) + 2;
   }
 
   /** Scroll the command viewport by one page in `dir` (-1 up, +1 down). */
@@ -309,6 +319,7 @@ export class ApprovalModal {
 
   /** Enter: submit when every field is filled, else focus the first empty one. */
   private submitOrMove(): void {
+    if (this.approvalBlocked) return; // too-small box: never approve (R1-001)
     const empty = this.fields.findIndex((f) => f.input.value === "");
     if (empty === -1) {
       const values: Record<string, string> = {};
@@ -345,6 +356,7 @@ export class ApprovalModal {
         return;
       case "\r":
       case "\n":
+        if (this.approvalBlocked) return; // too-small box: never approve (R1-001)
         this.settle(this.buttonFocus === 0
           ? { approved: true, values: {} }
           : { approved: false });
@@ -402,7 +414,7 @@ export class ApprovalModal {
    * the field/buttons area are always visible; `middle` (the wrapped command and
    * the muted info lines) is the scrollable viewport when the box is height-bounded.
    */
-  private sections(inner: number): { header: Row; middle: Row[]; fields: Row[] } {
+  private sections(inner: number, collapsed: boolean): { header: Row; middle: Row[]; fields: Row[] } {
     const { theme, wrap } = this.opts;
     const wrapWidth = Math.max(1, inner - 2); // two-space indent
     const middle: Row[] = [];
@@ -443,12 +455,19 @@ export class ApprovalModal {
 
     const fields: Row[] = [];
     if (this.fields.length > 0) {
-      this.fields.forEach((field, i) => {
+      // R1-001: when fields don't fit, show only the focused one (Tab/Shift+Tab
+      // still move focus; the shown field follows) plus a muted counter row.
+      const indices = collapsed ? [this.focus] : this.fields.map((_, i) => i);
+      for (const i of indices) {
+        const field = this.fields[i];
         const focused = i === this.focus;
         const bullets = BULLET.repeat(field.input.value.length);
         const plain = `${focused ? FOCUS_MARK : " "} ${field.label}  ${bullets}${focused ? CURSOR : ""}`;
         fields.push({ plain, style: focused ? (t) => theme.fg("accent", t) : undefined });
-      });
+      }
+      if (collapsed) {
+        fields.push({ plain: `field ${this.focus + 1} of ${this.fields.length}`, style: (t) => theme.fg("muted", t) });
+      }
     } else {
       const run = this.buttonFocus === 0
         ? theme.fg("accent", theme.bold("[ Run ]"))
