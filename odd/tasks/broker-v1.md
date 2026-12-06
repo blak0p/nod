@@ -18,6 +18,7 @@ This slice delivers the core and the Pi adapter (covers Gentle Shell). Claude Co
 - S11 Acceptance: "Sin el núcleo instalado, el adaptador falla con mensaje claro"
 - S12 Threat model (user decision): "Fuga accidental" — approval lives in the agent UI, local stdio channel, no channel auth.
 - S13 Core language: Go (agent decision, user had no preference).
+- S14 Approval UI (user, after first real test): "mira funciona perfectamente pero la ui ahi no me gusta [...] me gustaria tipo en el centro algo tipo esto [command palette overlay] mas menos pero que coja la estetica de el pi que el chaval tenga configurado". Asking the secret every time stays (S2).
 
 Design decisions derived from verification (see Log L3):
 - Secrets are injected as environment variables; the agent references them as `$NAME`, so the value never appears in the command text or argv.
@@ -31,7 +32,22 @@ Design decisions derived from verification (see Log L3):
 - T2 [S1,S6,S9] core: protocol v1, `nod version`, `nod exec` with env secrets and redaction — inline — commit: b314a2d (674 lines, over the ~400 slice; boundary recorded here)
 - T3 [S1,S7] core: sudo via askpass socket served once — inline — commit: fb5427d
 - T4 [S2,S3,S4,S5,S8,S10,S11,S12] Pi adapter: core detection, tool, approval, masked input, wiring — subagent (user asked: "podes usar sub agentes que quiero probar el modelo local que le puse") — commit: a7d46a3
-- T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — pending
+- T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — sudo whoami returned root on 2nd try; session grep pending
+- T6 [S2,S3,S10,S14] centered themed approval modal — subagent — commit: pending
+
+### T6 detail (centered approval modal, `adapters/pi/`)
+
+Replace the `ctx.ui.confirm` + bottom masked prompts with ONE centered overlay per call:
+- Open with `ctx.ui.custom<Result>(factory, { overlay: true, overlayOptions: { anchor: "center", width: "60%", minWidth: 50, maxHeight: "80%" } })` (verified: OverlayAnchor includes "center"; width/maxHeight accept number or "N%"; minWidth is a number).
+- Look like Pi's own command palette: a rounded box (╭╮╰╯│─) drawn in `theme.fg("accent", …)`, title in the top border (`nod · approve command`), hint top-right `esc`. Colors ONLY through the injected `theme` so the user's configured Pi theme applies: use `theme.fg("accent" | "muted" | "warning", text)` and `theme.bold(text)`; no hard-coded ANSI colors.
+- Content: section `Command` with the exact full command wrapped (never truncated: S3) with `wrapTextWithAnsi(text, width)` from `@earendil-works/pi-tui`; then muted lines `cwd`, `secrets`, `sudo`; when sudo is true a warning line `runs as root`.
+- Fields: one masked field per secret name, then one for the sudo password (reuse MaskedInput state). The focused field shows `› NAME  •••••` plus a cursor; Tab / Shift+Tab or Up/Down move between fields; Enter on the last field submits only when every field is non-empty (otherwise moves focus to the first empty one).
+- Without fields (no secrets, no sudo): two buttons `[ Run ]  [ Deny ]`, Left/Right/Tab move, Enter chooses.
+- Esc anywhere = deny: the tool throws exactly `Denied by the user: the command was not run.` (S10).
+- Footer in muted: `tab next • enter run • esc deny`.
+- Every line is padded/truncated to the box width with `visibleWidth` / `truncateToWidth` from `@earendil-works/pi-tui` (no line wider than `width`).
+- Put rendering + key handling in a pure module `src/approval-modal.ts` that takes a minimal theme interface `{ fg(color, text), bold(text) }` and a width function, so it is tested with `node --test` using a fake theme (no Pi imports in the pure module; inject `wrap`, `visibleWidth` and `truncate` helpers or implement simple local ones for tests). `src/index.ts` only wires it to `ctx.ui.custom` and `decodeKittyPrintable`.
+- Also: pass the tool's `signal` so an aborted tool call stops waiting (call `done` with deny on abort) and kill the `nod exec` child on abort if `runExec` can take a signal.
 
 ### T4 detail (Pi adapter, `adapters/pi/`)
 
