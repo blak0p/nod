@@ -29,7 +29,8 @@ export default function (pi: ExtensionAPI) {
       "every secret value redacted.",
     promptSnippet: "nod_run: run commands that need sudo or secrets, with in-chat approval",
     promptGuidelines: [
-      "nod_run: use it instead of bash for anything that needs sudo or a secret.",
+      "nod_run: it runs a shell command just like bash (same shell syntax, cwd, pipes and redirects); use it instead of bash for anything that needs sudo or a secret.",
+      "nod_run: to put a secret into a file, change only the key you need in place (sed for KEY=value files, jq --arg for JSON) instead of rewriting the whole file.",
       "nod_run: reference secrets as $NAME in the command and list the names in secrets.",
       "nod_run: set sudo: true when the command uses sudo.",
       "nod_run: never ask the user to paste a secret in chat; values are typed into a masked prompt.",

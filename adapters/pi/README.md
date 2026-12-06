@@ -57,7 +57,22 @@ opens in the chat, styled with your configured Pi theme:
 - `Esc` anywhere denies; the agent receives the explicit rejection
   `Denied by the user: the command was not run.` and nothing is executed.
 
-Interrupting the tool call (abort) also denies and kills the core process.
+Interrupting the tool call while the modal is open denies; interrupting it
+while the command runs kills the core process and reports that the command may
+have partially run.
+
+`nod_run` behaves like `bash` (same shell syntax, cwd, pipes, redirects), so
+it can also write secrets into files. The tool tells the agent to change only
+the key it needs, for example:
+
+```sh
+sed -i "s|^DB_PASS=.*|DB_PASS=$DB_PASS|" .env
+jq --arg t "$API_TOKEN" '.github.token = $t' config.json > config.tmp && mv config.tmp config.json
+```
+
+Once a secret is in a file, nod no longer protects it: any tool that reads the
+file sees the value. Protecting files such as `.env` from being read is left to
+the agent's own guards.
 
 ## Threat model
 
