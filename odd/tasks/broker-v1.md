@@ -30,7 +30,7 @@ Design decisions derived from verification (see Log L3):
 - T1 [S5,S6] scaffold monorepo (core/, adapters/pi) — inline — commit: bb24a27
 - T2 [S1,S6,S9] core: protocol v1, `nod version`, `nod exec` with env secrets and redaction — inline — commit: b314a2d (674 lines, over the ~400 slice; boundary recorded here)
 - T3 [S1,S7] core: sudo via askpass socket served once — inline — commit: fb5427d
-- T4 [S2,S3,S4,S5,S8,S10,S11,S12] Pi adapter: core detection, tool, approval, masked input, wiring — subagent (user asked: "podes usar sub agentes que quiero probar el modelo local que le puse") — commit: pending
+- T4 [S2,S3,S4,S5,S8,S10,S11,S12] Pi adapter: core detection, tool, approval, masked input, wiring — subagent (user asked: "podes usar sub agentes que quiero probar el modelo local que le puse") — commit: a7d46a3
 - T5 [S7,S8] manual end-to-end test in Pi (user) + session file grep — user — pending
 
 ### T4 detail (Pi adapter, `adapters/pi/`)
