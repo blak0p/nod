@@ -82,6 +82,19 @@ interface Row {
   style?: (text: string) => string;
 }
 
+/**
+ * Single source of truth for the height budget (S3, review finding
+ * R3-blocked-formula-duplicated): the smallest box height at which the command
+ * viewport still shows (>= 2 rows). 5 is the fixed rows (top border, header,
+ * blank, footer, bottom); with more than one field the fields collapse to one
+ * focused row plus the muted counter row, otherwise they take a single row.
+ * render()'s too-small decision and the approvalBlocked guard MUST both use
+ * this helper so "command shown" and "Enter approves" can never drift apart.
+ */
+function minHeightShowingCommand(nFields: number): number {
+  return 5 + (nFields > 1 ? 2 : 1) + 2;
+}
+
 export class ApprovalModal {
   private readonly opts: ApprovalModalOptions;
   private readonly fields: Field[];
@@ -147,7 +160,7 @@ export class ApprovalModal {
     const n = this.fields.length;
     const fullFieldRows = Math.max(1, n); // buttons mode: one button row
     const needFull = 5 + fullFieldRows + 2;
-    const needCollapsed = 5 + (n > 1 ? 2 : 1) + 2;
+    const needCollapsed = minHeightShowingCommand(n);
     if (m !== undefined && m < needCollapsed) {
       // Too-small box: the command cannot be shown, so approval is blocked.
       this.scrollable = false;
@@ -213,9 +226,10 @@ export class ApprovalModal {
 
   // True when the last bounded render was the too-small box: the command is
   // hidden, so Enter/Run must not approve (only esc/deny resolves) (R1-001).
+  // Shares the height budget with render()'s too-small decision via
+  // minHeightShowingCommand (S3, review finding R3-blocked-formula-duplicated).
   private get approvalBlocked(): boolean {
-    const n = this.fields.length;
-    return this.lastMaxRows !== undefined && this.lastMaxRows < 5 + (n > 1 ? 2 : Math.max(1, n)) + 2;
+    return this.lastMaxRows !== undefined && this.lastMaxRows < minHeightShowingCommand(this.fields.length);
   }
 
   /** Scroll the command viewport by one page in `dir` (-1 up, +1 down). */

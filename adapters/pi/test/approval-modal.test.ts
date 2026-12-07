@@ -686,3 +686,58 @@ test("T9: scrolling reaches the last row of a 60-line command", () => {
   }
   assert.ok(reached, "the last command row must be reachable by scrolling");
 });
+
+// ---------------------------------------------------------------------------
+// T10: single source of truth for the approval-blocked height budget (S3, S14)
+// Review finding R3-blocked-formula-duplicated: render()'s too-small decision
+// and the approvalBlocked guard must never drift apart. Pinned through the
+// public interface: "command shown in the rendered output" ⇔ "Enter approves",
+// at the exact threshold row and ±1, for every field count (0 = buttons mode).
+// ---------------------------------------------------------------------------
+
+interface BudgetCase {
+  secretNames: string[];
+  /** Smallest maxRows where the command is shown AND Enter approves. */
+  threshold: number;
+}
+
+const BUDGET_CASES: BudgetCase[] = [
+  { secretNames: [], threshold: 8 }, // buttons mode: 5 fixed + 1 button row + 2 viewport
+  { secretNames: ["API_TOKEN"], threshold: 8 }, // one field: same budget
+  { secretNames: ["API_TOKEN", "OTHER"], threshold: 9 }, // two fields: 5 + 2 (focused + counter) + 2
+  // Three fields: collapsed layout (focused + counter) already shows the
+  // command at 9; the full field list only fits at 10. Both must approve.
+  { secretNames: ["A_TOKEN", "B_TOKEN", "C_TOKEN"], threshold: 9 },
+];
+
+test("T10: command shown ⇔ Enter approves at threshold and ±1 for every field count", () => {
+  for (const { secretNames, threshold } of BUDGET_CASES) {
+    for (const maxRows of [threshold - 1, threshold, threshold + 1]) {
+      const label = `${secretNames.length} fields, maxRows=${maxRows} (threshold ${threshold})`;
+      const { modal, results } = makeModal({
+        command: "MARKER_CMD deploy --env production",
+        secretNames,
+      });
+      const rendered = strip(modal.render(60, maxRows).join("\n"));
+      const commandShown = rendered.includes("MARKER_CMD");
+      // Fill every field (buttons mode: nothing to type), then press Enter.
+      for (const _name of secretNames) {
+        modal.handleInput("pw");
+        modal.handleInput("\t");
+      }
+      modal.handleInput("\r");
+      if (commandShown) {
+        assert.deepEqual(
+          results,
+          [{ approved: true, values: Object.fromEntries(secretNames.map((n) => [n, "pw"])) }],
+          `Enter must approve while the command is shown (${label})`,
+        );
+      } else {
+        assert.deepEqual(results, [], `Enter must NOT approve while the command is hidden (${label})`);
+        // The guard is esc/deny-only: esc still resolves.
+        modal.handleInput("\x1b");
+        assert.deepEqual(results, [{ approved: false }], `esc must still deny (${label})`);
+      }
+    }
+  }
+});
