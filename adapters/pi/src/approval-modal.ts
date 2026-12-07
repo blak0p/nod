@@ -8,6 +8,7 @@
 // markup never widens a line.
 
 import { MaskedInput } from "./masked-input.ts";
+import { isKittyReleaseEvent, normalizeEscapeSequence } from "./keys.ts";
 
 export type ApprovalColor = "accent" | "muted" | "warning";
 
@@ -75,6 +76,25 @@ interface Field {
   input: MaskedInput;
 }
 
+/** One box row: plain text for layout, optional style for rendering. */
+interface Row {
+  plain: string;
+  style?: (text: string) => string;
+}
+
+/**
+ * Single source of truth for the height budget (S3, review finding
+ * R3-blocked-formula-duplicated): the smallest box height at which the command
+ * viewport still shows (>= 2 rows). 5 is the fixed rows (top border, header,
+ * blank, footer, bottom); with more than one field the fields collapse to one
+ * focused row plus the muted counter row, otherwise they take a single row.
+ * render()'s too-small decision and the approvalBlocked guard MUST both use
+ * this helper so "command shown" and "Enter approves" can never drift apart.
+ */
+function minHeightShowingCommand(nFields: number): number {
+  return 5 + (nFields > 1 ? 2 : 1) + 2;
+}
+
 export class ApprovalModal {
   private readonly opts: ApprovalModalOptions;
   private readonly fields: Field[];
@@ -82,6 +102,13 @@ export class ApprovalModal {
   private buttonFocus = 0; // 0 = Run, 1 = Deny
   private settled = false;
   private pending = "";
+  // Command-viewport scroll state (T8), recomputed on every render.
+  private scrollY = 0;
+  private scrollable = false;
+  private middleCount = 0;
+  private contentH = 0;
+  // maxRows of the last bounded render; gates approval (R1-001, T11).
+  private lastMaxRows?: number;
 
   constructor(opts: ApprovalModalOptions) {
     this.opts = opts;
@@ -114,17 +141,135 @@ export class ApprovalModal {
     this.settle({ approved: false });
   }
 
-  /** Render the full overlay; every line is exactly padded/truncated to `width`. */
-  render(width: number): string[] {
+  /**
+   * Render the full overlay; every line is exactly padded/truncated to `width`.
+   * `maxRows` (optional, unlimited when omitted) bounds the total line count
+   * (T8/R1-001): 5 fixed rows (top, header, blank, footer, bottom) + fields +
+   * a command viewport of >= 2 rows. A non-finite or non-positive maxRows
+   * (NaN, Infinity, -Infinity, 0, negatives) counts as an unknown height
+   * (T13, fail closed): the guard must never see a height it cannot compare. When all fields
+   * don't fit they collapse to the focused one plus a muted `field N of M`
+   * counter; a too-small box blocks approval (approvalBlocked). An unknown
+   * height (maxRows omitted, T11) also blocks approval and the rendered box
+   * says why: the overlay can still clip the command while it renders
+   * unlimited.
+   */
+  render(width: number, maxRows?: number): string[] {
     const w = Math.max(1, Math.floor(width));
     const inner = Math.max(1, w - 4); // content width between "│ " and " │"
+    const { theme } = this.opts;
+    // T13 (verifier advisory on T11): a non-finite or non-positive maxRows
+    // (NaN, Infinity, -Infinity, 0, negatives) is an unknown height, never a
+    // bound: `NaN < minHeightShowingCommand(...)` is false, which would let
+    // Enter approve while the command is not properly shown. Fail closed.
+    const m = maxRows === undefined || !Number.isFinite(maxRows) || maxRows <= 0
+      ? undefined
+      : Math.max(0, Math.floor(maxRows));
+    this.lastMaxRows = m;
 
-    const lines: string[] = [this.renderTop(w)];
-    for (const row of this.contentRows(inner)) {
-      lines.push(this.frame(row.plain, row.style, inner));
+    // Height budget (R1-001): viewport >= 2 rows; fields collapse when they don't fit.
+    const n = this.fields.length;
+    const fullFieldRows = Math.max(1, n); // buttons mode: one button row
+    const needFull = 5 + fullFieldRows + 2;
+    const needCollapsed = minHeightShowingCommand(n);
+    if (m !== undefined && m < needCollapsed) {
+      // Too-small box: the command cannot be shown, so approval is blocked.
+      this.scrollable = false;
+      this.contentH = 0;
+      return [
+        this.renderTop(w),
+        this.frame("terminal too small to show the command", (t) => theme.fg("warning", t), inner),
+        this.frame("enlarge the terminal or press esc", (t) => theme.fg("muted", t), inner),
+        this.renderBottom(w),
+      ].slice(0, m);
     }
-    lines.push(this.renderBottom(w));
-    return lines;
+    const collapsed = n > 1 && m !== undefined && m < needFull;
+    const fieldRows = collapsed ? 2 : fullFieldRows;
+
+    const { header, middle, fields } = this.sections(inner, collapsed);
+    const top = this.renderTop(w);
+    const bottom = this.renderBottom(w);
+    const headerLine = this.frame(header.plain, header.style, inner);
+    const fieldLines = fields.map((row) => this.frame(row.plain, row.style, inner));
+    const blankLine = this.frame("", undefined, inner);
+    const footerLine = (scrolling: boolean) => this.frame(
+      scrolling ? `${FOOTER} • pgup/pgdn scroll` : FOOTER,
+      (t) => theme.fg("muted", t),
+      inner,
+    );
+
+    let viewport: string[];
+    let scrolling = false;
+    if (m === undefined) {
+      this.scrollable = false;
+      this.contentH = 0;
+      viewport = middle.map((row) => this.frame(row.plain, row.style, inner));
+    } else {
+      const viewportH = m - 5 - fieldRows; // >= 2 by construction above
+      this.middleCount = middle.length;
+      const maxScroll = Math.max(0, middle.length - viewportH);
+      this.scrollY = Math.max(0, Math.min(this.scrollY, maxScroll));
+      scrolling = middle.length > viewportH;
+      this.scrollable = scrolling;
+      if (!scrolling) {
+        this.contentH = 0;
+        // Everything fits: the whole middle renders, no indicator.
+        viewport = middle.map((row) => this.frame(row.plain, row.style, inner));
+      } else {
+        // The indicator takes one viewport row; the command keeps >= 1 row.
+        this.contentH = viewportH - 1;
+        const window = middle.slice(this.scrollY, this.scrollY + this.contentH);
+        viewport = window.map((row) => this.frame(row.plain, row.style, inner));
+        const parts: string[] = [];
+        if (this.scrollY > 0) parts.push(`↑ ${this.scrollY}`);
+        const below = Math.max(0, middle.length - (this.scrollY + this.contentH));
+        if (below > 0) parts.push(`↓ ${below}`);
+        if (parts.length > 0) {
+          viewport.push(
+            this.frame(`${parts.join(" · ")} more`, (t) => theme.fg("muted", t), inner),
+          );
+        }
+      }
+    }
+
+    return [
+      top,
+      headerLine,
+      // T11: with an unknown height the overlay can still clip the command
+      // while this box renders unlimited, so approval is blocked; say why
+      // and that esc cancels (too-small hint style).
+      ...(m === undefined
+        ? [
+            this.frame("terminal height unknown: the command may be cut off", (t) => theme.fg("warning", t), inner),
+            this.frame("approval blocked — press esc to cancel", (t) => theme.fg("muted", t), inner),
+          ]
+        : []),
+      ...viewport,
+      ...fieldLines,
+      blankLine,
+      footerLine(scrolling),
+      bottom,
+    ];
+  }
+
+  // True when the most recent render did not show the command: a too-small
+  // box (R1-001), or any state without a known bounded height — before the
+  // first render, or after a render with unknown (undefined) height, where
+  // Pi's overlay maxHeight "80%" can still clip while the box renders
+  // unlimited (T11, fail closed). Enter/Run must not approve in those states;
+  // only esc/deny resolves. Shares the height budget with render()'s
+  // too-small decision via minHeightShowingCommand (S3, review finding
+  // R3-blocked-formula-duplicated).
+  private get approvalBlocked(): boolean {
+    if (this.lastMaxRows === undefined) return true;
+    return this.lastMaxRows < minHeightShowingCommand(this.fields.length);
+  }
+
+  /** Scroll the command viewport by one page in `dir` (-1 up, +1 down). */
+  private scrollPage(dir: number): void {
+    if (!this.scrollable || this.contentH <= 0) return;
+    const maxScroll = Math.max(0, this.middleCount - this.contentH);
+    this.scrollY = Math.max(0, Math.min(maxScroll, this.scrollY + dir * this.contentH));
   }
 
   /**
@@ -159,10 +304,17 @@ export class ApprovalModal {
           this.deny();
           continue; // settled: the loop ends
         }
-        const csi = /^\x1b\[[0-9;?]*[ -\/]*[@-~]/.exec(this.pending);
+        // The parameter class includes `:` so kitty CSI-u sequences with an
+        // event sub-parameter (e.g. `\x1b[13;1:3u`) match here too.
+        const csi = /^\x1b\[[0-9;:?]*[ -\/]*[@-~]/.exec(this.pending);
         if (csi) {
-          this.key(csi[0]);
-          this.pending = this.pending.slice(csi[0].length);
+          const seq = csi[0];
+          this.pending = this.pending.slice(seq.length);
+          if (isKittyReleaseEvent(seq)) continue; // key release: no action
+          // Normalize kitty CSI-u keys to the legacy tokens key() handles;
+          // unrecognized sequences fall through to the focused field, which
+          // ignores escape sequences.
+          this.key(normalizeEscapeSequence(seq) ?? seq);
           continue;
         }
         if (/^\x1b[^[]/.test(this.pending)) {
@@ -193,6 +345,12 @@ export class ApprovalModal {
       case "\x1b[A": // up
         this.focus = (this.focus - 1 + this.fields.length) % this.fields.length;
         return;
+      case "\x1b[5~": // pageUp: scroll the command viewport
+        this.scrollPage(-1);
+        return;
+      case "\x1b[6~": // pageDown: scroll the command viewport
+        this.scrollPage(1);
+        return;
       case "\r":
       case "\n":
         this.submitOrMove();
@@ -208,6 +366,7 @@ export class ApprovalModal {
 
   /** Enter: submit when every field is filled, else focus the first empty one. */
   private submitOrMove(): void {
+    if (this.approvalBlocked) return; // too-small box: never approve (R1-001)
     const empty = this.fields.findIndex((f) => f.input.value === "");
     if (empty === -1) {
       const values: Record<string, string> = {};
@@ -234,8 +393,17 @@ export class ApprovalModal {
       case "\x1b[Z":
         this.buttonFocus = (this.buttonFocus - 1 + 2) % 2;
         return;
+      case "\x1b[5~": // pageUp
+      case "\x1b[A": // up: no fields, so the arrows scroll the command
+        this.scrollPage(-1);
+        return;
+      case "\x1b[6~": // pageDown
+      case "\x1b[B": // down
+        this.scrollPage(1);
+        return;
       case "\r":
       case "\n":
+        if (this.approvalBlocked) return; // too-small box: never approve (R1-001)
         this.settle(this.buttonFocus === 0
           ? { approved: true, values: {} }
           : { approved: false });
@@ -288,35 +456,65 @@ export class ApprovalModal {
     return `${accentBorder} ${content} ${accentBorder}`;
   }
 
-  private contentRows(inner: number): { plain: string; style?: (text: string) => string }[] {
+  /**
+   * The modal content split into layout sections (T8): the "Command" header and
+   * the field/buttons area are always visible; `middle` (the wrapped command and
+   * the muted info lines) is the scrollable viewport when the box is height-bounded.
+   */
+  private sections(inner: number, collapsed: boolean): { header: Row; middle: Row[]; fields: Row[] } {
     const { theme, wrap } = this.opts;
-    const rows: { plain: string; style?: (text: string) => string }[] = [];
-
-    rows.push({ plain: "Command", style: (t) => theme.bold(t) });
     const wrapWidth = Math.max(1, inner - 2); // two-space indent
-    // Escape before wrapping so no raw control byte reaches any line (R1-001).
-    for (const line of wrap(escapeControlChars(this.opts.command), wrapWidth)) {
-      rows.push({ plain: `  ${line}` });
-    }
-    rows.push({ plain: "" });
-    rows.push({ plain: `cwd: ${this.opts.cwd}`, style: (t) => theme.fg("muted", t) });
+    const middle: Row[] = [];
+    // T9: each \n of the command starts a new display row, marked with a
+    // muted ↵ at the end of the row before the break (so trailing newlines
+    // and empty lines stay visible). Split BEFORE escaping: every segment is
+    // then escaped (R1-001), so \r, \t and the other control characters stay
+    // escaped and no raw control byte — never a raw \r — reaches a row.
+    const segments = this.opts.command.split("\n");
+    segments.forEach((segment, i) => {
+      const lastSegment = i === segments.length - 1;
+      const wrapped = wrap(escapeControlChars(segment), wrapWidth);
+      wrapped.forEach((line, j) => {
+        if (!lastSegment && j === wrapped.length - 1) {
+          // End of a logical line: show the break as a muted ↵.
+          middle.push({
+            plain: `  ${line} ↵`,
+            // Composed from the plain text; frame() falls back to `plain`
+            // when the box is too narrow for the styled form.
+            style: () => `  ${line} ${theme.fg("muted", "↵")}`,
+          });
+        } else {
+          middle.push({ plain: `  ${line}` });
+        }
+      });
+    });
+    middle.push({ plain: "" });
+    middle.push({ plain: `cwd: ${this.opts.cwd}`, style: (t) => theme.fg("muted", t) });
     const secrets = this.opts.secretNames.length > 0
       ? this.opts.secretNames.map(escapeControlChars).join(", ")
       : "none";
-    rows.push({ plain: `secrets: ${secrets}`, style: (t) => theme.fg("muted", t) });
-    rows.push({ plain: `sudo: ${this.opts.sudo ? "yes" : "no"}`, style: (t) => theme.fg("muted", t) });
+    middle.push({ plain: `secrets: ${secrets}`, style: (t) => theme.fg("muted", t) });
+    middle.push({ plain: `sudo: ${this.opts.sudo ? "yes" : "no"}`, style: (t) => theme.fg("muted", t) });
     if (this.opts.sudo) {
-      rows.push({ plain: "⚠ runs as root", style: (t) => theme.fg("warning", t) });
+      middle.push({ plain: "⚠ runs as root", style: (t) => theme.fg("warning", t) });
     }
-    rows.push({ plain: "" });
+    middle.push({ plain: "" });
 
+    const fields: Row[] = [];
     if (this.fields.length > 0) {
-      this.fields.forEach((field, i) => {
+      // R1-001: when fields don't fit, show only the focused one (Tab/Shift+Tab
+      // still move focus; the shown field follows) plus a muted counter row.
+      const indices = collapsed ? [this.focus] : this.fields.map((_, i) => i);
+      for (const i of indices) {
+        const field = this.fields[i];
         const focused = i === this.focus;
         const bullets = BULLET.repeat(field.input.value.length);
         const plain = `${focused ? FOCUS_MARK : " "} ${field.label}  ${bullets}${focused ? CURSOR : ""}`;
-        rows.push({ plain, style: focused ? (t) => theme.fg("accent", t) : undefined });
-      });
+        fields.push({ plain, style: focused ? (t) => theme.fg("accent", t) : undefined });
+      }
+      if (collapsed) {
+        fields.push({ plain: `field ${this.focus + 1} of ${this.fields.length}`, style: (t) => theme.fg("muted", t) });
+      }
     } else {
       const run = this.buttonFocus === 0
         ? theme.fg("accent", theme.bold("[ Run ]"))
@@ -324,18 +522,15 @@ export class ApprovalModal {
       const deny = this.buttonFocus === 1
         ? theme.fg("accent", theme.bold("[ Deny ]"))
         : theme.fg("muted", "[ Deny ]");
-      const plain = "  [ Run ]   [ Deny ]";
-      rows.push({
-        plain,
+      fields.push({
+        plain: "  [ Run ]   [ Deny ]",
         // Composed from fixed button labels; frame() drops the style and
         // falls back to plain text when the box is too narrow for them.
         style: () => `  ${run}   ${deny}`,
       });
     }
 
-    rows.push({ plain: "" });
-    rows.push({ plain: FOOTER, style: (t) => theme.fg("muted", t) });
-    return rows;
+    return { header: { plain: "Command", style: (t) => theme.bold(t) }, middle, fields };
   }
 }
 
