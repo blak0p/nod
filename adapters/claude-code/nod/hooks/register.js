@@ -23,6 +23,15 @@
 // core + 5 s within the 10-min max), so the core times out cleanly and reports
 // instead of being killed — killing `nod exec` would orphan the command's
 // process group.
+//
+// Approval hardening (T6, advisory R1-001): commands containing terminal
+// control characters or invisible/bidi Unicode are rejected before the
+// approval dialog, nothing is spawned; the approval metadata is rendered
+// BEFORE the command and commands containing the end-of-command marker text
+// are refused, so the approved layout cannot be forged from inside the
+// command. Long runs of blank lines (which would push the real end out of
+// view) are rejected too — the decision is reject, not collapse, so the
+// approved bytes and the run bytes stay identical.
 
 export const TOOL_NAME = "nod_run";
 // Full tool name: mcp__<plugin name>__<registered name>.
@@ -50,12 +59,121 @@ const VERSION_CHECK_TIMEOUT_MS = 10_000;
 export const APPROVE_LABEL = "Run";
 export const DENY_LABEL = "Deny";
 export const APPROVAL_OPTIONS = [DENY_LABEL, APPROVE_LABEL];
+// T6 R1-001 (spoofing decision, documented): the approval metadata
+// (title, secret names, Sudo line) is rendered BEFORE the command, the
+// end-of-command marker still trails it, and a command containing the exact
+// marker text is refused — so neither the metadata lines nor the end marker
+// can be faked from inside the command.
+export const APPROVAL_TITLE = "nod_run approval request";
 
 export const CORE_NOT_FOUND_MESSAGE =
   "nod core not found: install it with `cd core && go build -o ~/.local/bin/nod ./cmd/nod` or set NOD_BIN.";
 const DENIED_ERROR = "denied by the user: the command was not run";
+// Gating fail-closed fallbacks (claude plugin validate: "gating hook without
+// .catch"): if an internal step ever throws, tool.check still forces ask and
+// tool.call returns this deny — nothing is spawned and nothing is asked.
+const GATING_CHECK_FALLBACK_REASON =
+  "nod_run fails closed: the permission check errored, so approval stays required";
+const GATING_CALL_FALLBACK_ERROR =
+  "nod_run failed closed: an internal error occurred; the command was not run";
 
 const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+// T6 R1-001 (fail-closed input rules, decided and documented):
+//  - Terminal control characters: C0 except \n and \t (so ESC, CR, backspace,
+//    NUL, ...), DEL (U+007F) and C1 (U+0080–U+009F) are refused — they can
+//    make the approved rendering differ from what runs.
+//  - Invisible/bidi Unicode: U+200B–U+200F, U+202A–U+202E, U+2060–U+2064,
+//    U+2066–U+2069, U+FEFF and U+00AD are refused — they hide or reorder text
+//    in the approval question.
+//  - Blank-line runs: more than 3 consecutive blank lines are refused (not
+//    collapsed — collapsing would make the approved bytes differ from the run
+//    bytes); they are a trick to push the real end of the command out of view.
+//  - The exact end-of-command marker text may not appear inside a command.
+// Errors name the character class and the code point, never the command.
+const MAX_CONSECUTIVE_BLANK_LINES = 3;
+
+function isBidiOrInvisible(cp) {
+  return (
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x2064) ||
+    (cp >= 0x2066 && cp <= 0x2069) ||
+    cp === 0xfeff ||
+    cp === 0x00ad
+  );
+}
+
+function controlCharClass(cp) {
+  if (cp === 0x001b) return "ESC (U+001B)";
+  if (cp === 0x000d) return "carriage return (CR)";
+  if (cp === 0x0008) return "backspace";
+  if (cp === 0x0000) return "NUL";
+  if (cp === 0x007f) return "DELETE (DEL)";
+  if (cp <= 0x1f) return "a C0 control character";
+  return "a C1 control character";
+}
+
+function hex4(cp) {
+  return cp.toString(16).toUpperCase().padStart(4, "0");
+}
+
+/**
+ * Reject a command that could render differently in the approval dialog than
+ * it runs, or that carries invisible/bidi Unicode. Returns an error message
+ * naming the character class and code point, or null when the command is
+ * clean. The message NEVER contains the command text.
+ */
+export function findUnsafeCommandChar(command) {
+  for (const ch of command) {
+    const cp = ch.codePointAt(0);
+    if (cp === 0x000a || cp === 0x0009) continue; // \n and \t stay allowed
+    if (cp <= 0x1f || cp === 0x007f || (cp >= 0x0080 && cp <= 0x009f)) {
+      return `invalid input: command contains ${controlCharClass(cp)} (U+${hex4(cp)}); terminal control characters are not allowed`;
+    }
+    if (isBidiOrInvisible(cp)) {
+      return `invalid input: command contains an invisible/bidi character (U+${hex4(cp)}); invisible and bidi characters are not allowed`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Refuse commands whose layout could push the real end of the command out of
+ * view (long runs of blank lines) or forge the approval end marker.
+ */
+export function findUnsafeCommandLayout(command) {
+  if (command.includes(END_MARKER_PREFIX)) {
+    return "invalid input: command contains the approval end-of-command marker text; it is not allowed";
+  }
+  let run = 0;
+  for (const line of command.split("\n")) {
+    if (line.trim() === "") {
+      run += 1;
+      if (run > MAX_CONSECUTIVE_BLANK_LINES) {
+        return `invalid input: command contains a run of more than ${MAX_CONSECUTIVE_BLANK_LINES} blank lines; blank-line padding is not allowed`;
+      }
+    } else {
+      run = 0;
+    }
+  }
+  return null;
+}
+
+/** T6 R1-002: a word-boundary `sudo` token (warning only, never a block). */
+export function hasSudoToken(command) {
+  return /(^|[^A-Za-z0-9_])sudo([^A-Za-z0-9_]|$)/i.test(command);
+}
+
+/** The end-of-command marker text (also refused inside commands, T6 R1-001). */
+export function endMarkerText(command) {
+  return `(--- end of command, ${command.length} chars ---)`;
+}
+
+// Any marker-shaped text is refused, not just the exact marker of the current
+// command: a command carrying a fake-count marker could make a truncating
+// renderer end the command there.
+export const END_MARKER_PREFIX = "(--- end of command,";
 
 export const INPUT_SCHEMA = {
   type: "object",
@@ -88,27 +206,32 @@ export const INPUT_SCHEMA = {
 // Pure helpers
 
 /**
- * The approval question: the exact, complete command (with a char-count
- * end-marker so any truncation is visible — L5a/S6a), the secret NAMES (never
- * values) and whether sudo is needed. The question text is not persisted in
- * the session transcript (L5b), and it holds no secret values anyway.
+ * The approval question: static approval metadata FIRST (title, secret NAMES,
+ * Sudo line — T6 R1-001: rendered before the command so a command cannot
+ * forge them), then the exact, complete command with a char-count end-marker
+ * so any truncation is visible (L5a/S6a). A `sudo` token in the command while
+ * the sudo flag is false adds a visible warning line (T6 R1-002, warning only).
+ * The question text is not persisted in the session transcript (L5b), and it
+ * holds no secret values anyway.
  */
 export function buildApprovalQuestion({ command, secretNames = [], sudo = false }) {
-  const lines = [
-    "nod_run: run this command?",
-    "",
-    command,
-    "",
-    `(--- end of command, ${command.length} chars ---)`,
-  ];
+  const marker = endMarkerText(command);
+  const lines = [APPROVAL_TITLE, ""];
   if (secretNames.length > 0) {
     lines.push(
-      "",
       `Secret names to collect: ${secretNames.join(", ")}`,
       "(values are typed into a native dialog, never here)",
+      "",
     );
   }
-  lines.push("", `Sudo: ${sudo ? "yes" : "no"}`);
+  lines.push(`Sudo: ${sudo ? "yes" : "no"}`);
+  if (!sudo && hasSudoToken(command)) {
+    lines.push(
+      "WARNING: the command contains the token 'sudo' but the sudo flag is false —",
+      "check whether sudo is actually needed before approving.",
+    );
+  }
+  lines.push("", command, "", marker);
   return lines.join("\n");
 }
 
@@ -133,7 +256,18 @@ export function buildRequest({ command, secretNames = [], sudo = false, timeoutS
 /** Validate the tool input; mirrors the core's rules so bad input fails closed early. */
 function validateInput(e) {
   const command = typeof e?.command === "string" ? e.command : null;
-  if (command === null || command.trim() === "") {
+  if (command === null) {
+    return { ok: false, error: "invalid input: command must be a non-empty string" };
+  }
+  // T6 R1-001: fail closed BEFORE the approval dialog — nothing is spawned
+  // and the error never echoes the command. The layout check runs before the
+  // empty check so blank-line padding names its own reason even when the
+  // command is nothing but blank lines.
+  const unsafeChar = findUnsafeCommandChar(command);
+  if (unsafeChar !== null) return { ok: false, error: unsafeChar };
+  const unsafeLayout = findUnsafeCommandLayout(command);
+  if (unsafeLayout !== null) return { ok: false, error: unsafeLayout };
+  if (command.trim() === "") {
     return { ok: false, error: "invalid input: command must be a non-empty string" };
   }
   let secretNames = [];
@@ -170,6 +304,22 @@ function validateInput(e) {
     timeoutSeconds = t;
   }
   return { ok: true, command, secretNames, sudo, timeoutSeconds };
+}
+
+/**
+ * T6 R3-silent-clamp: an explicit timeout_seconds that was clamped (> cap)
+ * or floored (fractional) is reported in the tool result. The note names no
+ * value: never the command, the requested number or any request field.
+ */
+function timeoutClampNote(requested) {
+  if (requested === undefined) return null;
+  if (Math.floor(requested) !== requested) {
+    return "note: timeout_seconds was fractional and was floored to whole seconds before running.";
+  }
+  if (requested > CORE_MAX_TIMEOUT_SECONDS) {
+    return `note: timeout_seconds exceeded the effective cap (${CORE_MAX_TIMEOUT_SECONDS} s) and was clamped to it before running.`;
+  }
+  return null;
 }
 
 /**
@@ -212,8 +362,15 @@ function errorResult(message) {
   };
 }
 
-/** Shape the core response: only ok / exit_code / output (/ truncated / error). */
-function coreResult(resp) {
+/** errorResult plus an optional clamp note (T6 R3-silent-clamp). */
+function errorResultWithNote(message, note) {
+  const payload = { ok: false, exit_code: -1, output: "", error: message };
+  if (note) payload.note = note;
+  return { result: JSON.stringify(payload) };
+}
+
+/** Shape the core response: only ok / exit_code / output (/ truncated / error / note). */
+function coreResult(resp, note) {
   const out = {
     ok: resp.ok === true,
     exit_code: typeof resp.exit_code === "number" ? resp.exit_code : -1,
@@ -221,6 +378,7 @@ function coreResult(resp) {
   };
   if (resp.truncated === true) out.truncated = true;
   if (typeof resp.error === "string" && resp.error !== "") out.error = resp.error;
+  if (note) out.note = note;
   return { result: JSON.stringify(out) };
 }
 
@@ -272,6 +430,9 @@ export async function handleNodRun($, e, deps = {}) {
     const parsed = validateInput(e);
     if (!parsed.ok) return errorResult(parsed.error);
     const { command, secretNames, sudo, timeoutSeconds } = parsed;
+    // T6 R3-silent-clamp: an explicit timeout that was clamped or floored is
+    // reported in the result; the note never carries the requested value.
+    const clampNote = timeoutClampNote(timeoutSeconds);
 
     // Approval first: anything but an exact "Run" denies and nothing spawns.
     const question = buildApprovalQuestion({ command, secretNames, sudo });
@@ -308,12 +469,26 @@ export async function handleNodRun($, e, deps = {}) {
     } catch (err) {
       const elapsed = now() - started;
       if (elapsed >= timeoutMs - 100) {
-        return errorResult(
+        // T6 R4-no-diagnostics: timeout is its own message class.
+        return errorResultWithNote(
           `nod run timed out after ${Math.round(timeoutMs / 1000)}s and was stopped; ` +
             "the command may have partially run",
+          clampNote,
         );
       }
-      return errorResult("nod core could not run the command");
+      // T6 R4-no-diagnostics: spawn failure is its own message class; no
+      // stdout/stderr content ever enters the result.
+      return errorResult("nod core could not be started (spawn failure)");
+    }
+
+    // T6 R4-no-diagnostics: an abnormal exit carries the NUMERIC exit code
+    // only — never stdout/stderr content, which must not reach the transcript.
+    const exitCode = typeof run?.exitCode === "number" ? run.exitCode : -1;
+    if (exitCode !== 0) {
+      return errorResultWithNote(
+        `nod core exec exited abnormally with exit code ${exitCode}`,
+        clampNote,
+      );
     }
 
     let resp;
@@ -321,12 +496,18 @@ export async function handleNodRun($, e, deps = {}) {
       resp = JSON.parse(run?.stdout ?? "");
     } catch {
       // Never embed stderr or the request: they must not reach the transcript.
-      return errorResult("nod core exec produced no valid response");
+      return errorResultWithNote(
+        `nod core exec produced no valid response (exit code ${exitCode})`,
+        clampNote,
+      );
     }
     if (!resp || typeof resp !== "object" || Array.isArray(resp) || typeof resp.ok !== "boolean") {
-      return errorResult("nod core exec produced no valid response");
+      return errorResultWithNote(
+        `nod core exec produced no valid response (exit code ${exitCode})`,
+        clampNote,
+      );
     }
-    return coreResult(resp);
+    return coreResult(resp, clampNote);
   } catch (err) {
     // Last-resort fail-closed: the mod never sees secret values, so this
     // message cannot carry one.
@@ -338,7 +519,15 @@ export async function handleNodRun($, e, deps = {}) {
 // ---------------------------------------------------------------------------
 // Hook wiring (the only part that touches the Claude Code mod API)
 
-export function register(on) {
+export function register(on, deps = {}) {
+  // Fail-closed gating (claude plugin validate: "gating hook without .catch"):
+  // in the Claude Code mod API a registration has `.catch(handler)` and nothing
+  // else, so each gating hook's registration takes exactly one .catch. If the
+  // hook throws or rejects, the handler's value wins — tool.check stays on ask,
+  // tool.call returns a deny; nothing is spawned and nothing is asked.
+  // `deps` is forwarded to handleNodRun for unit-test injection only.
+  const checkDecision = deps.checkDecision;
+
   // Register the tool before the first prompt (S1).
   on("session.start", async ($, e, next) => {
     await $.tool.register({
@@ -358,12 +547,23 @@ export function register(on) {
   });
 
   // Force the permission decision to "ask" so no permission mode auto-allows
-  // nod_run (S2).
-  on("tool.check", { tool: TOOL_EVENT }, async () => ({
-    decision: "ask",
-    reason: "nod_run always asks for approval; it is never auto-allowed in any permission mode",
-  }));
+  // nod_run (S2). The registration's single .catch is the fail-closed guard:
+  // even if the decision step ever throws or rejects, the result stays ask —
+  // it never auto-allows.
+  on("tool.check", { tool: TOOL_EVENT }, async () => {
+    if (checkDecision) return checkDecision();
+    return {
+      decision: "ask",
+      reason: "nod_run always asks for approval; it is never auto-allowed in any permission mode",
+    };
+  }).catch(() => ({ decision: "ask", reason: GATING_CHECK_FALLBACK_REASON }));
 
   // The tool call itself: approve in chat, run through the core (S1-S3, S5).
-  on("tool.call", { tool: TOOL_EVENT }, async ($, e) => handleNodRun($, e));
+  // The registration's single .catch is the fail-closed guard: even if an
+  // internal step ever throws or rejects, the result is a deny and nothing is
+  // spawned. `$` is only ever passed to the top-level handleNodRun
+  // (plugin-directory hook rules).
+  on("tool.call", { tool: TOOL_EVENT }, async ($, e) => handleNodRun($, e, deps)).catch(
+    () => errorResult(GATING_CALL_FALLBACK_ERROR),
+  );
 }

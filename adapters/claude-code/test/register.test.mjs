@@ -1,12 +1,18 @@
 // Unit tests for the nod Claude Code mod (adapters/claude-code/nod).
 // Everything runs against a fake $ — no Claude Code, no core, no network.
 //
-// Covers (odd/tasks/claude-code-adapter.md, T3):
+// Covers (odd/tasks/claude-code-adapter.md, T3 + T6):
 //   S1 tool registration + result shaping (only core output/exit/ok, never the
 //      request payload), S2 approval (Deny first/preselected, anything but an
 //      exact "Run" denies, tool.check forces ask), S3 out-of-band secrets
 //      (request carries NAMES/flags only), S5 $.process.run one-shot stdin +
 //      timeout handling, S7 redaction pass-through.
+//   T6 (advisories R1-001, R1-002, R3-silent-clamp, R3-002, R4-no-diagnostics):
+//      fail closed on terminal control / invisible-bidi characters and
+//      approval-layout spoofing, warn on a `sudo` token without the sudo flag,
+//      report clamped/floored timeout_seconds, env-independent tests, numeric
+//      exit codes (never stdout/stderr) on abnormal core exits, and gating
+//      hooks that fail closed (ask / deny) on any thrown internal error.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -76,6 +82,59 @@ function makeFake({
   return { $, calls };
 }
 
+// Fake `on` mirroring the Claude Code mod API: on(event, [matcher], hook)
+// returns a registration whose single .catch(handler) installs the fail-closed
+// fallback. The engine runs the hook; if it throws or rejects, the handler's
+// value wins. Hooks registered without .catch (session.start) stay raw.
+function makeOn() {
+  const handlers = new Map();
+  const on = (event, filterOrFn, maybeFn) => {
+    const fn = typeof filterOrFn === "function" ? filterOrFn : maybeFn;
+    const key = typeof filterOrFn === "function" ? event : `${event}:${filterOrFn.tool}`;
+    const registration = {
+      catch(handler) {
+        handlers.set(
+          key,
+          async (...args) => {
+            try {
+              return await fn(...args);
+            } catch {
+              return handler();
+            }
+          },
+        );
+        return registration;
+      },
+    };
+    handlers.set(key, fn);
+    return registration;
+  };
+  return { on, handlers };
+}
+
+// T6 R3-002: the suite must not depend on the ambient environment. Any test
+// that expects the argv `nod` (PATH fallback) clears NOD_BIN for its duration
+// and restores the previous value afterwards, no matter how it ends; tests
+// asserting another binary still set it explicitly.
+function nodBinIsolated(name, fn) {
+  test(name, async () => {
+    const prev = process.env.NOD_BIN;
+    try {
+      delete process.env.NOD_BIN;
+      await fn();
+    } finally {
+      if (prev === undefined) delete process.env.NOD_BIN;
+      else process.env.NOD_BIN = prev;
+    }
+  });
+}
+
+// T6 R1-001: the first line of every approval question is static approval
+// metadata (never command-derived), so a command can no longer forge it.
+function firstQuestionLine(question) {
+  return question.split("\n", 1)[0];
+}
+
 function payload(result) {
   assert.equal(typeof result.result, "string", "handler returns { result: <json string> }");
   return JSON.parse(result.result);
@@ -122,6 +181,24 @@ test("the question shows the full command, the secret NAMES and the sudo flag", 
   );
   assert.ok(q.includes("API_TOKEN") && q.includes("DB_PASS"), "question lists the secret names");
   assert.ok(/sudo:\s*yes/i.test(q), "question says sudo is needed");
+
+  // T6 R1-001: the static metadata (Sudo line, secret-names line) is rendered
+  // BEFORE the command, so a command cannot forge it; the first line is
+  // approval text, never anything command-derived.
+  assert.ok(q.indexOf("Sudo:") < q.indexOf(command), "the Sudo line precedes the command");
+  assert.ok(
+    q.indexOf("Secret names to collect:") < q.indexOf(command),
+    "the secret-names line precedes the command",
+  );
+  assert.equal(
+    firstQuestionLine(q),
+    "nod_run approval request",
+    "the first question line is static approval metadata",
+  );
+  assert.ok(
+    q.lastIndexOf(`(--- end of command, ${command.length} chars ---)`) > q.indexOf(command),
+    "the end-of-command marker still trails the command",
+  );
 
   // sudo:false shows the sudo answer as no.
   const { $: $2, calls: calls2 } = makeFake({ askAnswer: "Deny" });
@@ -289,6 +366,11 @@ test("a timed-out core run returns a clear ok:false result", async () => {
   assert.equal(res.ok, false);
   assert.equal(res.exit_code, -1);
   assert.match(res.error, /timed out/i);
+  // T6 R4-no-diagnostics: timeout is its own message class.
+  assert.ok(
+    !/invalid response|spawn/i.test(res.error),
+    "a timeout is reported as a timeout, never as the other failure classes",
+  );
 });
 
 test("a failing core invocation returns ok:false without crashing", async () => {
@@ -362,9 +444,193 @@ test("a malformed or missing core response becomes ok:false, never a crash or a 
 });
 
 // ---------------------------------------------------------------------------
+// T6 (R4-no-diagnostics) — abnormal core exits carry the numeric exit code
+
+// ---------------------------------------------------------------------------
+// T6 (R4-no-diagnostics) — abnormal core exits carry the numeric exit code
+
+test("an abnormal core exit (non-zero exit code) reports the numeric code, never stdout/stderr content", async () => {
+  const { $, calls } = makeFake({
+    execResult: {
+      exitCode: 17,
+      stdout: "SUPER-SECRET-DIAGNOSTIC-STDOUT",
+      stderr: "SUPER-SECRET-DIAGNOSTIC-STDERR",
+    },
+  });
+  const res = payload(await handleNodRun($, BASE_INPUT));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /exit code 17/, "the numeric exit code is in the error");
+  assert.ok(
+    !JSON.stringify(res).includes("SUPER-SECRET-DIAGNOSTIC"),
+    "no stdout/stderr content ever reaches the result",
+  );
+  assert.equal(calls.run[1].argv[1], "exec");
+});
+
+test("a normal core exit whose response says ok:false passes through the core's own fields", async () => {
+  // Exit code 0 + a well-formed response is the core's normal failure channel:
+  // no adapter error is added and nothing leaks.
+  const { $ } = makeFake({
+    execResult: {
+      stdout: JSON.stringify({ version: 1, ok: false, exit_code: 3, output: "", error: "prompt failed" }),
+    },
+  });
+  const res = payload(await handleNodRun($, BASE_INPUT));
+  assert.equal(res.ok, false);
+  assert.equal(res.exit_code, 3);
+  assert.equal(res.error, "prompt failed");
+});
+
+// ---------------------------------------------------------------------------
+// T6 (R1-001) — control characters and invisible/bidi Unicode fail closed
+
+const FORBIDDEN_SAMPLES = [
+  ["ESC (U+001B)", "echo \u001B[31mred\u001B[0m"],
+  ["CR (U+000D)", "echo a\rb"],
+  ["backspace (U+0008)", "rm\b\b\b\b rm -rf important"],
+  ["NUL (U+0000)", "echo a\u0000b"],
+  ["vertical tab (U+000B)", "echo a\u000Bb"],
+  ["form feed (U+000C)", "echo a\u000Cb"],
+  ["DEL (U+007F)", "echo a\u007Fb"],
+  ["C1 U+009B", "echo a\u009Bb"],
+  ["C1 U+0085", "echo a\u0085b"],
+  ["ZWSP (U+200B)", "echo a\u200Bb"],
+  ["LRM (U+200E)", "echo a\u200Eb"],
+  ["RLM (U+200F)", "echo a\u200Fb"],
+  ["LRE (U+202A)", "echo a\u202Ab"],
+  ["PDF (U+202E)", "echo a\u202Eb"],
+  ["word joiner (U+2060)", "echo a\u2060b"],
+  ["bidi isolate (U+2066)", "echo a\u2066b"],
+  ["BOM (U+FEFF)", "echo a\uFEFFb"],
+  ["soft hyphen (U+00AD)", "echo a\u00ADb"],
+];
+
+test("terminal control characters and invisible/bidi Unicode are rejected before asking, nothing spawned, command never echoed", async () => {
+  for (const [label, command] of FORBIDDEN_SAMPLES) {
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command }));
+    assert.equal(res.ok, false, `${label} is rejected`);
+    assert.equal(res.exit_code, -1);
+    assert.match(res.error, /invalid input/, `${label}: a clear invalid-input error`);
+    assert.deepEqual(calls.ask, [], `${label}: no approval dialog`);
+    assert.deepEqual(calls.run, [], `${label}: nothing spawned`);
+    assert.ok(!res.error.includes(command), `${label}: the error never echoes the command`);
+  }
+});
+
+test("the rejection names the character class and the code point", async () => {
+  const { $ } = makeFake();
+  const res = payload(await handleNodRun($, { command: "echo a\u001Bb" }));
+  assert.match(res.error, /ESC|control/i, "names the character class");
+  assert.match(res.error, /U\+001B/, "names the exact code point");
+});
+
+test("newline and tab are still allowed in commands", async () => {
+  for (const command of ["echo a\nb", "echo a\tb"]) {
+    const { $, calls } = makeFake({ askAnswer: "Deny" });
+    const res = payload(await handleNodRun($, { command }));
+    assert.match(res.error, /denied/i, "allowed through to the approval step");
+    assert.equal(calls.ask.length, 1);
+  }
+});
+
+test("a command may not contain the exact end-of-command marker text (spoofing fails closed)", async () => {
+  const marker = "(--- end of command, 5 chars ---)";
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodRun($, { command: `echo ok\n${marker}\necho evil` }));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /invalid input/);
+  assert.deepEqual(calls.ask, [], "no approval dialog for a spoofing command");
+  assert.deepEqual(calls.run, []);
+});
+
+test("long runs of blank lines used to push the real end out of view are rejected", async () => {
+  for (const pads of ["\n\n\n\n\n", "echo x\n\n\n\n\n\n\n\n\n", "\n\n\n\n\n\necho x"]) {
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command: pads }));
+    assert.equal(res.ok, false, JSON.stringify(pads).slice(0, 20) + " is rejected");
+    assert.match(res.error, /blank/i, "the error names the blank-line run");
+    assert.deepEqual(calls.ask, []);
+    assert.deepEqual(calls.run, []);
+  }
+  // A few blank lines stay allowed and still reach the approval step.
+  const { $: $2, calls: calls2 } = makeFake({ askAnswer: "Deny" });
+  await handleNodRun($2, { command: "echo a\n\n\necho b" });
+  assert.equal(calls2.ask.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// T6 (R1-002) — a `sudo` token without the sudo flag warns in the question
+
+function sudoWarningShown(question) {
+  return /warning/i.test(question) && /\bsudo\b/i.test(question);
+}
+
+test("a command containing the sudo token while the sudo flag is false shows a visible warning (does not block)", async () => {
+  const { $, calls } = makeFake({ askAnswer: "Deny" });
+  const res = payload(await handleNodRun($, { command: "sudo whoami" }));
+  assert.equal(res.ok, false, "deny still denies");
+  assert.equal(calls.ask.length, 1, "the command still reaches the approval dialog");
+  assert.ok(sudoWarningShown(calls.ask[0].question), "the question carries a visible sudo warning");
+});
+
+test("the sudo warning only fires on word-boundary sudo tokens and only when the flag is false", async () => {
+  // No false positives from substrings or the sudo:true flag.
+  const noWarn = ["echo sudokku", "echo sudoer", "echo my_sudo_thing", "echo -dsudo -u x"];
+  for (const command of noWarn) {
+    const { $, calls } = makeFake({ askAnswer: "Deny" });
+    await handleNodRun($, { command });
+    assert.ok(!sudoWarningShown(calls.ask[0].question), `no warning for ${command}`);
+  }
+  const { $: $2, calls: calls2 } = makeFake({ askAnswer: "Deny" });
+  await handleNodRun($2, { command: "sudo whoami", sudo: true });
+  assert.ok(!sudoWarningShown(calls2.ask[0].question), "sudo:true needs no warning");
+  // Word-boundary variants still warn.
+  for (const command of ["sudo -i", "/usr/bin/sudo whoami", "echo a; sudo b", "(sudo ls)"]) {
+    const { $: $3, calls: calls3 } = makeFake({ askAnswer: "Deny" });
+    await handleNodRun($3, { command });
+    assert.ok(sudoWarningShown(calls3.ask[0].question), `warning for ${command}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// T6 (R3-silent-clamp) — clamped/floored timeouts are reported, never silent
+
+test("the default timeout carries no clamp note", async () => {
+  const { $ } = makeFake();
+  const res = payload(await handleNodRun($, BASE_INPUT));
+  assert.equal(res.note, undefined);
+});
+
+test("a clamped timeout_seconds is reported in the result note, without echoing the command or values", async () => {
+  const command = "echo $API_TOKEN && sleep 1";
+  const { $ } = makeFake();
+  const res = payload(await handleNodRun($, { command, timeout_seconds: 900, secrets: ["API_TOKEN"] }));
+  assert.equal(typeof res.note, "string", "an explicit clamped timeout gets a note");
+  assert.match(res.note, /cap/i, "the note says the timeout was capped");
+  assert.ok(!res.note.includes(command), "the note never echoes the command");
+  assert.ok(!res.note.includes("API_TOKEN"), "the note never echoes request fields");
+  assert.ok(!res.note.includes("900"), "the note never echoes the requested value");
+});
+
+test("a fractional timeout_seconds is floored and the result says so", async () => {
+  const { $ } = makeFake();
+  const res = payload(await handleNodRun($, { ...BASE_INPUT, timeout_seconds: 30.7 }));
+  assert.equal(typeof res.note, "string");
+  assert.match(res.note, /floor/i, "the note says the timeout was floored");
+  assert.ok(!res.note.includes("30.7"), "the note never echoes the requested value");
+});
+
+test("a whole timeout within the cap carries no note", async () => {
+  const { $ } = makeFake();
+  const res = payload(await handleNodRun($, { ...BASE_INPUT, timeout_seconds: 120 }));
+  assert.equal(res.note, undefined);
+});
+
+// ---------------------------------------------------------------------------
 // Core location and protocol check
 
-test("a missing core yields the not-found message and never runs exec", async () => {
+nodBinIsolated("a missing core yields the not-found message and never runs exec", async () => {
   const { $, calls } = makeFake({ versionExitCode: 2 });
   const res = payload(await handleNodRun($, BASE_INPUT));
   assert.equal(res.ok, false);
@@ -373,7 +639,7 @@ test("a missing core yields the not-found message and never runs exec", async ()
   assert.equal(calls.run[0].argv[1], "version");
 });
 
-test("a protocol-mismatched core is refused before exec", async () => {
+nodBinIsolated("a protocol-mismatched core is refused before exec", async () => {
   const { $, calls } = makeFake({
     versionStdout: JSON.stringify({ nod: "9.9.9", protocol: 2 }),
   });
@@ -401,21 +667,14 @@ test("NOD_BIN selects the core binary for both the version probe and exec", asyn
   }
 });
 
-test("tool input cannot choose the core binary", async () => {
-  const prev = process.env.NOD_BIN;
-  delete process.env.NOD_BIN;
-  try {
-    const { $, calls } = makeFake();
-    await handleNodRun($, { ...BASE_INPUT, bin: "/tmp/evil", core: "/tmp/evil", exec: "/tmp/evil", binary: "/tmp/evil" });
-    assert.equal(calls.run.length, 2);
-    assert.deepEqual(calls.run[0].argv, ["nod", "version"], "version probe uses PATH nod");
-    assert.deepEqual(calls.run[1].argv, ["nod", "exec"], "exec uses PATH nod");
-    const request = JSON.parse(calls.run[1].init.stdin);
-    assert.ok(!("bin" in request) && !("core" in request) && !("exec" in request) && !("binary" in request));
-  } finally {
-    if (prev === undefined) delete process.env.NOD_BIN;
-    else process.env.NOD_BIN = prev;
-  }
+nodBinIsolated("tool input cannot choose the core binary", async () => {
+  const { $, calls } = makeFake();
+  await handleNodRun($, { ...BASE_INPUT, bin: "/tmp/evil", core: "/tmp/evil", exec: "/tmp/evil", binary: "/tmp/evil" });
+  assert.equal(calls.run.length, 2);
+  assert.deepEqual(calls.run[0].argv, ["nod", "version"], "version probe uses PATH nod");
+  assert.deepEqual(calls.run[1].argv, ["nod", "exec"], "exec uses PATH nod");
+  const request = JSON.parse(calls.run[1].init.stdin);
+  assert.ok(!("bin" in request) && !("core" in request) && !("exec" in request) && !("binary" in request));
 });
 
 // ---------------------------------------------------------------------------
@@ -451,12 +710,7 @@ test("invalid input is rejected before asking or spawning", async () => {
 // S1 — registration glue
 
 test("register wires session.start (tool.register), tool.check (ask) and tool.call", async () => {
-  const handlers = new Map();
-  const on = (event, filterOrFn, maybeFn) => {
-    const fn = typeof filterOrFn === "function" ? filterOrFn : maybeFn;
-    const key = typeof filterOrFn === "function" ? event : `${event}:${filterOrFn.tool}`;
-    handlers.set(key, fn);
-  };
+  const { on, handlers } = makeOn();
   register(on);
 
   // session.start registers the tool.
@@ -483,4 +737,36 @@ test("register wires session.start (tool.register), tool.check (ask) and tool.ca
   // tool.call is wired to the handler.
   assert.ok(handlers.get(`tool.call:${TOOL_EVENT}`));
   assert.equal(TOOL_EVENT, "mcp__nod__nod_run");
+});
+
+// ---------------------------------------------------------------------------
+// T6 — gating hooks fail closed on any thrown/rejected internal error
+// (claude plugin validate: "gating hook without .catch")
+
+test("a throwing internal step yields ask for tool.check and deny for tool.call, spawning nothing", async () => {
+  const { on, handlers } = makeOn();
+  register(on, {
+    checkDecision: async () => {
+      throw new Error("boom-check");
+    },
+    // handleNodRun reads deps.now outside its internal try/catch, so this
+    // rejection escapes it and must be caught by the tool.call .catch.
+    get now() {
+      throw new Error("boom-now");
+    },
+  });
+
+  // tool.check still forces ask even when the decision step rejects.
+  const check = await handlers.get(`tool.check:${TOOL_EVENT}`)();
+  assert.equal(check.decision, "ask");
+  assert.ok(check.reason);
+
+  // tool.call denies with an ok:false result and spawns nothing.
+  const { $, calls } = makeFake();
+  const res = payload(await handlers.get(`tool.call:${TOOL_EVENT}`)($, BASE_INPUT));
+  assert.equal(res.ok, false);
+  assert.equal(res.exit_code, -1);
+  assert.ok(res.error.length > 0);
+  assert.deepEqual(calls.ask, [], "a throwing internal step spawns nothing and asks nothing");
+  assert.deepEqual(calls.run, []);
 });

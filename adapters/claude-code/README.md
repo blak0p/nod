@@ -105,14 +105,30 @@ persisted in the session transcript and model-visible.
 
 - A `tool.check` hook forces the permission decision to `ask` for `nod_run` in
   **every** permission mode — it is never auto-allowed.
-- Approval is a `$.ui.ask` dialog showing the exact, complete command (with a
-  char-count end-marker), the secret NAMES and whether sudo is needed.
+- Approval is a `$.ui.ask` dialog. The **static approval metadata is rendered
+  first** (the title, the secret NAMES — never values — and the `Sudo:` line),
+  **then** the exact, complete command with a char-count end-marker, so the
+  metadata cannot be forged from inside the command. A `sudo` token in the
+  command while the `sudo` flag is `false` adds a visible **warning** line (it
+  does not block).
 - The options are `["Deny", "Run"]` — the cursor starts on the FIRST option, so
   **Deny is preselected and a bare Enter never approves**; Run requires an
   explicit move + Enter.
 - Anything but an exact `Run` denies: `Deny`, free text, dismissing (Esc),
   rejection, and `claude -p` / non-interactive runs (the dialog rejects there).
   A denied call spawns no process at all — not even the core version probe.
+- **The command is screened before the dialog, and nothing is spawned for a bad
+  one.** A command containing terminal control characters (C0 except newline and
+  tab — so ESC, CR, backspace, NUL — plus DEL and C1), invisible/bidi Unicode
+  (U+200B–U+200F, U+202A–U+202E, U+2060–U+2064, U+2066–U+2069, U+FEFF, U+00AD),
+  the approval end-marker text, or a run of more than 3 blank lines is rejected.
+  The error names the character class and code point and **never echoes the
+  command**. (Decision: blank-line padding is rejected, not collapsed, so the
+  bytes you approve are the bytes that run.)
+- **Both gating hooks fail closed.** Each gating registration carries exactly
+  one `.catch(handler)` (the mod API gives a registration `.catch` and nothing
+  else): if `tool.check` ever errors it still returns `ask`, and if `tool.call`
+  ever errors it returns a deny result — nothing is spawned and nothing is asked.
 
 ## What the model sees
 
@@ -139,13 +155,25 @@ can appear there, because the mod never receives one.
   plus a 5 s grace margin, within the 10-min cap. The core therefore always
   reaches its own deadline first and reports the timeout cleanly; the adapter
   never kills `nod exec` mid-run, which would orphan the command's process
-  group. Fractional values are floored to whole seconds.
+  group.
+- **Clamped/floored timeouts are reported, never silent.** When an explicit
+  `timeout_seconds` is clamped (above the 595 s cap) or floored (fractional),
+  the tool result carries a `note` saying so — it never echoes the command, the
+  requested value, or any secret name.
+- **Abnormal core exits keep the numeric code only.** If `nod exec` exits
+  abnormally, prints non-JSON, fails to spawn, or times out, the error names the
+  numeric exit code (for abnormal exits) or the specific failure class (spawn /
+  timeout / invalid response) — it never embeds the core's stdout/stderr, which
+  must not reach the transcript.
 - **Redaction is exact-byte.** A command that transforms a secret (base64,
   hashing) can still print a derived form; that is outside the v1 threat model
   (accidental leakage). See `core/README.md`.
 - **sudo shim limits** (absolute `/usr/bin/sudo`, nested shells) are documented
   in `core/README.md` and unchanged from the Pi adapter.
-- The manual end-to-end test in real Claude Code (T4) is still pending.
+- The manual end-to-end test in real Claude Code (T4) was run by the user in
+  Claude Code 2.1.337 (Log L10): approval/deny/dismiss, sudo via the native
+  dialog, prompt-cancel, and a > 10 s command all behaved as specified; the
+  secret-redaction case is still pending.
 
 ## Test
 
@@ -155,6 +183,9 @@ cd adapters/claude-code && npm test
 
 Unit tests only (fake `$`, no Claude Code, no core, no dependencies): approval
 decision, deny on dismiss/reject/free text/non-interactive, no spawn on deny,
-Deny-first option order, question content, request shape (names/flags only),
-result shaping, redaction pass-through, timeout handling, core location, input
-validation.
+Deny-first option order, question content (metadata before the command, sudo
+warning), request shape (names/flags only), result shaping, redaction
+pass-through, timeout handling and clamp/floor notes, core location, input
+validation (control/bidi characters, marker spoofing, blank-line padding),
+abnormal-exit diagnostics, gating hooks failing closed on a thrown internal
+step, and NOD_BIN-independent tests.
