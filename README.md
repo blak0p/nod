@@ -25,6 +25,7 @@ agent ◀── ok / exit code / redacted output
 |------|------|
 | `core/` | Go core, binary `nod` |
 | `adapters/pi/` | Pi extension (also covers Gentle Shell) |
+| `adapters/claude-code/` | Claude Code mod (`nod_run` tool, approval in the chat with Deny first; secrets and the sudo password collected by the core in a native dialog) |
 | `odd/tasks/` | Feature specifications and task tracking |
 
 ## Build and install the core
@@ -38,5 +39,7 @@ nod version
 
 Adapters look for `nod` on `PATH`, or at the path in `NOD_BIN`.
 
-See [core/README.md](core/README.md) for the protocol and
-[adapters/pi/README.md](adapters/pi/README.md) for the Pi adapter.
+See [core/README.md](core/README.md) for the protocol,
+[adapters/pi/README.md](adapters/pi/README.md) for the Pi adapter and
+[adapters/claude-code/README.md](adapters/claude-code/README.md) for the
+Claude Code adapter.
