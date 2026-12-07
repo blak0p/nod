@@ -1,0 +1,36 @@
+# claude-code-adapter — Claude Code adapter (nod core + out-of-band secrets)
+
+Second harness for the nod secrets broker: a Claude Code mod under `adapters/claude-code/`.
+Approval lives in the Claude Code chat, but secret and sudo-password entry happens out of band in a native masked dialog launched by the core.
+Threat model unchanged from broker-v1 (accidental leakage).
+
+## Specs
+
+- S1 Adapter shape: a Claude Code **mod** (plugin) under `adapters/claude-code/`. It registers a tool `nod_run` with `$.tool.register` in `session.start` and handles it in `on('tool.call', {tool:'mcp__<plugin>__nod_run'}, ...)`. It returns only the core's redacted output, exit code and ok flag — the same contract as the Pi tool.
+- S2 Approval in the chat: inside the `tool.call` hook, show the exact, complete command (and the secret NAMES, never values; and whether sudo is needed) with `$.ui.ask(question, ["Run", "Deny"])`. Anything but an explicit Run = deny; dismiss, reject and `claude -p` = deny. A `tool.check` hook forces `ask` (never auto-allow) for `nod_run` in every permission mode.
+- S3 Out-of-band secret entry: secret and sudo-password entry happen OUT OF BAND in a native masked dialog, never inside Claude Code. Research verified the mods `Input` has no mask/password prop (`InputProps = key,label,placeholder,value,submitLabel,rows,autoFocus`), `$.ui.ask` free text is unmasked, other mods' `ui.input` hooks can see typed `Input` text, and a hook's own time limit is 10 s (only waiting inside `$.ui.ask` is exempt). Available on this machine: `/usr/bin/zenity`, `/usr/bin/pkexec`, `/usr/bin/systemd-ask-password`. The native prompt must be launched by the core (Go), so the value never transits the adapter or Claude Code.
+- S4 Protocol extension: a new request option that makes `nod exec` collect secrets/sudo password via a configured askpass program (the native dialog). The extension is backward compatible with protocol v1 and the Pi adapter.
+- S5 Process API on the installed version: installed Claude Code is 2.1.318. `$.process.open` (stdin pipe) needs v2.1.336+, so the adapter must call the core with `$.process.run`/`spawn`, passing the JSON request as one-shot `input` (verify the `input` field exists in `ProcessSpawnRequest` in a spike). `$.process.run` default timeout is 30 s, max 10 min — spec how long-running commands are handled.
+- S6 Spike first, with recorded evidence in the Log BEFORE implementation, resolving the unknowns: (a) how `$.ui.ask` renders a long / multi-line command — no truncation that hides part of the command; if it truncates, the approval must fail closed or show the full command another way; (b) whether `$.ui.ask` answers, or the tool's input/result, are written to `~/.claude/projects/*.jsonl` and what the model sees — no secret value may ever appear there; (c) the exact process API for stdin input on 2.1.318.
+- S7 Thorough testing ("hay que probarlo bien", L3): unit tests for the mod logic (approval decision, deny on dismiss, result shaping, redaction pass-through) with a fake `$`; Go tests for the askpass extension; and a manual end-to-end test by the user in real Claude Code (sudo whoami via native dialog → root; a TEST secret injected and redacted in stdout/stderr; Deny and dismiss leave nothing run; grep of the session jsonl shows no secret or sudo password), mirroring broker-v1 T5.
+- S8 Threat model (user decision, unchanged from broker-v1): "Fuga accidental" — approval lives in the agent UI, local channel to the core, no channel auth.
+
+Design decisions from research (see Log L4):
+- Secret values and the sudo password never enter Claude Code at all: the adapter sends only names/flags in the request; the core collects the values through the configured native askpass program (S3, S4). This is the key difference from the Pi adapter, where masked fields live inside the agent UI.
+- Because a hook is capped at 10 s and only `$.ui.ask` waiting is exempt, the approval question itself uses `$.ui.ask`; the native dialogs are launched by the core process, not by a hook.
+- Approval fails closed: anything ambiguous (dismiss, reject, non-interactive mode, non-"Run" answer, truncated command rendering that cannot be shown in full) denies (S2, S6a).
+
+## Tasks
+
+- T1 [S6] spike: resolve unknowns (a) `$.ui.ask` long/multi-line command rendering, (b) what lands in `~/.claude/projects/*.jsonl` and what the model sees, (c) exact process API for stdin input on 2.1.318 (`input` field in `ProcessSpawnRequest`); record evidence in the Log; user-assisted where it needs real Claude Code — user + parent — commit: pending
+- T2 [S3,S4,S7] core: new `nod exec` request option to collect secrets/sudo password via a configured askpass program (native masked dialog: zenity/pkexec/systemd-askpass), backward compatible with protocol v1 and the Pi adapter; Go tests; core/README update — subagent — commit: pending
+- T3 [S1,S2,S3,S5,S7] Claude Code mod `adapters/claude-code/`: `nod_run` tool registration (`$.tool.register` in `session.start`), `tool.check` forcing `ask`, approval via `$.ui.ask` with exact full command + secret names + sudo flag, deny on anything but explicit Run (including dismiss/reject/`claude -p`), core call via `$.process.run`/`spawn` with one-shot `input` and long-running-command handling, result shaping with redaction pass-through; unit tests with a fake `$`; adapters/claude-code/README — subagent — commit: pending
+- T4 [S7] manual end-to-end test in real Claude Code (user) + session jsonl grep: sudo whoami via native dialog → root; TEST secret injected and redacted in stdout/stderr; Deny and dismiss leave nothing run; `grep` of `~/.claude/projects/*.jsonl` shows no secret or sudo password — user + parent — commit: pending
+- T5 [S1] root README: add `adapters/claude-code/` to the layout table and link its README — inline (parent) — commit: pending
+
+## Log
+
+- L1 (user): "vale yo creo que podemos añadir otro harness como claude code investiga"
+- L2 (user): "si claude tiene mods y eso creo que vabien"
+- L3 (user): "vale si me parece bien hay que probarlo bien"
+- L4 (research evidence): source: Claude Code mods type declarations `mods/types/claude-code.d.ts` on github anthropics/claude-code main, and docs code.claude.com/docs/en/plugins/mods/{api,events,interface,reference}. Findings: a mod registers tools with `$.tool.register` in `session.start` and handles them via `on('tool.call', {tool:'mcp__<plugin>__<name>'}, ...)`; `$.ui.ask(question, options)` is the approval UI and its waiting time is exempt from the 10 s hook limit; mods `Input` has no mask/password prop (`InputProps = key,label,placeholder,value,submitLabel,rows,autoFocus`); `$.ui.ask` free text is unmasked; other mods' `ui.input` hooks can observe typed `Input` text; therefore secret entry must stay out of Claude Code (native dialog launched by the core: `/usr/bin/zenity`, `/usr/bin/pkexec`, `/usr/bin/systemd-ask-password` available on this machine). Installed Claude Code is 2.1.318; `$.process.open` (stdin pipe) requires v2.1.336+, so the adapter uses `$.process.run`/`spawn` one-shot `input` (field to be verified in T1); `$.process.run` default timeout 30 s, max 10 min.
