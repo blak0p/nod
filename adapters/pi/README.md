@@ -72,6 +72,10 @@ opens in the chat, styled with your configured Pi theme:
 - Keys work with both legacy terminal sequences and the kitty keyboard
   protocol (`Enter`, `Esc`, `Tab`/`Shift+Tab`, arrows, `PageUp`/`PageDown`,
   `Backspace`); kitty key-release events are ignored.
+- Approval fails closed: `Enter`/`Run` only approves after the modal has
+  rendered with a known, bounded height that shows the command. Before the
+  first render, when the terminal height is unknown, or in a too-small box,
+  `Enter` does nothing — the box says why and that `Esc` cancels.
 - `Esc` anywhere denies; the agent receives the explicit rejection
   `Denied by the user: the command was not run.` and nothing is executed.
 

@@ -92,8 +92,10 @@ export default function (pi: ExtensionAPI) {
         return {
           render(width: number): string[] {
             // Bound the overlay height like its maxHeight "80%": never render
-            // past 80% of the terminal rows (optional chaining, fallback:
-            // unlimited).
+            // past 80% of the terminal rows. When the terminal rows are
+            // unknown, pass undefined: the modal then fails closed (T11) — it
+            // blocks approval and tells the user why — because the overlay
+            // still clips at 80% of an unknown height.
             const rows = tui?.terminal?.rows;
             const maxRows =
               typeof rows === "number" && rows > 0

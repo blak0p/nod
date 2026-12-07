@@ -107,7 +107,7 @@ export class ApprovalModal {
   private scrollable = false;
   private middleCount = 0;
   private contentH = 0;
-  // maxRows of the last bounded render; gates approval in the too-small box (R1-001).
+  // maxRows of the last bounded render; gates approval (R1-001, T11).
   private lastMaxRows?: number;
 
   constructor(opts: ApprovalModalOptions) {
@@ -147,7 +147,10 @@ export class ApprovalModal {
    * (T8/R1-001): 5 fixed rows (top, header, blank, footer, bottom) + fields +
    * a command viewport of >= 2 rows. When all fields
    * don't fit they collapse to the focused one plus a muted `field N of M`
-   * counter; a too-small box blocks approval (approvalBlocked).
+   * counter; a too-small box blocks approval (approvalBlocked). An unknown
+   * height (maxRows omitted, T11) also blocks approval and the rendered box
+   * says why: the overlay can still clip the command while it renders
+   * unlimited.
    */
   render(width: number, maxRows?: number): string[] {
     const w = Math.max(1, Math.floor(width));
@@ -221,15 +224,37 @@ export class ApprovalModal {
       }
     }
 
-    return [top, headerLine, ...viewport, ...fieldLines, blankLine, footerLine(scrolling), bottom];
+    return [
+      top,
+      headerLine,
+      // T11: with an unknown height the overlay can still clip the command
+      // while this box renders unlimited, so approval is blocked; say why
+      // and that esc cancels (too-small hint style).
+      ...(m === undefined
+        ? [
+            this.frame("terminal height unknown: the command may be cut off", (t) => theme.fg("warning", t), inner),
+            this.frame("approval blocked — press esc to cancel", (t) => theme.fg("muted", t), inner),
+          ]
+        : []),
+      ...viewport,
+      ...fieldLines,
+      blankLine,
+      footerLine(scrolling),
+      bottom,
+    ];
   }
 
-  // True when the last bounded render was the too-small box: the command is
-  // hidden, so Enter/Run must not approve (only esc/deny resolves) (R1-001).
-  // Shares the height budget with render()'s too-small decision via
-  // minHeightShowingCommand (S3, review finding R3-blocked-formula-duplicated).
+  // True when the most recent render did not show the command: a too-small
+  // box (R1-001), or any state without a known bounded height — before the
+  // first render, or after a render with unknown (undefined) height, where
+  // Pi's overlay maxHeight "80%" can still clip while the box renders
+  // unlimited (T11, fail closed). Enter/Run must not approve in those states;
+  // only esc/deny resolves. Shares the height budget with render()'s
+  // too-small decision via minHeightShowingCommand (S3, review finding
+  // R3-blocked-formula-duplicated).
   private get approvalBlocked(): boolean {
-    return this.lastMaxRows !== undefined && this.lastMaxRows < minHeightShowingCommand(this.fields.length);
+    if (this.lastMaxRows === undefined) return true;
+    return this.lastMaxRows < minHeightShowingCommand(this.fields.length);
   }
 
   /** Scroll the command viewport by one page in `dir` (-1 up, +1 down). */

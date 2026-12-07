@@ -174,19 +174,24 @@ test("typing goes only to the focused field", () => {
 
 test("Enter with an empty field does not submit and moves focus to the first empty one", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  // T11: Enter only acts after a bounded render (the guard returns before
+  // the focus-move logic, like in the too-small box).
+  modal.render(60, 20);
   modal.handleInput("aaa"); // API_TOKEN filled, focus still on it
   modal.handleInput("\t");
   modal.handleInput("\r"); // OTHER empty: no submit
   assert.deepEqual(results, []);
-  assertFocusOn(modal.render(60), "OTHER");
+  assertFocusOn(modal.render(60, 20), "OTHER");
   modal.handleInput("\t"); // back to API_TOKEN (filled)
   modal.handleInput("\r"); // OTHER still empty: no submit, focus jumps to it
   assert.deepEqual(results, []);
-  assertFocusOn(modal.render(60), "OTHER");
+  assertFocusOn(modal.render(60, 20), "OTHER");
 });
 
 test("Enter with all fields filled resolves approved with the values", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  // T11: approval now requires a bounded render showing the command.
+  modal.render(60, 20);
   modal.handleInput("aaa");
   modal.handleInput("\t");
   modal.handleInput("bbb");
@@ -196,6 +201,8 @@ test("Enter with all fields filled resolves approved with the values", () => {
 
 test("Enter with all fields filled includes the sudo password separately", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN"], sudo: true });
+  // T11: approval now requires a bounded render showing the command.
+  modal.render(60, 20);
   modal.handleInput("aaa");
   modal.handleInput("\t");
   const typedSudo = "pw12"; // fake test input, not a credential
@@ -215,6 +222,8 @@ test("Esc resolves denied", () => {
 
 test("after resolving, further input and deny() are ignored", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  // T11: approval now requires a bounded render showing the command.
+  modal.render(60, 20);
   // Resolved by Enter (inside the chunk) BEFORE the later input and deny().
   modal.handleInput("aaa\r");
   modal.deny();
@@ -226,14 +235,15 @@ test("after resolving, further input and deny() are ignored", () => {
 
 test("no-field mode shows Run and Deny buttons; Left/Right move, Enter chooses", () => {
   const { modal, results } = makeModal({ command: "echo hi" });
-  const initial = modal.render(60).join("\n");
+  // T11: bounded render — Enter on Deny only resolves after one.
+  const initial = modal.render(60, 20).join("\n");
   assert.ok(strip(initial).includes("[ Run ]"));
   assert.ok(strip(initial).includes("[ Deny ]"));
   // Run starts focused (accent+bold), Deny muted.
   assert.ok(initial.includes("<accent>*[ Run ]*</accent>"), "Run focused initially");
   assert.ok(initial.includes("<muted>[ Deny ]</muted>"), "Deny muted initially");
   modal.handleInput("\x1b[C"); // right -> Deny
-  const moved = modal.render(60).join("\n");
+  const moved = modal.render(60, 20).join("\n");
   assert.ok(moved.includes("<accent>*[ Deny ]*</accent>"), "Deny focused after right");
   assert.ok(moved.includes("<muted>[ Run ]</muted>"), "Run muted after right");
   modal.handleInput("\r");
@@ -242,6 +252,8 @@ test("no-field mode shows Run and Deny buttons; Left/Right move, Enter chooses",
 
 test("no-field mode: Tab moves and Enter on Run approves with empty values", () => {
   const { modal, results } = makeModal({ command: "echo hi" });
+  // T11: approval now requires a bounded render showing the command.
+  modal.render(60, 20);
   modal.handleInput("\t"); // -> Deny
   modal.handleInput("\x1b[D"); // left -> Run
   modal.handleInput("\r");
@@ -282,6 +294,8 @@ test("shows cwd, secret names and the exact command", () => {
 
 test("R3: a chunked key sequence \"token\\r\" fills the field and submits", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  // T11: approval now requires a bounded render showing the command.
+  modal.render(60, 20);
   modal.handleInput("token\r");
   assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "token" } }]);
 });
@@ -295,9 +309,10 @@ test("R3: a chunked \"abc\\x1b\" denies at the Esc position", () => {
 test("R3: a chunked \"ab\\t\" moves focus and the first field still edits on refocus", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
   modal.handleInput("ab\t"); // a,b into API_TOKEN, then Tab moves to OTHER
-  assertFocusOn(modal.render(60), "OTHER");
+  // T11: bounded renders — the final Enter below may only approve after one.
+  assertFocusOn(modal.render(60, 20), "OTHER");
   modal.handleInput("\x1b[Z"); // shift+tab back to API_TOKEN
-  assertFocusOn(modal.render(60), "API_TOKEN");
+  assertFocusOn(modal.render(60, 20), "API_TOKEN");
   modal.handleInput("c"); // first field still editable after the chunk
   modal.handleInput("\t"); // -> OTHER
   modal.handleInput("d\r"); // d into OTHER, Enter: both filled -> approve
@@ -539,6 +554,8 @@ test("R1-001: a too-small box blocks Enter in buttons mode too", () => {
 
 test("T8: kitty enter \\x1b[13u submits like Enter", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  // T11: approval now requires a bounded render showing the command.
+  modal.render(60, 20);
   modal.handleInput("tok\x1b[13u");
   assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "tok" } }]);
 });
@@ -583,6 +600,8 @@ test("T8: kitty printable CSI-u text types into the focused field", () => {
 
 test("T8: chunked input mixing legacy and kitty sequences still works", () => {
   const { modal, results } = makeModal({ secretNames: ["API_TOKEN", "OTHER"] });
+  // T11: approval now requires a bounded render showing the command.
+  modal.render(60, 20);
   modal.handleInput("ab\x1b[9ucd\r"); // ab into field 1, kitty tab, cd into field 2, Enter
   assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "ab", OTHER: "cd" } }]);
 });
@@ -740,4 +759,68 @@ test("T10: command shown ⇔ Enter approves at threshold and ±1 for every field
       }
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// T11: fail-closed approval until a bounded render shows the command
+// (verifier advisory 1 on ec9b230): lastMaxRows is undefined until the first
+// render and approvalBlocked returned false then, so Enter before any render
+// approved. A render with unknown (undefined) height also re-opens the hole:
+// the modal rendered unlimited while Pi's overlay maxHeight "80%" still clips,
+// so the command can be hidden while Enter approves. Esc keeps denying in
+// every state.
+// ---------------------------------------------------------------------------
+
+test("T11: Enter before any render does not approve; Esc still denies", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("tok");
+  modal.handleInput("\r"); // would approve on the old guard
+  assert.deepEqual(results, []);
+  modal.handleInput("\x1b");
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("T11: a render with unknown height re-blocks approval and explains why", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("tok");
+  modal.render(60, 3); // too small: command hidden
+  modal.render(60); // height unknown again: the overlay still clips
+  modal.handleInput("\r");
+  assert.deepEqual(results, []);
+  const text = strip(modal.render(60).join("\n"));
+  assert.ok(text.includes("height unknown"), "missing unknown-height explanation");
+  assert.ok(text.toLowerCase().includes("esc"), "missing esc hint");
+  modal.handleInput("\x1b");
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("T11: kitty and keypad Enter on a too-small buttons box do not approve", () => {
+  const { modal, results } = makeModal({ command: "echo hi" });
+  modal.render(60, 7); // buttons threshold is 8: too-small box
+  modal.handleInput("\x1b[13u"); // kitty enter
+  modal.handleInput("\x1b[57414u"); // keypad enter
+  assert.deepEqual(results, []);
+  modal.handleInput("\x1b");
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("T11: Enter on [Deny] in the small box does not resolve; Esc denies", () => {
+  const { modal, results } = makeModal({ command: "echo hi" });
+  modal.render(60, 7); // too-small box
+  modal.handleInput("\t"); // -> Deny
+  modal.handleInput("\r"); // Enter on Deny: blocked like Run
+  assert.deepEqual(results, []);
+  modal.handleInput("\x1b");
+  assert.deepEqual(results, [{ approved: false }]);
+});
+
+test("T11: shrinking the box blocks approval; growing it back re-enables", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.render(60, 20); // bounded, command shown
+  modal.render(60, 7); // shrunk below the command threshold
+  modal.handleInput("tok\r");
+  assert.deepEqual(results, []);
+  modal.render(60, 20); // bounded and showing the command again
+  modal.handleInput("\r");
+  assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "tok" } }]);
 });
