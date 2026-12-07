@@ -1,0 +1,160 @@
+# nod — Claude Code adapter
+
+A Claude Code **mod** (plugin) that registers the `nod_run` tool: it runs a shell
+command with secret environment variables injected or via sudo, after you approve
+it in the chat. The command runs through the **nod core** (`core/`), which returns
+the output with every secret value replaced by `[REDACTED]`.
+
+The key difference from the Pi adapter (`adapters/pi/`): Claude Code mods cannot
+mask input, so secret values and the sudo password **never enter Claude Code at
+all**. The adapter sends only secret NAMES and flags (`collect_secrets` /
+`collect_sudo_password`, protocol v1); the core collects the values itself in a
+native masked dialog (`zenity` / `systemd-ask-password`, or a program you
+configure) before running the command. The value never transits the mod or the
+agent — only the redacted output comes back.
+
+## Layout
+
+```
+adapters/claude-code/
+  nod/                        the plugin (install this directory)
+    .claude-plugin/plugin.json
+    hooks/hooks.json
+    hooks/register.js         all mod logic (pure + thin glue, unit-tested)
+  .claude-plugin/marketplace.json   local marketplace definition
+  test/register.test.mjs      unit tests with a fake $ (node --test, no deps)
+  spike/                      throwaway research spike (reference evidence, T1)
+```
+
+## Install the core
+
+The mod needs the `nod` core binary (protocol v1). From the repository root:
+
+```sh
+cd core && go build -o ~/.local/bin/nod ./cmd/nod
+```
+
+The mod finds the core at `$NOD_BIN` when set, otherwise `nod` on `PATH`, and
+refuses to run anything unless `nod version` reports protocol 1.
+
+## Install the mod
+
+Option 1 — one session only, no install:
+
+```bash
+claude --plugin-dir ./adapters/claude-code/nod
+```
+
+Option 2 — local marketplace, persists across sessions (same pattern as the
+spike README, `spike/README.md`):
+
+1. Create a marketplace directory outside the repo:
+
+   ```bash
+   mkdir -p ~/cc-nod-market/.claude-plugin ~/cc-nod-market/plugins
+   cp -r <repo>/adapters/claude-code/nod ~/cc-nod-market/plugins/
+   ```
+
+2. Write `~/cc-nod-market/.claude-plugin/marketplace.json`:
+
+   ```json
+   {
+     "name": "cc-nod-market",
+     "description": "Local nod marketplace",
+     "owner": { "name": "alejandro" },
+     "plugins": [
+       { "name": "nod", "source": "./plugins/nod", "description": "nod Claude Code adapter" }
+     ]
+   }
+   ```
+
+3. Register and install:
+
+   ```bash
+   claude plugin marketplace add ~/cc-nod-market
+   claude plugin install nod@cc-nod-market
+   ```
+
+Sanity check: `claude plugin validate ./adapters/claude-code/nod` (last line
+should read `✔ Validation passed`).
+
+## Configuration
+
+| Variable | Where | Effect |
+|----------|-------|--------|
+| `NOD_BIN` | the mod's environment | Core binary path; default `nod` on `PATH` |
+| `NOD_ASKPASS_PROGRAM` | the **core's** environment | Prompt program that collects secret values / the sudo password. Default chain: `zenity`, then `systemd-ask-password` on `PATH`. Any other program follows the generic contract `program <title> <prompt>` (first stdout line is the value). Set it for the core process, not the request — an agent can never choose an arbitrary program. `pkexec` is deliberately not a default (see `core/README.md`) |
+
+The core binary inherits its environment from Claude Code's process, so export
+`NOD_ASKPASS_PROGRAM` (if you need a non-default program) before starting
+`claude`.
+
+## Using it
+
+Ask Claude to call `mcp__nod__nod_run` with:
+
+- `command` — the shell command; reference secrets as `$NAME`
+- `secrets` — array of secret **names** to inject (values are asked in the native dialog)
+- `sudo` — `true` when the command uses sudo (the password is asked in the native dialog)
+- `timeout_seconds` — optional run timeout (minimum 1 s; default 600 s, effective cap 595 s)
+
+Never ask Claude to paste a secret value into the chat; the tool input is
+persisted in the session transcript and model-visible.
+
+## Approval behaviour (fail closed)
+
+- A `tool.check` hook forces the permission decision to `ask` for `nod_run` in
+  **every** permission mode — it is never auto-allowed.
+- Approval is a `$.ui.ask` dialog showing the exact, complete command (with a
+  char-count end-marker), the secret NAMES and whether sudo is needed.
+- The options are `["Deny", "Run"]` — the cursor starts on the FIRST option, so
+  **Deny is preselected and a bare Enter never approves**; Run requires an
+  explicit move + Enter.
+- Anything but an exact `Run` denies: `Deny`, free text, dismissing (Esc),
+  rejection, and `claude -p` / non-interactive runs (the dialog rejects there).
+  A denied call spawns no process at all — not even the core version probe.
+
+## What the model sees
+
+The tool result contains only the core's response fields: `ok`, `exit_code`,
+`output` (already redacted), plus `truncated` / `error` when set. It never echoes
+the request payload. The `$.ui.ask` question text is not stored in
+`~/.claude/projects/*.jsonl`, but tool input and result are — so no secret value
+can appear there, because the mod never receives one.
+
+## Limits
+
+- **10-minute cap per run.** `$.process.run` (the only stdin path on the
+  supported Claude Code versions; `$.process.open` needs 2.1.336+) defaults to a
+  30 s timeout and caps at 10 min. Because the native secret/sudo dialogs wait
+  inside the core process, the mod uses the 10-minute cap as its default run
+  timeout, never 30 s. A timeout returns a clear `ok: false` result saying the
+  run timed out and may have partially run; the core also enforces
+  `timeout_seconds` (covering the prompts) and kills the whole process group.
+  Commands longer than 10 minutes are not supported through this adapter.
+- **Timeout consistency and grace margin.** `timeout_seconds` below 1 s is
+  rejected before approval (nothing is spawned). The request always carries an
+  explicit core timeout — the core's own 600 s default is never relied on —
+  capped at 595 s, and the adapter's `$.process.run` timeout is the core timeout
+  plus a 5 s grace margin, within the 10-min cap. The core therefore always
+  reaches its own deadline first and reports the timeout cleanly; the adapter
+  never kills `nod exec` mid-run, which would orphan the command's process
+  group. Fractional values are floored to whole seconds.
+- **Redaction is exact-byte.** A command that transforms a secret (base64,
+  hashing) can still print a derived form; that is outside the v1 threat model
+  (accidental leakage). See `core/README.md`.
+- **sudo shim limits** (absolute `/usr/bin/sudo`, nested shells) are documented
+  in `core/README.md` and unchanged from the Pi adapter.
+- The manual end-to-end test in real Claude Code (T4) is still pending.
+
+## Test
+
+```sh
+cd adapters/claude-code && npm test
+```
+
+Unit tests only (fake `$`, no Claude Code, no core, no dependencies): approval
+decision, deny on dismiss/reject/free text/non-interactive, no spawn on deny,
+Deny-first option order, question content, request shape (names/flags only),
+result shaping, redaction pass-through, timeout handling, core location, input
+validation.
