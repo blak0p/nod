@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"nod/core/prompt"
 	"nod/core/protocol"
 	"nod/core/redact"
 )
@@ -23,17 +24,22 @@ const MaxOutputBytes = 64 * 1024
 // survives into the returned tail.
 const maxCaptureBytes = 4 * 1024 * 1024
 
-// Run validates req, runs its command through /bin/sh and returns the
-// outcome with every secret value redacted. Invalid requests never run.
+// Run validates req, collects any values the request asked the core to
+// obtain through the prompt program, runs the command through /bin/sh and
+// returns the outcome with every secret value redacted. Invalid requests
+// never run; a cancelled, empty or failed prompt also never runs.
 func Run(ctx context.Context, req protocol.Request) protocol.Response {
-	secrets := req.SecretValues()
+	// values are everything that must never reach the agent: the
+	// adapter-supplied ones first, the collected ones as they arrive. fail
+	// reads it at call time, so later failures redact collected values too.
+	values := req.SecretValues()
 	fail := func(msg string, out string, truncated bool) protocol.Response {
 		return protocol.Response{
 			Version:   protocol.Version,
 			ExitCode:  -1,
 			Output:    out,
 			Truncated: truncated,
-			Error:     redact.Redact(msg, secrets),
+			Error:     redact.Redact(msg, values),
 		}
 	}
 	if err := req.Validate(); err != nil {
@@ -47,12 +53,29 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 
+	collected, sudoPassword, err := collectRequested(ctx, req)
+	if err != nil {
+		return fail(err.Error(), "", false)
+	}
+	for _, value := range collected {
+		values = append(values, value)
+	}
+	if sudoPassword != "" {
+		values = append(values, sudoPassword)
+	}
+	if req.SudoPassword != "" {
+		sudoPassword = req.SudoPassword
+	}
+
 	env := os.Environ()
 	for name, value := range req.Secrets {
 		env = append(env, name+"="+value)
 	}
+	for name, value := range collected {
+		env = append(env, name+"="+value)
+	}
 
-	cleanup, extraEnv, err := prepareSudo(ctx, req.SudoPassword)
+	cleanup, extraEnv, err := prepareSudo(ctx, sudoPassword)
 	if err != nil {
 		return fail("could not prepare sudo: "+err.Error(), "", false)
 	}
@@ -71,7 +94,7 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	cmd.WaitDelay = 2 * time.Second
 
 	runErr := cmd.Run()
-	output, truncated := finish(out.String(), out.dropped, secrets)
+	output, truncated := finish(out.String(), out.dropped, values)
 
 	if ctx.Err() == context.DeadlineExceeded {
 		return fail(fmt.Sprintf("command timed out after %ds", timeout), output, truncated)
@@ -87,6 +110,37 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	default:
 		return fail("command failed: "+runErr.Error(), output, truncated)
 	}
+}
+
+// collectRequested collects the values the request asked the core to obtain
+// through the configured prompt program (a native masked dialog). It returns
+// the collected secret values by name and the sudo password (empty when none
+// was requested). Requests without collect fields never launch a prompt.
+func collectRequested(ctx context.Context, req protocol.Request) (secrets map[string]string, sudoPassword string, err error) {
+	if len(req.CollectSecrets) == 0 && !req.CollectSudoPassword {
+		return nil, "", nil
+	}
+	for _, name := range req.CollectSecrets {
+		title := "nod · " + name
+		text := fmt.Sprintf("nod: enter the secret %s\n\nCommand:\n%s", name, req.Command)
+		value, err := prompt.Collect(ctx, title, text)
+		if err != nil {
+			return nil, "", fmt.Errorf("secret %s: %w", name, err)
+		}
+		if secrets == nil {
+			secrets = map[string]string{}
+		}
+		secrets[name] = value
+	}
+	if req.CollectSudoPassword {
+		title := "nod · sudo password"
+		text := fmt.Sprintf("nod: enter the sudo password\n\nCommand:\n%s", req.Command)
+		sudoPassword, err = prompt.Collect(ctx, title, text)
+		if err != nil {
+			return nil, "", fmt.Errorf("sudo password: %w", err)
+		}
+	}
+	return secrets, sudoPassword, nil
 }
 
 // finish redacts the captured output, then keeps at most MaxOutputBytes of it.

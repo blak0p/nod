@@ -1,0 +1,174 @@
+package runner
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"nod/core/protocol"
+)
+
+// fakePromptOpts configures the fake prompt program used by the collect
+// tests: it logs its argv, prints value as its first stdout line (only when
+// exitCode is 0) and exits with exitCode.
+type fakePromptOpts struct {
+	value    string
+	exitCode int
+}
+
+// setFakePrompt installs a fake prompt program via NOD_ASKPASS_PROGRAM and
+// returns the path of the file its argv is logged to.
+func setFakePrompt(t *testing.T, o fakePromptOpts) string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "argv.log")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %s\n", shellQuote(log))
+	if o.value != "" {
+		script += "printf '%s\\n' " + shellQuote(o.value) + "\n"
+	}
+	if o.exitCode != 0 {
+		script += "exit " + strconv.Itoa(o.exitCode) + "\n"
+	}
+	p := filepath.Join(dir, "fake-prompt")
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NOD_ASKPASS_PROGRAM", p)
+	return log
+}
+
+func readArgvLog(t *testing.T, log string) string {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("prompt program was never invoked: %v", err)
+	}
+	return string(data)
+}
+
+func TestRunCollectsSecretInjectsItAndRedactsIt(t *testing.T) {
+	log := setFakePrompt(t, fakePromptOpts{value: "collected-tok-42"})
+	res := run(t, protocol.Request{
+		Command:        `test "$API_TOKEN" = "collected-tok-42" && echo "using $API_TOKEN"`,
+		CollectSecrets: []string{"API_TOKEN"},
+	})
+	if !res.OK || res.ExitCode != 0 || res.Error != "" || res.Output != "using [REDACTED]\n" {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if strings.Contains(res.Output, "collected-tok-42") {
+		t.Fatalf("collected value leaked: %q", res.Output)
+	}
+	// The prompt must show which secret is asked and for which command.
+	argv := readArgvLog(t, log)
+	if !strings.Contains(argv, "API_TOKEN") || !strings.Contains(argv, "using $API_TOKEN") {
+		t.Fatalf("prompt did not name the secret and the command: %q", argv)
+	}
+}
+
+func TestRunRedactsCollectedSecretPrintedByFailingCommand(t *testing.T) {
+	setFakePrompt(t, fakePromptOpts{value: "collected-db-pass"})
+	res := run(t, protocol.Request{
+		Command:        `echo "error: bad password $DB_PASS" >&2; exit 1`,
+		CollectSecrets: []string{"DB_PASS"},
+	})
+	if res.OK || res.ExitCode != 1 {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if strings.Contains(res.Output, "collected-db-pass") || res.Output != "error: bad password [REDACTED]\n" {
+		t.Fatalf("output leaked or wrong: %q", res.Output)
+	}
+}
+
+// The sudo password collection is verified end to end in cmd/nod's tests:
+// prepareSudo serves the password through the real `nod askpass` binary,
+// which the in-package runner cannot stand in for.
+
+func TestRunCancelledPromptDoesNotRunCommand(t *testing.T) {
+	log := setFakePrompt(t, fakePromptOpts{exitCode: 1})
+	marker := filepath.Join(t.TempDir(), "ran")
+	res := run(t, protocol.Request{
+		Command:        "touch " + marker,
+		CollectSecrets: []string{"TOKEN"},
+	})
+	if res.OK || res.ExitCode != -1 {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("command ran despite cancelled prompt")
+	}
+	if !strings.Contains(res.Error, "TOKEN") || !strings.Contains(res.Error, "cancel") {
+		t.Fatalf("error does not report the cancellation: %q", res.Error)
+	}
+	readArgvLog(t, log) // the prompt was reached before the cancel
+}
+
+func TestRunEmptyPromptValueDoesNotRunCommand(t *testing.T) {
+	setFakePrompt(t, fakePromptOpts{value: "", exitCode: 0})
+	marker := filepath.Join(t.TempDir(), "ran")
+	res := run(t, protocol.Request{
+		Command:        "touch " + marker,
+		CollectSecrets: []string{"TOKEN"},
+	})
+	if res.OK || res.ExitCode != -1 {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("command ran despite empty prompt value")
+	}
+	if !strings.Contains(res.Error, "empty") {
+		t.Fatalf("error does not report the empty value: %q", res.Error)
+	}
+}
+
+func TestRunPromptFailureDoesNotRunCommand(t *testing.T) {
+	setFakePrompt(t, fakePromptOpts{exitCode: 2})
+	marker := filepath.Join(t.TempDir(), "ran")
+	res := run(t, protocol.Request{
+		Command:        "touch " + marker,
+		CollectSecrets: []string{"TOKEN"},
+	})
+	if res.OK || res.ExitCode != -1 {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("command ran despite prompt failure")
+	}
+	if !strings.Contains(res.Error, "TOKEN") {
+		t.Fatalf("error does not name the secret: %q", res.Error)
+	}
+}
+
+func TestRunMissingPromptProgramFailsWithoutRunning(t *testing.T) {
+	t.Setenv("NOD_ASKPASS_PROGRAM", filepath.Join(t.TempDir(), "no-such-prompt"))
+	marker := filepath.Join(t.TempDir(), "ran")
+	res := run(t, protocol.Request{
+		Command:        "touch " + marker,
+		CollectSecrets: []string{"TOKEN"},
+	})
+	if res.OK || res.ExitCode != -1 {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("command ran despite missing prompt program")
+	}
+	if !strings.Contains(res.Error, "not found") {
+		t.Fatalf("error does not report the missing program: %q", res.Error)
+	}
+}
+
+func TestRunOldStyleRequestNeverLaunchesPrompt(t *testing.T) {
+	log := setFakePrompt(t, fakePromptOpts{value: "should-not-happen"})
+	res := run(t, protocol.Request{
+		Command: `echo "using $API_TOKEN"`,
+		Secrets: map[string]string{"API_TOKEN": "adapter-tok"},
+	})
+	if !res.OK || res.Output != "using [REDACTED]\n" {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if _, err := os.Stat(log); err == nil {
+		t.Fatal("prompt program was launched for an old-style request")
+	}
+}
