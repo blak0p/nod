@@ -36,7 +36,7 @@ Design decisions derived from verification (see Log L3):
 - T7 [S3,S8,S9] fix review findings R1-001, R1-002, R3 chunked input, R3 test — subagent (local model) — commit: 40d2073
 - T6 [S2,S3,S10,S14] centered themed approval modal — subagent (local model) — commit: 727e90e (abort-while-running message changed by parent to a distinct "Cancelled: ...")
 - T8 [S3,S14] Pi modal follow-ups: overlay height scrolling and kitty-protocol keys (R3-overlay-height-clipping) — subagent — commit: 3e1f541 (621 lines incl. tests, over the ~400 slice; boundary recorded here)
-- T9 [S3,S14] Pi modal: show each command line on its own row — subagent — commit: pending
+- T9 [S3,S14] Pi modal: show each command line on its own row — subagent — commit: 57487c0 ("feat(pi): show each command line on its own row in the approval modal"), follow-up fix bb8b08d ("fix(pi): never allow approval while the command is hidden")
 
 ### T6 detail (centered approval modal, `adapters/pi/`)
 
@@ -109,3 +109,4 @@ After T8 each newline rendered as the literal `\n` and the command stayed one gl
 - L5 (decision): sudo password served once so a wrong password costs one attempt (pam_faillock); `sudo -k` dropped because ticket is ppid-scoped without a tty.
 - L7 (user): "dale" — approved T8 (modal follow-ups: overlay scroll, kitty keys).
 - L8 (user): T8 manual test passed in Pi (modal bounded, ↓ N more indicator, PageDown reached the last line). Decision: "Cada línea en su renglón" — \n becomes a real line break with a visible ↵ mark; \r, \t and other control characters stay escaped.
+- L9 (evidence): T9 implemented in 57487c0 ("feat(pi): show each command line on its own row in the approval modal"); follow-up fix bb8b08d ("fix(pi): never allow approval while the command is hidden") prevents approving while the command is hidden — security-relevant guard (Risk: item 2); native review pending.
