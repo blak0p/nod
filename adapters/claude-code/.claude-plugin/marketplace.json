@@ -1,0 +1,11 @@
+{
+  "name": "nod-local",
+  "owner": { "name": "blak0p" },
+  "plugins": [
+    {
+      "name": "nod",
+      "source": "./nod",
+      "description": "nod Claude Code adapter: the nod_run tool with in-chat approval and out-of-band secret entry"
+    }
+  ]
+}

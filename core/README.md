@@ -24,6 +24,8 @@ Request (stdin):
   "cwd": "/path/to/project",
   "secrets": { "API_TOKEN": "the value" },
   "sudo_password": "the sudo password",
+  "collect_secrets": ["API_TOKEN"],
+  "collect_sudo_password": true,
   "timeout_seconds": 600
 }
 ```
@@ -35,7 +37,9 @@ Request (stdin):
 | `cwd` | no | Defaults to the core's working directory |
 | `secrets` | no | Injected as environment variables. Refer to them as `$NAME` so the value never appears in the command text. Names use letters, digits and `_`; the `NOD_` prefix is reserved |
 | `sudo_password` | no | Handed to `sudo` through an askpass helper, never on argv |
-| `timeout_seconds` | no | Defaults to 600; the whole process group is killed on timeout |
+| `collect_secrets` | no | Secret NAMES the core collects itself through the configured prompt program (see below); same rules as `secrets`, and a name may not also appear in `secrets` |
+| `collect_sudo_password` | no | The core collects the sudo password through the prompt program; may not be combined with `sudo_password` |
+| `timeout_seconds` | no | Defaults to 600; covers the prompts and the command; the whole process group is killed on timeout |
 
 Response (stdout):
 
@@ -47,8 +51,40 @@ Response (stdout):
 - `output` holds stdout and stderr interleaved, redacted, and at most 64 KiB
   (the tail is kept; `truncated` is then true).
 - `error` explains failures that are not a plain non-zero exit: invalid request,
-  timeout, or a command that could not start. `exit_code` is then `-1`.
+  cancelled/failed/empty prompt, timeout, or a command that could not start.
+  `exit_code` is then `-1`.
 - The command's stdin is `/dev/null`.
+
+## Collecting values through a native prompt
+
+With `collect_secrets` / `collect_sudo_password`, the core asks for the values
+itself through a configured prompt program — a native masked dialog such as
+`zenity` — instead of receiving them from the adapter. The prompt shows which
+secret NAME (or `sudo password`) is asked and for which command. This is for
+adapters whose UI cannot mask input (Claude Code): the value never transits
+the adapter or the agent, only the redacted output comes back.
+
+- The prompt program is configured by the environment variable
+  `NOD_ASKPASS_PROGRAM`, never by the request: an agent cannot choose an
+  arbitrary program. When unset, the core uses the first available of
+  `zenity`, then `systemd-ask-password` on `PATH`.
+- Known programs get their native invocation (`zenity --password --title …
+  --text …`, `systemd-ask-password …`). Any other program follows the generic
+  contract: `program <title> <prompt>`, and it prints the value as the first
+  line of stdout. `pkexec` is deliberately not a default: it authenticates
+  through polkit but never returns a secret to its caller; it can still be
+  used behind `NOD_ASKPASS_PROGRAM` with a wrapper script following the
+  generic contract.
+- The program's stdout is captured in memory and its stderr is discarded; the
+  value never reaches stdout, stderr or the response, and it is redacted from
+  the command output like an adapter-supplied secret. A collected sudo password
+  keeps the served-once askpass-socket behaviour described below.
+- Cancel (non-zero exit), an empty value or a prompt failure means the command
+  is NOT run: the response has `ok: false`, `exit_code: -1` and an error that
+  says so without leaking anything.
+
+Old-style requests (values in `secrets` / `sudo_password`) behave exactly as
+before and never launch a prompt.
 
 ## sudo
 

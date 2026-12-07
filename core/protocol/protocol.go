@@ -24,6 +24,14 @@ type Request struct {
 	Secrets map[string]string `json:"secrets,omitempty"`
 	// SudoPassword, when set, is handed to sudo through an askpass helper.
 	SudoPassword string `json:"sudo_password,omitempty"`
+	// CollectSecrets lists names whose values the core collects itself
+	// through the configured prompt program (a native masked dialog), the
+	// same way it would use Secrets. The prompt program is configured by the
+	// environment (NOD_ASKPASS_PROGRAM), never by the request.
+	CollectSecrets []string `json:"collect_secrets,omitempty"`
+	// CollectSudoPassword asks the core to collect the sudo password through
+	// the prompt program instead of receiving it in SudoPassword.
+	CollectSudoPassword bool `json:"collect_sudo_password,omitempty"`
 	// TimeoutSeconds bounds the run; zero means DefaultTimeoutSeconds.
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
@@ -61,6 +69,25 @@ func (r Request) Validate() error {
 		if value == "" {
 			return fmt.Errorf("secret %q is empty", name)
 		}
+	}
+	seen := map[string]bool{}
+	for _, name := range r.CollectSecrets {
+		if !secretName.MatchString(name) {
+			return fmt.Errorf("invalid secret name %q: use letters, digits and _ and do not start with a digit", name)
+		}
+		if strings.HasPrefix(name, "NOD_") {
+			return fmt.Errorf("invalid secret name %q: the NOD_ prefix is reserved", name)
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate secret name %q", name)
+		}
+		seen[name] = true
+		if _, provided := r.Secrets[name]; provided {
+			return fmt.Errorf("secret %q is both provided and requested through the prompt", name)
+		}
+	}
+	if r.CollectSudoPassword && r.SudoPassword != "" {
+		return errors.New("sudo_password is both provided and requested through the prompt")
 	}
 	if r.TimeoutSeconds < 0 {
 		return errors.New("timeout_seconds must not be negative")

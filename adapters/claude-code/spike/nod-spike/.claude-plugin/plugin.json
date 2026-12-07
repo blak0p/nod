@@ -1,0 +1,5 @@
+{
+  "name": "nod-spike",
+  "version": "0.1.0",
+  "description": "Throwaway spike for the nod Claude Code adapter: tests $.ui.ask rendering, session jsonl logging, and $.process.run stdin on Claude Code 2.1.318"
+}

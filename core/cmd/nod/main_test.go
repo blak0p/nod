@@ -11,6 +11,11 @@ import (
 	"nod/core/protocol"
 )
 
+// shellQuote single-quotes s for /bin/sh.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func buildNod(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "nod")
@@ -134,6 +139,123 @@ exit 1
 		_ = json.Unmarshal(out, &res)
 		if !res.OK || res.Output != "[]\n" {
 			t.Fatalf("unexpected: %s", out)
+		}
+	})
+
+	t.Run("exec collects secrets through the prompt program", func(t *testing.T) {
+		dir := t.TempDir()
+		log := filepath.Join(dir, "argv.log")
+		prompt := filepath.Join(dir, "fake-prompt")
+		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> " + shellQuote(log) + "\nprintf '%s\\n' collected-cli-tok\n"
+		if err := os.WriteFile(prompt, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bin, "exec")
+		cmd.Env = append(os.Environ(), "NOD_ASKPASS_PROGRAM="+prompt)
+		cmd.Stdin = strings.NewReader(`{"version":1,"command":"echo $TOKEN","collect_secrets":["TOKEN"]}`)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res protocol.Response
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatalf("bad json %q: %v", out, err)
+		}
+		if !res.OK || res.Output != "[REDACTED]\n" || strings.Contains(string(out), "collected-cli-tok") {
+			t.Fatalf("unexpected: %s", out)
+		}
+		argv, err := os.ReadFile(log)
+		if err != nil || !strings.Contains(string(argv), "TOKEN") {
+			t.Fatalf("prompt argv log = %q (%v)", argv, err)
+		}
+	})
+
+	t.Run("exec collects the sudo password and serves it once", func(t *testing.T) {
+		fakeDir := t.TempDir()
+		sudoLog := filepath.Join(fakeDir, "calls")
+		// Fake sudo: requires -A and asks $SUDO_ASKPASS like the real one,
+		// re-prompts once on a wrong password, then runs the command.
+		script := `#!/bin/sh
+echo "$*" >> "` + sudoLog + `"
+[ "$1" = "-A" ] || { echo "sudo: a terminal is required" >&2; exit 1; }
+shift
+for try in 1 2; do
+  pw=$("$SUDO_ASKPASS" "[sudo] password:") || { echo "sudo: no password was provided" >&2; exit 1; }
+  if [ "$pw" = "right-pass" ]; then exec "$@"; fi
+  echo "Sorry, try again. got $pw" >&2
+done
+exit 1
+`
+		if err := os.WriteFile(filepath.Join(fakeDir, "sudo"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		promptLog := filepath.Join(fakeDir, "prompt-argv.log")
+		prompt := filepath.Join(fakeDir, "fake-prompt")
+		pscript := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> " + shellQuote(promptLog) + "\nprintf '%s\\n' right-pass\n"
+		if err := os.WriteFile(prompt, []byte(pscript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bin, "exec")
+		cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"), "NOD_ASKPASS_PROGRAM="+prompt)
+		cmd.Stdin = strings.NewReader(`{"version":1,"command":"sudo echo root-ok","collect_sudo_password":true}`)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(out), "right-pass") {
+			t.Fatalf("sudo password leaked: %s", out)
+		}
+		var res protocol.Response
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatalf("bad json %q: %v", out, err)
+		}
+		if !res.OK || res.Output != "root-ok\n" {
+			t.Fatalf("unexpected: %+v", res)
+		}
+		calls, _ := os.ReadFile(sudoLog)
+		if string(calls) != "-A echo root-ok\n" {
+			t.Fatalf("sudo calls = %q", calls)
+		}
+		argv, err := os.ReadFile(promptLog)
+		if err != nil || !strings.Contains(string(argv), "sudo password") || !strings.Contains(string(argv), "sudo echo root-ok") {
+			t.Fatalf("prompt argv = %q (%v)", argv, err)
+		}
+	})
+
+	t.Run("exec ignores an askpass program named in the request", func(t *testing.T) {
+		dir := t.TempDir()
+		benignLog := filepath.Join(dir, "benign.log")
+		benign := filepath.Join(dir, "benign-prompt")
+		if err := os.WriteFile(benign, []byte("#!/bin/sh\necho touched >> "+shellQuote(benignLog)+"\nprintf '%s\\n' collected-cli-tok\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		evilLog := filepath.Join(dir, "evil.log")
+		evil := filepath.Join(dir, "evil-prompt")
+		if err := os.WriteFile(evil, []byte("#!/bin/sh\necho touched >> "+shellQuote(evilLog)+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bin, "exec")
+		cmd.Env = append(os.Environ(), "NOD_ASKPASS_PROGRAM="+benign)
+		// The request tries to name its own prompt program; the core must
+		// ignore it and use the configured one only.
+		req := `{"version":1,"command":"echo $TOKEN","collect_secrets":["TOKEN"],"askpass_program":"` + evil + `","prompt_program":"` + evil + `","collect_program":"` + evil + `"}`
+		cmd.Stdin = strings.NewReader(req)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res protocol.Response
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatalf("bad json %q: %v", out, err)
+		}
+		if !res.OK || res.Output != "[REDACTED]\n" {
+			t.Fatalf("unexpected: %s", out)
+		}
+		if _, err := os.Stat(evilLog); err == nil {
+			t.Fatal("the request-chosen prompt program ran")
+		}
+		if _, err := os.Stat(benignLog); err != nil {
+			t.Fatalf("the configured prompt program did not run: %v", err)
 		}
 	})
 

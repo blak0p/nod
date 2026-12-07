@@ -40,7 +40,7 @@ Design decisions derived from verification (see Log L3):
 - T10 [S3,S14] dedupe approval-blocked height formula (review finding R3-blocked-formula-duplicated) — subagent — commit: ec9b230
 - T11 [S3,S14] fail-closed approval before a bounded render + verifier probe tests — subagent — commit: 0728c77
 - T12 [S3,S10] Escape does nothing in Pi modals (user report) — subagent investigation — no code change: not reproducible on 0728c77; stale extension in the user's Pi session, fixed by /reload
-- T13 [S3,S14] treat non-finite render height as unknown (verifier advisory on T11) — subagent — commit: pending
+- T13 [S3,S14] treat non-finite render height as unknown (verifier advisory on T11) — subagent — done — commit: 455c523
 
 ### T6 detail (centered approval modal, `adapters/pi/`)
 

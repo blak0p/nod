@@ -1,0 +1,11 @@
+{
+  "name": "nod-spike-local",
+  "owner": { "name": "blak0p" },
+  "plugins": [
+    {
+      "name": "nod-spike",
+      "source": "./nod-spike",
+      "description": "Throwaway spike for the nod Claude Code adapter (T1)"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "description": "The nod adapter hooks module",
+  "modules": ["./register.js"]
+}
