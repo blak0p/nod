@@ -145,7 +145,9 @@ export class ApprovalModal {
    * Render the full overlay; every line is exactly padded/truncated to `width`.
    * `maxRows` (optional, unlimited when omitted) bounds the total line count
    * (T8/R1-001): 5 fixed rows (top, header, blank, footer, bottom) + fields +
-   * a command viewport of >= 2 rows. When all fields
+   * a command viewport of >= 2 rows. A non-finite or non-positive maxRows
+   * (NaN, Infinity, -Infinity, 0, negatives) counts as an unknown height
+   * (T13, fail closed): the guard must never see a height it cannot compare. When all fields
    * don't fit they collapse to the focused one plus a muted `field N of M`
    * counter; a too-small box blocks approval (approvalBlocked). An unknown
    * height (maxRows omitted, T11) also blocks approval and the rendered box
@@ -156,7 +158,13 @@ export class ApprovalModal {
     const w = Math.max(1, Math.floor(width));
     const inner = Math.max(1, w - 4); // content width between "│ " and " │"
     const { theme } = this.opts;
-    const m = maxRows === undefined ? undefined : Math.max(0, Math.floor(maxRows));
+    // T13 (verifier advisory on T11): a non-finite or non-positive maxRows
+    // (NaN, Infinity, -Infinity, 0, negatives) is an unknown height, never a
+    // bound: `NaN < minHeightShowingCommand(...)` is false, which would let
+    // Enter approve while the command is not properly shown. Fail closed.
+    const m = maxRows === undefined || !Number.isFinite(maxRows) || maxRows <= 0
+      ? undefined
+      : Math.max(0, Math.floor(maxRows));
     this.lastMaxRows = m;
 
     // Height budget (R1-001): viewport >= 2 rows; fields collapse when they don't fit.

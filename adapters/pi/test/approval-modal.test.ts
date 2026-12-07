@@ -824,3 +824,71 @@ test("T11: shrinking the box blocks approval; growing it back re-enables", () =>
   modal.handleInput("\r");
   assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "tok" } }]);
 });
+
+// ---------------------------------------------------------------------------
+// T13: non-finite render height fails closed (verifier advisory on T11,
+// 0728c77): render(w, NaN) left lastMaxRows as NaN, and `NaN <
+// minHeightShowingCommand(...)` is false, so Enter approved although the
+// command was not properly shown. Any non-finite or non-positive maxRows
+// (NaN, Infinity, -Infinity, 0, negatives) must count as an unknown height:
+// approval blocked, unknown-height hint lines shown. Esc keeps denying.
+// ---------------------------------------------------------------------------
+
+const BAD_MAX_ROWS: ReadonlyArray<[string, number]> = [
+  ["NaN", NaN],
+  ["Infinity", Infinity],
+  ["-Infinity", -Infinity],
+  ["0", 0],
+  ["-3", -3],
+];
+
+for (const [label, badMaxRows] of BAD_MAX_ROWS) {
+  test(`T13: render(60, ${label}) blocks approval like an unknown height; Esc denies`, () => {
+    const { modal, results } = makeModal({ command: "echo hi" });
+    modal.render(60, badMaxRows);
+    // The box must say the height is unknown and that esc cancels, exactly
+    // like the undefined-height render (T11).
+    const text = strip(modal.render(60, badMaxRows).join("\n"));
+    assert.ok(text.includes("height unknown"), `missing unknown-height explanation for maxRows=${label}`);
+    assert.ok(text.toLowerCase().includes("esc"), `missing esc hint for maxRows=${label}`);
+    modal.handleInput("\r"); // would approve if the guard leaked the bad height
+    assert.deepEqual(results, [], `Enter must not approve after render(60, ${label})`);
+    modal.handleInput("\x1b");
+    assert.deepEqual(results, [{ approved: false }], `esc must still deny after render(60, ${label})`);
+  });
+}
+
+const ENTER_FORMS: ReadonlyArray<[string, string]> = [
+  ["\\r", "\r"],
+  ["\\n", "\n"],
+  ["kitty enter \\x1b[13u", "\x1b[13u"],
+  ["keypad enter \\x1b[57414u", "\x1b[57414u"],
+];
+
+for (const [label, enter] of ENTER_FORMS) {
+  test(`T13: ${label} never approves across bounded, unknown and too-small renders`, () => {
+    const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+    modal.render(60, 20); // bounded and showing the command, field still empty
+    modal.handleInput(enter);
+    assert.deepEqual(results, [], `${label} must not approve with an empty field (bounded render)`);
+    modal.render(60); // height unknown again
+    modal.handleInput(enter);
+    assert.deepEqual(results, [], `${label} must not approve after render(60)`);
+    modal.render(60, 3); // too small: command hidden
+    modal.handleInput(enter);
+    assert.deepEqual(results, [], `${label} must not approve in a too-small box`);
+    modal.handleInput("\x1b");
+    assert.deepEqual(results, [{ approved: false }], `${label} state must still deny on esc`);
+  });
+}
+
+test("T13: a bounded render(60, 20) after a NaN render re-enables approval", () => {
+  const { modal, results } = makeModal({ secretNames: ["API_TOKEN"] });
+  modal.handleInput("tok");
+  modal.render(60, NaN);
+  modal.handleInput("\r");
+  assert.deepEqual(results, [], "Enter must not approve after render(60, NaN)");
+  modal.render(60, 20); // bounded and showing the command again
+  modal.handleInput("\r");
+  assert.deepEqual(results, [{ approved: true, values: { API_TOKEN: "tok" } }]);
+});
