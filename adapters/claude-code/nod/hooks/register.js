@@ -83,29 +83,45 @@ const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 //  - Terminal control characters: C0 except \n and \t (so ESC, CR, backspace,
 //    NUL, ...), DEL (U+007F) and C1 (U+0080–U+009F) are refused — they can
 //    make the approved rendering differ from what runs.
-//  - Invisible/bidi Unicode: U+200B–U+200F, U+202A–U+202E, U+2060–U+2064,
-//    U+2066–U+2069, U+FEFF and U+00AD are refused — they hide or reorder text
-//    in the approval question.
-//  - Blank-line runs: more than 3 consecutive blank lines are refused (not
-//    collapsed — collapsing would make the approved bytes differ from the run
-//    bytes); they are a trick to push the real end of the command out of view.
-//  - The exact end-of-command marker text may not appear inside a command.
+//  - Invisible/bidi/format Unicode is refused by Unicode general category
+//    (\p{Cf} format — covers U+00AD, U+061C, U+180E, U+200B–U+200F,
+//    U+202A–U+202E, U+2060–U+2064, U+2066–U+2069, U+206A–U+206F, U+FFF9–
+//    U+FFFB, U+E0001, U+E0020–U+E007F, U+FEFF — plus \p{Cs} lone surrogates,
+//    \p{Co} private use, \p{Cn} unassigned and \p{Zl}/\p{Zp} U+2028/U+2029),
+//    plus explicit ranges for invisible fillers that are not Cf (U+034F,
+//    U+115F–U+1160, U+17B4–U+17B5, U+2800, U+3164, U+FFA0) and variation
+//    selectors (U+FE00–U+FE0F, U+E0100–U+E01EF). \n and \t stay allowed;
+//    visible spaces (U+00A0, U+2003, U+202F, U+3000) stay allowed.
+//  - Padding runs: more than 3 consecutive lines containing NO alphanumeric
+//    character (blank, whitespace-only, or comment/punctuation-only) are
+//    refused, and any single line of more than 200 whitespace characters —
+//    not collapsed, because collapsing would make the approved bytes differ
+//    from the run bytes; they are a trick to push the real end of the command
+//    out of view. Occasional comment lines in a normal script are fine.
+//  - The exact end-of-command marker text may not appear inside a command
+//    (any "(--- end of command," prefix is refused).
 // Errors name the character class and the code point, never the command.
-const MAX_CONSECUTIVE_BLANK_LINES = 3;
+const MAX_CONSECUTIVE_PADDING_LINES = 3;
+const MAX_WHITESPACE_LINE_CHARS = 200;
 
-function isBidiOrInvisible(cp) {
-  return (
-    (cp >= 0x200b && cp <= 0x200f) ||
-    (cp >= 0x202a && cp <= 0x202e) ||
-    (cp >= 0x2060 && cp <= 0x2064) ||
-    (cp >= 0x2066 && cp <= 0x2069) ||
-    cp === 0xfeff ||
-    cp === 0x00ad
-  );
-}
+// Per-code-point Unicode-property refusals, in check order.
+const UNSAFE_CLASS_TESTS = [
+  [/\p{Cs}/u, "a lone surrogate"],
+  [/\p{Cf}/u, "an invisible/format character (Unicode Cf)"],
+  [/\p{Co}/u, "a private-use character"],
+  [/\p{Cn}/u, "an unassigned character"],
+  [/[\p{Zl}\p{Zp}]/u, "a Unicode line/paragraph separator"],
+];
+// Invisible fillers and variation selectors that are not Cf but render as
+// nothing (or as a space): Hangul/braille/Khmer fillers and VS1–VS256.
+const INVISIBLE_FILLER_RE =
+  /[\u034F\u115F\u1160\u17B4\u17B5\u2800\u3164\uFFA0\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]/u;
+// A line counts as padding material when it holds no letter and no digit
+// (blank, whitespace-only, or comment/punctuation-only).
+const ALNUM_RE = /[\p{L}\p{N}]/u;
 
 function controlCharClass(cp) {
-  if (cp === 0x001b) return "ESC (U+001B)";
+  if (cp === 0x001b) return "ESC";
   if (cp === 0x000d) return "carriage return (CR)";
   if (cp === 0x0008) return "backspace";
   if (cp === 0x0000) return "NUL";
@@ -120,9 +136,9 @@ function hex4(cp) {
 
 /**
  * Reject a command that could render differently in the approval dialog than
- * it runs, or that carries invisible/bidi Unicode. Returns an error message
- * naming the character class and code point, or null when the command is
- * clean. The message NEVER contains the command text.
+ * it runs, or that carries invisible/bidi/format Unicode. Returns an error
+ * message naming the character class and code point (exactly once), or null
+ * when the command is clean. The message NEVER contains the command text.
  */
 export function findUnsafeCommandChar(command) {
   for (const ch of command) {
@@ -131,8 +147,16 @@ export function findUnsafeCommandChar(command) {
     if (cp <= 0x1f || cp === 0x007f || (cp >= 0x0080 && cp <= 0x009f)) {
       return `invalid input: command contains ${controlCharClass(cp)} (U+${hex4(cp)}); terminal control characters are not allowed`;
     }
-    if (isBidiOrInvisible(cp)) {
-      return `invalid input: command contains an invisible/bidi character (U+${hex4(cp)}); invisible and bidi characters are not allowed`;
+    if (cp >= 0xd800 && cp <= 0xdfff) {
+      return `invalid input: command contains a lone surrogate (U+${hex4(cp)}); invisible and bidi characters are not allowed`;
+    }
+    if (INVISIBLE_FILLER_RE.test(ch)) {
+      return `invalid input: command contains an invisible filler or variation selector (U+${hex4(cp)}); invisible and bidi characters are not allowed`;
+    }
+    for (const [re, label] of UNSAFE_CLASS_TESTS) {
+      if (re.test(ch)) {
+        return `invalid input: command contains ${label} (U+${hex4(cp)}); invisible and bidi characters are not allowed`;
+      }
     }
   }
   return null;
@@ -140,7 +164,8 @@ export function findUnsafeCommandChar(command) {
 
 /**
  * Refuse commands whose layout could push the real end of the command out of
- * view (long runs of blank lines) or forge the approval end marker.
+ * view (runs of blank/comment-only/punctuation-only lines, one huge whitespace
+ * line) or forge the approval end marker.
  */
 export function findUnsafeCommandLayout(command) {
   if (command.includes(END_MARKER_PREFIX)) {
@@ -148,10 +173,13 @@ export function findUnsafeCommandLayout(command) {
   }
   let run = 0;
   for (const line of command.split("\n")) {
-    if (line.trim() === "") {
+    if (line.trim() === "" && line.length > MAX_WHITESPACE_LINE_CHARS) {
+      return `invalid input: command contains a single line of more than ${MAX_WHITESPACE_LINE_CHARS} whitespace characters; whitespace padding is not allowed`;
+    }
+    if (!ALNUM_RE.test(line)) {
       run += 1;
-      if (run > MAX_CONSECUTIVE_BLANK_LINES) {
-        return `invalid input: command contains a run of more than ${MAX_CONSECUTIVE_BLANK_LINES} blank lines; blank-line padding is not allowed`;
+      if (run > MAX_CONSECUTIVE_PADDING_LINES) {
+        return `invalid input: command contains a run of more than ${MAX_CONSECUTIVE_PADDING_LINES} blank or comment-only lines; blank-line padding is not allowed`;
       }
     } else {
       run = 0;
@@ -481,33 +509,34 @@ export async function handleNodRun($, e, deps = {}) {
       return errorResult("nod core could not be started (spawn failure)");
     }
 
-    // T6 R4-no-diagnostics: an abnormal exit carries the NUMERIC exit code
-    // only — never stdout/stderr content, which must not reach the transcript.
+    // T6 R3/R4 (round 2): parse the core's stdout FIRST. With the real core,
+    // `nod exec` exits 0 with a JSON body for command failure, prompt cancel
+    // and empty command, so a valid response object IS the answer whatever the
+    // process exit code: pass it through (redacted output/error/exit_code).
+    // The numeric abnormal-exit error is the fallback only when there is no
+    // valid response — and it never embeds stdout/stderr content, which must
+    // not reach the transcript.
     const exitCode = typeof run?.exitCode === "number" ? run.exitCode : -1;
+    let resp = null;
+    try {
+      resp = JSON.parse(run?.stdout ?? "");
+    } catch {
+      resp = null;
+    }
+    if (resp && typeof resp === "object" && !Array.isArray(resp) && typeof resp.ok === "boolean") {
+      return coreResult(resp, clampNote);
+    }
     if (exitCode !== 0) {
       return errorResultWithNote(
         `nod core exec exited abnormally with exit code ${exitCode}`,
         clampNote,
       );
     }
-
-    let resp;
-    try {
-      resp = JSON.parse(run?.stdout ?? "");
-    } catch {
-      // Never embed stderr or the request: they must not reach the transcript.
-      return errorResultWithNote(
-        `nod core exec produced no valid response (exit code ${exitCode})`,
-        clampNote,
-      );
-    }
-    if (!resp || typeof resp !== "object" || Array.isArray(resp) || typeof resp.ok !== "boolean") {
-      return errorResultWithNote(
-        `nod core exec produced no valid response (exit code ${exitCode})`,
-        clampNote,
-      );
-    }
-    return coreResult(resp, clampNote);
+    // Never embed stderr or the request: they must not reach the transcript.
+    return errorResultWithNote(
+      `nod core exec produced no valid response (exit code ${exitCode})`,
+      clampNote,
+    );
   } catch (err) {
     // Last-resort fail-closed: the mod never sees secret values, so this
     // message cannot carry one.

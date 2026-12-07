@@ -118,13 +118,26 @@ persisted in the session transcript and model-visible.
   rejection, and `claude -p` / non-interactive runs (the dialog rejects there).
   A denied call spawns no process at all — not even the core version probe.
 - **The command is screened before the dialog, and nothing is spawned for a bad
-  one.** A command containing terminal control characters (C0 except newline and
-  tab — so ESC, CR, backspace, NUL — plus DEL and C1), invisible/bidi Unicode
-  (U+200B–U+200F, U+202A–U+202E, U+2060–U+2064, U+2066–U+2069, U+FEFF, U+00AD),
-  the approval end-marker text, or a run of more than 3 blank lines is rejected.
-  The error names the character class and code point and **never echoes the
-  command**. (Decision: blank-line padding is rejected, not collapsed, so the
-  bytes you approve are the bytes that run.)
+  one.** A command is rejected when it contains:
+  - terminal control characters (C0 except newline and tab — so ESC, CR,
+    backspace, NUL — plus DEL and C1);
+  - invisible/bidi/format Unicode, by Unicode category: format `Cf` (U+00AD,
+    U+061C, U+180E, U+200B–U+200F, U+202A–U+202E, U+2060–U+2064,
+    U+2066–U+2069, U+206A–U+206F, U+FFF9–U+FFFB, U+E0001, U+E0020–U+E007F,
+    U+FEFF), lone surrogates (`Cs`), private use (`Co`), unassigned (`Cn`),
+    line/paragraph separators U+2028/U+2029 (`Zl`/`Zp`), invisible fillers
+    (U+034F, U+115F–U+1160, U+17B4–U+17B5, U+2800, U+3164, U+FFA0) and
+    variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF);
+  - the approval end-marker text (any `(--- end of command,` prefix);
+  - layout padding: a run of more than 3 consecutive lines with no alphanumeric
+    character (blank, whitespace-only, or comment/punctuation-only — e.g. only
+    `#`, `;`, dots or spaces), or a single line of more than 200 whitespace
+    characters. Occasional comment lines in a normal script are fine.
+
+  Newline and tab stay allowed, and visible spaces (U+00A0, U+2003, U+202F,
+  U+3000) are not rejected. The error names the character class and code point
+  (once) and **never echoes the command**. (Decision: padding is rejected, not
+  collapsed, so the bytes you approve are the bytes that run.)
 - **Both gating hooks fail closed.** Each gating registration carries exactly
   one `.catch(handler)` (the mod API gives a registration `.catch` and nothing
   else): if `tool.check` ever errors it still returns `ask`, and if `tool.call`
@@ -160,11 +173,14 @@ can appear there, because the mod never receives one.
   `timeout_seconds` is clamped (above the 595 s cap) or floored (fractional),
   the tool result carries a `note` saying so — it never echoes the command, the
   requested value, or any secret name.
-- **Abnormal core exits keep the numeric code only.** If `nod exec` exits
-  abnormally, prints non-JSON, fails to spawn, or times out, the error names the
-  numeric exit code (for abnormal exits) or the specific failure class (spawn /
-  timeout / invalid response) — it never embeds the core's stdout/stderr, which
-  must not reach the transcript.
+- **The core's response wins over the process exit code.** The adapter parses
+  the core's stdout first: a valid response object is passed through (redacted
+  `output`/`error`/`exit_code`) whatever the process exit code, because the real
+  core answers with a JSON body even for command failure, prompt cancel and
+  empty command. Only when there is no valid response does the numeric error
+  apply — `exited abnormally with exit code N` for a non-zero exit, or a
+  distinct spawn-failure / timeout / invalid-response message — and it never
+  embeds the core's stdout/stderr, which must not reach the transcript.
 - **Redaction is exact-byte.** A command that transforms a secret (base64,
   hashing) can still print a derived form; that is outside the v1 threat model
   (accidental leakage). See `core/README.md`.

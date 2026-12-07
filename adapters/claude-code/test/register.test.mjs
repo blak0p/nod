@@ -260,7 +260,9 @@ test("dismiss / reject / claude -p (ask throws) deny and never spawn the core", 
 // ---------------------------------------------------------------------------
 // S3 / S5 — request shape and core invocation
 
-test("the request carries NAMES and flags only — never values, never secrets/sudo_password maps", async () => {
+// T6 round 2 (R3-002): this test asserts the argv `nod`, so it must be
+// independent of an ambient NOD_BIN.
+nodBinIsolated("the request carries NAMES and flags only — never values, never secrets/sudo_password maps", async () => {
   const { $, calls } = makeFake();
   await handleNodRun($, {
     command: "curl -H 'Authorization: Bearer $API_TOKEN' https://example.com",
@@ -557,6 +559,115 @@ test("long runs of blank lines used to push the real end out of view are rejecte
   const { $: $2, calls: calls2 } = makeFake({ askAnswer: "Deny" });
   await handleNodRun($2, { command: "echo a\n\n\necho b" });
   assert.equal(calls2.ask.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// T6 round 2 — wide invisible/bidi/format rejection (Unicode properties)
+
+const WIDE_FORBIDDEN_CODEPOINTS = [0x2028, 0x2029, 0x061c, 0x180e, 0x3164, 0x2800, 0xfe0f, 0xe0041, 0xd800];
+
+function hex4(cp) {
+  return cp.toString(16).toUpperCase().padStart(4, "0");
+}
+
+test("line/paragraph separators, format, filler, variation-selector and surrogate code points are each rejected with 0 ask and 0 run", async () => {
+  for (const cp of WIDE_FORBIDDEN_CODEPOINTS) {
+    const command = `echo a${String.fromCodePoint(cp)}b`;
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command }));
+    assert.equal(res.ok, false, `U+${hex4(cp)} is rejected`);
+    assert.match(res.error, /invalid input/, `U+${hex4(cp)}: a clear invalid-input error`);
+    assert.ok(res.error.includes(`U+${hex4(cp)}`), `the error names U+${hex4(cp)}`);
+    assert.deepEqual(calls.ask, [], `U+${hex4(cp)}: no approval dialog`);
+    assert.deepEqual(calls.run, [], `U+${hex4(cp)}: nothing spawned`);
+    assert.ok(!res.error.includes(command), `U+${hex4(cp)}: the error never echoes the command`);
+  }
+});
+
+test("visible spaces stay allowed (U+00A0, U+2003, U+3000, U+202F)", async () => {
+  for (const cp of [0x00a0, 0x2003, 0x3000, 0x202f]) {
+    const { $, calls } = makeFake({ askAnswer: "Deny" });
+    const res = payload(await handleNodRun($, { command: `echo a${String.fromCodePoint(cp)}b` }));
+    assert.match(res.error, /denied/i, "visible spaces reach the approval step");
+    assert.equal(calls.ask.length, 1);
+  }
+});
+
+test("five lines of only U+3164 between two commands are rejected", async () => {
+  const command = `echo a\n${"\u3164\n".repeat(5)}echo b`;
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodRun($, { command }));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /invalid input/);
+  assert.deepEqual(calls.ask, []);
+  assert.deepEqual(calls.run, []);
+});
+
+test("runs of more than 3 comment-only/punctuation-only lines are rejected", async () => {
+  for (const pads of ["#\n#\n#\n#\n#", ";\n;\n;\n;\n;", ".\n.\n.\n.\n.", " \n \n \n \n \n"]) {
+    const command = `echo a\n${pads}\necho b`;
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command }));
+    assert.equal(res.ok, false, JSON.stringify(pads).slice(0, 20) + " is rejected");
+    assert.match(res.error, /blank|padding/i, "the error names the padding run");
+    assert.deepEqual(calls.ask, []);
+    assert.deepEqual(calls.run, []);
+  }
+});
+
+test("a single line of more than 200 whitespace characters is rejected", async () => {
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodRun($, { command: `echo a\n${" ".repeat(201)}\necho b` }));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /whitespace/i);
+  assert.deepEqual(calls.ask, []);
+  assert.deepEqual(calls.run, []);
+  // Exactly 200 whitespace characters on one line stay allowed.
+  const { $: $2, calls: calls2 } = makeFake({ askAnswer: "Deny" });
+  await handleNodRun($2, { command: `echo a\n${" ".repeat(200)}\necho b` });
+  assert.equal(calls2.ask.length, 1);
+});
+
+test("normal scripts with occasional comment lines keep working", async () => {
+  const command = "#!/bin/sh\n# set up\necho a\n#\n#\necho b\n";
+  const { $, calls } = makeFake({ askAnswer: "Deny" });
+  const res = payload(await handleNodRun($, { command }));
+  assert.match(res.error, /denied/i);
+  assert.equal(calls.ask.length, 1, "the script reaches the approval dialog");
+});
+
+test("the control-character error names the code point exactly once", async () => {
+  for (const cp of [0x001b, 0x000d, 0x007f, 0x0008]) {
+    const { $ } = makeFake();
+    const res = payload(await handleNodRun($, { command: `echo a${String.fromCodePoint(cp)}b` }));
+    const label = `U+${hex4(cp)}`;
+    assert.equal(
+      res.error.split(label).length - 1,
+      1,
+      `${label} appears exactly once in: ${res.error}`,
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// T6 round 2 (R3/R4) — a valid core response passes through whatever the exit code
+
+test("a valid core response passes through whatever the process exit code", async () => {
+  // Parent observation with the real core: `nod exec` exits 0 with a JSON body
+  // for command failure, prompt cancel and empty command; a non-zero exit with
+  // a VALID body still means the core answered — pass it through.
+  const { $ } = makeFake({
+    execResult: {
+      exitCode: 7,
+      stdout: JSON.stringify({ version: 1, ok: false, exit_code: 3, output: "boom\n", error: "cmd failed" }),
+    },
+  });
+  const res = payload(await handleNodRun($, BASE_INPUT));
+  assert.equal(res.ok, false);
+  assert.equal(res.exit_code, 3, "the core's own exit_code wins over the process exit code");
+  assert.equal(res.output, "boom\n");
+  assert.equal(res.error, "cmd failed");
+  assert.ok(!/exited abnormally/.test(res.error), "no adapter error overrides a valid response");
 });
 
 // ---------------------------------------------------------------------------
