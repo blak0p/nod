@@ -27,6 +27,31 @@ test("buildRequest: omits empty optional fields", () => {
   });
 });
 
+test("buildRequest: collect fields carry NAMES/flags only, never values (pi-rpc-mode S3)", () => {
+  const req = buildRequest({
+    command: "curl -H \"Authorization: Bearer $API_TOKEN\" https://example.com",
+    cwd: "/tmp/proj",
+    collectSecrets: ["API_TOKEN"],
+    collectSudoPassword: true,
+    timeoutSeconds: 42,
+  });
+  assert.deepEqual(req, {
+    version: 1,
+    command: `curl -H \"Authorization: Bearer $API_TOKEN\" https://example.com`,
+    cwd: "/tmp/proj",
+    collect_secrets: ["API_TOKEN"],
+    collect_sudo_password: true,
+    timeout_seconds: 42,
+  });
+  assert.ok(!("secrets" in req));
+  assert.ok(!("sudo_password" in req));
+});
+
+test("buildRequest: empty collect fields are omitted", () => {
+  const req = buildRequest({ command: "echo hi", collectSecrets: [], collectSudoPassword: false });
+  assert.deepEqual(req, { version: 1, command: "echo hi" });
+});
+
 test("formatResult: ok prints the first line and the output", () => {
   const text = formatResult(
     { version: 1, ok: true, exit_code: 0, output: "hi\n", truncated: false, error: "" },

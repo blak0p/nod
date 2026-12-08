@@ -10,8 +10,30 @@ into masked fields (bullets only), are never stored, and never appear in the
 command text, the session file or the logs.
 
 The logic lives in pure modules (`src/core.ts`, `src/request.ts`,
-`src/masked-input.ts`, `src/approval-modal.ts`) with no Pi imports, tested
-with `node --test`. `src/index.ts` is thin glue around the Pi extension API.
+`src/masked-input.ts`, `src/approval-modal.ts`, `src/rpc.ts`,
+`src/rpc-approval.ts`, `src/safety.ts`, `src/mode.ts`) with no Pi imports,
+tested with `node --test`. `src/index.ts` is thin glue around the Pi
+extension API.
+
+## Modes
+
+| Pi mode | When | `nod_run` behaviour |
+| --- | --- | --- |
+| `tui` | interactive terminal session | centered overlay modal (below) with masked fields; secret values are typed into the Pi UI, never stored |
+| `rpc` | Pi driven over RPC, e.g. **Gentle Shell Desktop** (`gentle-shell --mode rpc`) | approval through `ctx.ui.select` with **Deny first**; secrets and the sudo password are collected by the **core** in the OS-native masked dialog (`collect_secrets` / `collect_sudo_password`, see `core/README.md`) because `ctx.ui.input` is not masked — values never transit Pi |
+| `print` / `json` | non-interactive runs | refuses with `nod_run needs the interactive Pi UI to ask for approval; it never runs from subagents or print mode.` |
+| no UI (subagents) | any mode without `ctx.hasUI` | same refusal as above |
+
+In RPC mode the approval title shows the approval metadata first (cwd, secret
+NAMES, sudo flag) and then the exact, complete command (never truncated), with
+an end-of-command marker; only the exact answer `Run` proceeds — anything else
+(dismiss, timeout, free text, a thrown dialog error) denies with
+`Denied by the user: the command was not run.` and spawns nothing, not even
+the core version probe. Commands with terminal control characters or
+invisible/bidi Unicode are rejected before the dialog, as in the Claude Code
+adapter (`src/safety.ts`); so are invalid secret names (bad characters, the
+reserved `NOD_` prefix, duplicates — the same rules the core enforces), with
+errors that never echo the raw name.
 
 ## Install the core
 
@@ -105,11 +127,16 @@ transform a secret (base64, hashing, reversing) can still print a derived form.
 ## Limits
 
 - No interactive UI (subagents, print/json mode): `nod_run` refuses instead of
-  running, because it cannot ask for approval.
+  running, because it cannot ask for approval. RPC mode (desktop hosts) is
+  supported through `ctx.ui.select`.
 - `ctx.ui.input` has no masking, so secrets are never collected through it;
-  masked entry is a custom component.
+  in TUI mode the masked entry is a custom component, and in RPC mode the
+  core collects the values in the native dialog instead.
 - The sudo password is served to sudo once, so a wrong password costs one
   attempt (see `core/README.md`).
+- RPC approval depends on the host rendering the select title fully; the
+  end-of-command marker makes any truncation visible, and unsafe commands are
+  rejected before the dialog.
 
 ## Test
 
