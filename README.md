@@ -13,7 +13,7 @@ malicious agent or prompt injection.
 agent ──tool call──▶ adapter (approve + masked secret)
                         │ stdin: JSON request (protocol v1)
                         ▼
-                     nod exec ──runs──▶ /bin/sh -c "<command>"
+                     nod exec ──runs──▶ the OS shell, "<command>"
                         │ stdout: JSON response (redacted output)
                         ▼
 agent ◀── ok / exit code / redacted output
@@ -28,6 +28,34 @@ agent ◀── ok / exit code / redacted output
 | `adapters/claude-code/` | Claude Code mod (`nod_run` tool, approval in the chat with Deny first; secrets and the sudo password collected by the core in a native dialog) |
 | `odd/tasks/` | Feature specifications and task tracking |
 
+## Supported platforms
+
+Linux, macOS, Windows and WSL. The core detects the platform once and hands
+every OS-specific step to that platform's adapter.
+
+| Platform | Shell | Process-tree kill | `sudo: true` | Default secret dialog |
+|----------|-------|-------------------|--------------|-----------------------|
+| Linux | `/bin/sh -c` | process group | `sudo -A` with nod's askpass | pinentry → kdialog/zenity → systemd-ask-password |
+| macOS | `/bin/sh -c` | process group | `sudo -A` with nod's askpass | osascript |
+| Windows | `pwsh` if on `PATH`, else `powershell.exe` (`-NoProfile -NonInteractive -Command`) | `taskkill /T /F` | Windows 11 `sudo`, else `gsudo`, else a clear error and the command is not run; UAC confirms, nod collects no password | `powershell.exe` credential dialog |
+| WSL | `/bin/sh -c` | process group | `sudo -A` with nod's askpass | the Windows dialog via `powershell.exe` interop, falling back to the Linux chain |
+
+`NOD_ASKPASS_PROGRAM` overrides the dialog on every platform. Details:
+[core/README.md](core/README.md).
+
+### Known limitations
+
+- On Windows an unelevated `taskkill` may not stop an elevated command. nod
+  reports it in the error ("could not stop the … it may still be running").
+
+### Testing status
+
+CI runs the test suite on Linux (Ubuntu, Fedora, Arch), macOS, Windows and
+WSL. The native dialogs, UAC elevation and killing elevated commands on
+Windows, WSL and macOS have **not** been tested on real machines yet. If
+something fails for you, please open an issue with your OS version and the
+error.
+
 ## Build and install the core
 
 ```sh
@@ -38,6 +66,9 @@ nod version
 ```
 
 Adapters look for `nod` on `PATH`, or at the path in `NOD_BIN`.
+
+CI (`.github/workflows/ci.yml`) runs six `core (<platform>)` jobs — ubuntu,
+macos, windows, fedora, arch and wsl — on every PR and every push to main.
 
 See [core/README.md](core/README.md) for the protocol,
 [adapters/pi/README.md](adapters/pi/README.md) for the Pi adapter and

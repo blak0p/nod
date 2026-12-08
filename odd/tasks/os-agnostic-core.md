@@ -16,11 +16,11 @@ The nod core (`core/`) is Unix-only today: `/bin/sh -c`, process-group kill (`Se
 ## Tasks
 
 - T1 [S1,S2,S3] Introduce the OS-adapter seam in `core/` (interface + platform detection incl. WSL + unix adapter holding today's shell/kill/sudo/prompt-chain code, build-tagged so the package compiles for windows with a stub windows adapter that returns a clear "not supported yet" error); pure refactor for linux/darwin; tests for detection (injected osrelease reader) and that existing tests still pass; cross-build check for darwin/windows — subagent — done — commit: 22390ab
-- T2 [S4,S5,S6] Windows adapter: PowerShell shell, tree kill, sudo→gsudo elevation, Get-Credential dialog; unit tests with fakes (argv/env built, no interpolation, elevation selection and error) — subagent — done — commit: 4dee22b, 6149dff (review follow-ups)
-- T3 [S7] WSL adapter: Linux run + Windows-side dialog via `powershell.exe`, fallback to Linux chain; tests with fakes — subagent — pending — commit:
-- T4 [S3] CI matrix: `core` job on windows-latest, macos-latest, ubuntu-latest, Fedora and Arch (containers on an ubuntu runner) and WSL on windows-latest (Risk item 5, own commit) — subagent — done (pending independent verifier) — commit: 4569b8c, 92c22be, (OS upgrade commit)
-- T5 [S8] README docs — subagent — pending — commit:
-- T6 [S4-S7] manual test on real Windows / WSL / macOS where available — user — pending — commit:
+- T2 [S4,S5,S6] Windows adapter: PowerShell shell, tree kill, sudo→gsudo elevation, Get-Credential dialog; unit tests with fakes (argv/env built, no interpolation, elevation selection and error) — subagent — done — commit: 4dee22b, 6149dff, e677357 (review follow-ups)
+- T3 [S7] WSL adapter: Linux run + Windows-side dialog via `powershell.exe`, fallback to Linux chain; tests with fakes — subagent — done — commit: 993a226
+- T4 [S3] CI matrix: `core` job on windows-latest, macos-latest, ubuntu-latest, Fedora and Arch (containers on an ubuntu runner) and WSL on windows-latest (Risk item 5, own commit) — subagent — done (verifier: S3 met locally) — commit: 4569b8c, 92c22be, 80282fa
+- T5 [S8] README docs — subagent — done — commit: (this commit)
+- T6 [S4-S7] manual test on real Windows / WSL / macOS — user — dropped (no machines; L8) — commit:
 
 ## Log
 
@@ -31,3 +31,4 @@ The nod core (`core/`) is Unix-only today: `/bin/sh -c`, process-group kill (`Se
 - L5 (user, verbatim): «pues haz que tambien actuaize el so para tenerlo actualizado creo qeu es mejor para que no se separe mucho los paquetes» → Fedora/Arch CI containers (digest-pinned) run a full OS upgrade before installing prerequisites.
 - L6 (user decision): main ruleset must require all six `core (<platform>)` checks instead of `core (go test)`; applied when the PR opens.
 - L7 Known limitation (reviews of 4dee22b): on Windows an unelevated `taskkill /T /F` may be denied against an elevated command; nod reports it and the T6 manual test checks it.
+- L8 (user, verbatim): «no tengo ninguna de esas maquinas asi que eso lo dejaremos sin probar ya vendran issues» → no manual test on Windows/WSL/macOS; CI is the only real-platform evidence; docs (T5) must say the native dialogs and elevation on Windows/WSL/macOS are not yet tested on real machines and invite issues.

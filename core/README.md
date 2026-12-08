@@ -33,13 +33,13 @@ Request (stdin):
 | Field | Required | Notes |
 |-------|----------|-------|
 | `version` | yes | Must be `1` |
-| `command` | yes | Run with `/bin/sh -c` |
+| `command` | yes | Run through the platform's shell (see [Platforms](#platforms)): `/bin/sh -c` on Linux, macOS and WSL |
 | `cwd` | no | Defaults to the core's working directory |
 | `secrets` | no | Injected as environment variables. Refer to them as `$NAME` so the value never appears in the command text. Names use letters, digits and `_`; the `NOD_` prefix is reserved |
 | `sudo_password` | no | Handed to `sudo` through an askpass helper, never on argv |
 | `collect_secrets` | no | Secret NAMES the core collects itself through the configured prompt program (see below); same rules as `secrets`, and a name may not also appear in `secrets` |
 | `collect_sudo_password` | no | The core collects the sudo password through the prompt program; may not be combined with `sudo_password` |
-| `timeout_seconds` | no | Defaults to 600; covers the prompts and the command; the whole process group is killed on timeout |
+| `timeout_seconds` | no | Defaults to 600; covers the prompts and the command; the whole process tree is killed on timeout |
 
 Response (stdout):
 
@@ -53,7 +53,64 @@ Response (stdout):
 - `error` explains failures that are not a plain non-zero exit: invalid request,
   cancelled/failed/empty prompt, timeout, or a command that could not start.
   `exit_code` is then `-1`.
-- The command's stdin is `/dev/null`.
+- The command's stdin is the null device (`/dev/null`).
+
+## Platforms
+
+Supported: Linux, macOS, Windows and WSL (a Linux whose
+`/proc/sys/kernel/osrelease` contains `microsoft`, case-insensitive).
+
+| Platform | Shell | Process-tree kill | `sudo: true` | Default secret dialog |
+|----------|-------|-------------------|--------------|-----------------------|
+| Linux | `/bin/sh -c` | process group (`SIGKILL`) | `sudo -A`, `SUDO_ASKPASS` served by nod | pinentry → kdialog/zenity → systemd-ask-password |
+| macOS | `/bin/sh -c` | process group | as Linux | osascript |
+| Windows | `pwsh` if on `PATH`, else `powershell.exe`, with `-NoProfile -NonInteractive -Command` | `taskkill /T /F` | Windows 11 `sudo` if on `PATH`, else `gsudo`, else the command is not run and the error names both; UAC confirms, no password is collected | `powershell.exe` credential dialog (CredUI), masked; title and prompt passed as environment data |
+| WSL | `/bin/sh -c` | process group | as Linux | the Windows dialog through `powershell.exe` interop (found on `PATH` or at `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`); falls back to the Linux chain when unreachable |
+
+`NOD_ASKPASS_PROGRAM` overrides the dialog on every platform (see below). On
+Windows `collect_sudo_password` opens no dialog: UAC confirms the elevation.
+
+Known limitation: on Windows an unelevated `taskkill` may be denied against an
+elevated command. nod reports it in the timeout/cancel error (`could not stop
+the elevated command (taskkill: …); it may still be running`).
+
+Testing status: CI runs the test suite on Linux (Ubuntu, Fedora, Arch), macOS,
+Windows and WSL. The native dialogs, UAC elevation and killing elevated
+commands on Windows, WSL and macOS have **not** been tested on real machines
+yet. Please open an issue with your OS version and the error.
+
+## Adding an OS adapter
+
+The core never branches on the OS; everything OS-specific lives in
+`core/osadapter`.
+
+1. `Detect(goos, readOSRelease)` maps `runtime.GOOS` (and the kernel release,
+   for WSL) to a `Platform`; `Current()` returns the one adapter chosen once at
+   startup via `AdapterFor(platform)`.
+2. Implement the `Adapter` interface:
+
+   | Method | Must do |
+   |--------|---------|
+   | `Platform()` | Report the platform served |
+   | `ShellArgv(command)` | Return the argv that runs `command` through the OS shell |
+   | `ConfigureProcess(cmd)` | Make cancel/timeout kill the whole process tree; return a reporter of the last failed kill (or nil when the failure already surfaces through the command's error) |
+   | `Elevate(ctx, sudo, argv, password)` | For `sudo: true`, return the argv to run, a cleanup (always safe to call) and extra env; without sudo change nothing and never fail; if the elevation tool is missing, fail before running |
+   | `CollectsSudoPassword()` | `true` if the sudo password is collected through a dialog, `false` when the OS confirms elevation itself |
+   | `PromptCandidates(getenv)` | Default dialog programs in preference order; the first on `PATH` wins |
+   | `PromptArgv(program, title, prompt, getenv)` | Native invocation for a resolved program, with title and prompt as data (env), never inside a script; `ok=false` leaves the generic contract |
+
+3. Add the detection case in `Detect` (`core/osadapter/osadapter.go`) and the
+   `Platform` constant, and make `AdapterFor` return your adapter. The adapter
+   files go in `core/osadapter/` with build tags (`adapter_unix.go` is
+   `!windows`, `adapter_windows.go` is `windows`); keep decisions as pure
+   functions over injected lookups (as `windows.go` and `wsl.go` do) so they
+   are testable on any host.
+4. The core must still build and vet for linux, darwin and windows.
+5. Add a `core (<platform>)` job to `.github/workflows/ci.yml` that runs
+   `go vet ./...` and `go test ./...` on that system.
+
+CI runs six `core (<platform>)` jobs — ubuntu, macos, windows, fedora, arch
+and wsl — on every PR and every push to main.
 
 ## Collecting values through a native prompt
 
@@ -69,7 +126,9 @@ the adapter or the agent, only the redacted output comes back.
   arbitrary program. When unset, the core uses the system's default dialog,
   the first available on `PATH` of:
   - macOS: `osascript` (the native hidden-answer dialog);
-  - elsewhere: `pinentry` (only in a graphical session, `WAYLAND_DISPLAY` or
+  - Windows: `powershell.exe` (credential dialog);
+  - WSL: the Windows `powershell.exe` through interop, else the Linux chain;
+  - Linux: `pinentry` (only in a graphical session, `WAYLAND_DISPLAY` or
     `DISPLAY` set, since its terminal variants need a tty the core does not
     have), then the desktop's tool — `kdialog` then `zenity` when
     `XDG_CURRENT_DESKTOP` contains `KDE`, otherwise `zenity` then `kdialog` —
@@ -115,7 +174,9 @@ before and never launch a prompt.
 
 ## sudo
 
-With `sudo_password` set, the core creates a private `0700` temporary
+On Windows `sudo: true` wraps the command with `sudo` or `gsudo` and UAC
+confirms it (see [Platforms](#platforms)); the rest of this section is the
+Linux/macOS/WSL mechanism. With `sudo_password` set, the core creates a private `0700` temporary
 directory holding:
 
 - a unix socket that serves the password **once**;
