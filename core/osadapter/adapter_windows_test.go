@@ -33,7 +33,7 @@ func TestWindowsAdapter(t *testing.T) {
 
 	// S4: cancel kills the whole process tree through cmd.Cancel.
 	cmd := exec.Command("cmd", "/c", "exit 0")
-	if err := a.ConfigureProcess(cmd); err != nil {
+	if _, err := a.ConfigureProcess(cmd); err != nil {
 		t.Fatal(err)
 	}
 	if cmd.Cancel == nil {

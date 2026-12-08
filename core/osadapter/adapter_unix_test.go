@@ -40,7 +40,7 @@ func TestUnixShellArgv(t *testing.T) {
 // group, group kill).
 func TestUnixConfigureProcessKillsWholeTree(t *testing.T) {
 	cmd := exec.Command("true")
-	if err := AdapterFor(PlatformLinux).ConfigureProcess(cmd); err != nil {
+	if _, err := AdapterFor(PlatformLinux).ConfigureProcess(cmd); err != nil {
 		t.Fatal(err)
 	}
 	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
@@ -65,7 +65,7 @@ func TestWindowsPlatformIsNotSupportedOnUnixBuilds(t *testing.T) {
 	if _, err := a.PromptCandidates(func(string) string { return "" }); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("PromptCandidates error = %v, want it to say %q", err, want)
 	}
-	if err := a.ConfigureProcess(exec.Command("true")); err == nil || !strings.Contains(err.Error(), want) {
+	if _, err := a.ConfigureProcess(exec.Command("true")); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("ConfigureProcess error = %v, want it to say %q", err, want)
 	}
 }
@@ -78,7 +78,7 @@ func TestUnixConfigureProcessKillsWholeTreeBehaviour(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 30 & echo $! > "+shellQuote(pidFile)+"; wait")
-	if err := AdapterFor(PlatformLinux).ConfigureProcess(cmd); err != nil {
+	if _, err := AdapterFor(PlatformLinux).ConfigureProcess(cmd); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Start(); err != nil {

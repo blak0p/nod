@@ -97,7 +97,8 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	cmd.Stdin = nil // /dev/null: secrets never travel on the command's stdin
 	cmd.Stdout = out
 	cmd.Stderr = out
-	if err := adapter.ConfigureProcess(cmd); err != nil {
+	killReported, err := adapter.ConfigureProcess(cmd)
+	if err != nil {
 		return fail(err.Error(), "", false)
 	}
 	cmd.WaitDelay = 2 * time.Second
@@ -105,8 +106,19 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	runErr := cmd.Run()
 	output, truncated := finish(out.String(), out.dropped, values)
 
+	// A failed tree kill (L7) must never hide behind the timeout or cancel
+	// outcome: the command may still be running, so the failure is appended.
+	var killErr error
+	if killReported != nil {
+		killErr = killReported()
+	}
+
 	if ctx.Err() == context.DeadlineExceeded {
-		return fail(fmt.Sprintf("command timed out after %ds", timeout), output, truncated)
+		msg := fmt.Sprintf("command timed out after %ds", timeout)
+		if killErr != nil {
+			msg += killFailureNote(killErr, sudoRequested)
+		}
+		return fail(msg, output, truncated)
 	}
 	var exitErr *exec.ExitError
 	switch {
@@ -117,8 +129,24 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	case cmd.Process == nil:
 		return fail("could not start command: "+runErr.Error(), output, truncated)
 	default:
-		return fail("command failed: "+runErr.Error(), output, truncated)
+		msg := "command failed: " + runErr.Error()
+		if killErr != nil {
+			msg += killFailureNote(killErr, sudoRequested)
+		}
+		return fail(msg, output, truncated)
 	}
+}
+
+// killFailureNote extends a timeout or cancel message with a failed tree
+// kill: the command may still be running, so the failure has to be visible
+// instead of hidden behind the timeout/cancel outcome. It names the request
+// elevated only when elevation was requested; otherwise it says "command".
+func killFailureNote(killErr error, sudoRequested bool) string {
+	kind := "command"
+	if sudoRequested {
+		kind = "elevated command"
+	}
+	return fmt.Sprintf("; could not stop the %s (%s); it may still be running", kind, killErr)
 }
 
 // collectRequested collects the values the request asked the core to obtain

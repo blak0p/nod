@@ -82,7 +82,7 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 func newCommand(ctx context.Context, program string, args ...string) (*exec.Cmd, error) {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Stderr = nil
-	if err := osadapter.Current().ConfigureProcess(cmd); err != nil {
+	if _, err := osadapter.Current().ConfigureProcess(cmd); err != nil {
 		return nil, err
 	}
 	cmd.WaitDelay = 5 * time.Second

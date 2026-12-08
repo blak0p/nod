@@ -35,11 +35,13 @@ func (unixAdapter) ShellArgv(command string) ([]string, error) {
 }
 
 // ConfigureProcess puts the command in its own process group and kills the
-// whole group on cancel, so a timeout leaves nothing behind.
-func (unixAdapter) ConfigureProcess(cmd *exec.Cmd) error {
+// whole group on cancel, so a timeout leaves nothing behind. A failed group
+// kill surfaces through the command's own error (Cancel returns it and exec
+// wraps it), so there is no kill failure left to report: the reporter is nil.
+func (unixAdapter) ConfigureProcess(cmd *exec.Cmd) (func() error, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	return nil
+	return nil, nil
 }
 
 // Elevate serves the unix elevation setup: the password is served through

@@ -34,7 +34,7 @@ func (nonCollectingAdapter) ShellArgv(command string) ([]string, error) {
 	return []string{"/bin/sh", "-c", command}, nil
 }
 
-func (nonCollectingAdapter) ConfigureProcess(*exec.Cmd) error { return nil }
+func (nonCollectingAdapter) ConfigureProcess(*exec.Cmd) (func() error, error) { return nil, nil }
 
 func (nonCollectingAdapter) CollectsSudoPassword() bool { return false }
 

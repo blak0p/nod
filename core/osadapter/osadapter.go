@@ -45,8 +45,14 @@ type Adapter interface {
 	ShellArgv(command string) ([]string, error)
 
 	// ConfigureProcess prepares cmd so that cancelling its context kills
-	// the whole process tree, not just the direct child.
-	ConfigureProcess(cmd *exec.Cmd) error
+	// the whole process tree, not just the direct child. It returns a
+	// function reporting the most recent failed tree kill, if any, and an
+	// error when the command cannot be prepared. The runner appends a
+	// reported kill failure to a timeout or cancel outcome: the command may
+	// still be running (an unelevated taskkill denied against an elevated
+	// command, L7). Platforms whose kill failure already surfaces through
+	// the command's own error report nil.
+	ConfigureProcess(cmd *exec.Cmd) (func() error, error)
 
 	// Elevate prepares a sudo request: it returns the argv the command must
 	// run (wrapped with the platform's elevation tool when the platform
@@ -132,7 +138,9 @@ func (notSupportedAdapter) Platform() Platform { return PlatformWindows }
 
 func (notSupportedAdapter) ShellArgv(string) ([]string, error) { return nil, errNotSupported }
 
-func (notSupportedAdapter) ConfigureProcess(*exec.Cmd) error { return errNotSupported }
+func (notSupportedAdapter) ConfigureProcess(*exec.Cmd) (func() error, error) {
+	return nil, errNotSupported
+}
 
 // Elevate fails only an actual sudo request: a request without sudo never
 // fails in the elevation step, on any platform.

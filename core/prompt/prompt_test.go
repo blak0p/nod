@@ -403,7 +403,7 @@ func (invocationAdapter) Platform() osadapter.Platform { return osadapter.Platfo
 
 func (invocationAdapter) ShellArgv(string) ([]string, error) { return nil, nil }
 
-func (invocationAdapter) ConfigureProcess(*exec.Cmd) error { return nil }
+func (invocationAdapter) ConfigureProcess(*exec.Cmd) (func() error, error) { return nil, nil }
 
 func (invocationAdapter) Elevate(context.Context, bool, []string, string) ([]string, func(), []string, error) {
 	return nil, func() {}, nil, nil
@@ -451,9 +451,9 @@ func TestCollectUsesAdapterPromptInvocation(t *testing.T) {
 // platform preparation step would) before the adapter's extra env applies.
 type envProbeAdapter struct{ invocationAdapter }
 
-func (envProbeAdapter) ConfigureProcess(cmd *exec.Cmd) error {
+func (envProbeAdapter) ConfigureProcess(cmd *exec.Cmd) (func() error, error) {
 	cmd.Env = []string{"NOD_PRESET=keepme"}
-	return nil
+	return nil, nil
 }
 
 // R3-prompt-env-override: when the adapter supplies extra env, an Env set
@@ -478,6 +478,66 @@ func TestCollectAdapterEnvExtendsExistingEnv(t *testing.T) {
 	}
 	if !strings.Contains(l, "title=TOKEN") {
 		t.Errorf("the adapter's extra env is missing, log:\n%s", l)
+	}
+}
+
+// windowsDialogAdapter gives the prompt program the real Windows
+// credential-dialog invocation: the osadapter Windows prompt argv builder.
+type windowsDialogAdapter struct{ invocationAdapter }
+
+func (windowsDialogAdapter) PromptArgv(program, title, prompt string) ([]string, []string, bool) {
+	return osadapter.WindowsPromptArgv(program, title, prompt)
+}
+
+// S6 hostile input, end to end: a title and prompt carrying single and
+// double quotes, $(...), backticks, an env reference and a newline travel
+// only as environment data. The argv carries the fixed dialog invocation and
+// nothing else, the hostile text appears only in NOD_PROMPT_TITLE /
+// NOD_PROMPT_TEXT, and no file is created by the hostile text.
+func TestCollectWindowsDialogHostileTextStaysInEnv(t *testing.T) {
+	dir := fakeBin(t)
+	log := filepath.Join(t.TempDir(), "log")
+	pwned := filepath.Join(dir, "PWNED")
+	hostile := "Ti\"tle'$(touch " + pwned + ")` $env:PATH\nline2"
+	script := "#!/bin/sh\n" +
+		"printf 'argv0=%s\\n' \"$0\" >> " + quote(log) + "\n" +
+		"for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> " + quote(log) + "; done\n" +
+		"printf 'title=%s\\n' \"$NOD_PROMPT_TITLE\" >> " + quote(log) + "\n" +
+		"printf 'text=%s\\n' \"$NOD_PROMPT_TEXT\" >> " + quote(log) + "\n" +
+		"printf '%s\\n' dialog-value\n"
+	writeExec(t, filepath.Join(dir, "powershell.exe"), script)
+	t.Setenv(EnvProgram, filepath.Join(dir, "powershell.exe"))
+	t.Cleanup(osadapter.SetAdapter(windowsDialogAdapter{}))
+
+	got, err := collect(t, hostile, hostile)
+	if err != nil || got != "dialog-value" {
+		t.Fatalf("Collect = %q, %v; want dialog-value", got, err)
+	}
+	l := readLog(t, log)
+	// The program runs exactly as given, with the fixed invocation.
+	if !strings.Contains(l, "argv0="+filepath.Join(dir, "powershell.exe")) {
+		t.Errorf("the given program must run as-is, log:\n%s", l)
+	}
+	if !strings.Contains(l, "[-NoProfile]\n[-Command]\n[$ErrorActionPreference = 'Stop'") {
+		t.Errorf("the fixed dialog script must be the only script, log:\n%s", l)
+	}
+	// The hostile texts travel only as environment data.
+	if !strings.Contains(l, "title="+hostile) || !strings.Contains(l, "text="+hostile) {
+		t.Errorf("the hostile texts did not travel as environment data, log:\n%s", l)
+	}
+	// No argv item (the script included) carries a hostile fragment.
+	for _, line := range strings.Split(l, "\n") {
+		if !strings.HasPrefix(line, "[") {
+			continue
+		}
+		for _, frag := range []string{"$(touch", "`", "$env:PATH"} {
+			if strings.Contains(line, frag) {
+				t.Errorf("hostile fragment %q reached argv: %q", frag, line)
+			}
+		}
+	}
+	if _, err := os.Stat(pwned); err == nil {
+		t.Fatal("the hostile text created a file: command substitution ran")
 	}
 }
 

@@ -38,16 +38,28 @@ func (windowsAdapter) ShellArgv(command string) ([]string, error) {
 // `taskkill /T /F` on the direct child, which takes its whole tree with it;
 // no new module dependency is needed. nod never invents elevation for the
 // kill, so an unelevated taskkill may be denied against an elevated command:
-// when it fails, the error says clearly that the command may still be
-// running (R1-001/R4-001/R3-windows-taskkill-elevated).
-func (windowsAdapter) ConfigureProcess(cmd *exec.Cmd) error {
+// the failure is recorded and reported through the returned reporter, and
+// the runner appends it to the timeout/cancel outcome — the command may
+// still be running (R1-001/R4-001/R3-windows-taskkill-elevated, L7). When
+// taskkill says the process already exited, the kill is a success and
+// nothing is reported. Cancel itself returns nil: the failure travels only
+// through the reporter, so the runner's message never carries a wrapped exec
+// error or a duplicate. The reporter is read after the command's Run returns,
+// which happens after Cancel completes (exec hands the result over a
+// channel), so no lock is needed.
+func (windowsAdapter) ConfigureProcess(cmd *exec.Cmd) (func() error, error) {
+	var killErr error
 	cmd.Cancel = func() error {
-		if err := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run(); err != nil {
-			return windowsTaskkillCancelError(err)
+		out, err := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		if fail, failed := windowsTaskkillFailure(out, err); failed {
+			killErr = fail
 		}
 		return nil
 	}
-	return nil
+	return func() error { return killErr }, nil
 }
 
 // Elevate wraps the command with the platform's elevation tool for a sudo

@@ -68,32 +68,43 @@ func TestWindowsElevationOrderAndError(t *testing.T) {
 	}
 }
 
-// S6: the credential dialog runs through Windows PowerShell powershell.exe
-// (5.1, always present, CredUI GUI) WITHOUT -NonInteractive — pwsh 7 and
-// -NonInteractive both break the GUI dialog — with the title and the prompt
-// as environment data. A title or prompt carrying quotes, $(...), backticks,
-// semicolons or newlines never reaches the script source: the source is the
-// fixed constant and the texts travel only in the environment.
+// S6: the credential dialog runs the program it is given — exactly it,
+// absolute paths kept — WITHOUT -NonInteractive (that would turn the dialog
+// into a cancel), with the title and the prompt as environment data. A title
+// or prompt carrying quotes, $(...), backticks, semicolons or newlines never
+// reaches the script source: the source is the fixed constant and the texts
+// travel only in the environment. The dialog also pins a read-only user name
+// (nod) instead of showing an empty editable field.
 func TestWindowsPromptArgv(t *testing.T) {
 	hostile := "Ti\"tl$(whoami)`; rm -rf /\nline2"
-	for _, program := range []string{"pwsh", "powershell", "powershell.exe", "PowerShell.EXE"} {
+	for _, program := range []string{"pwsh", "pwsh.exe", "powershell", "powershell.exe", "PowerShell.EXE", `C:\Tools\pwsh.exe`} {
 		argv, env, ok := windowsPromptArgv(program, hostile, hostile)
 		if !ok {
 			t.Fatalf("%s: ok = false, want the dialog invocation", program)
 		}
-		// The dialog always runs through powershell.exe, never pwsh, and
-		// never with -NonInteractive (it would turn the dialog into a cancel).
-		if len(argv) != 4 || argv[0] != "powershell.exe" ||
+		// The dialog runs exactly the program it is given (absolute paths
+		// kept) and never with -NonInteractive (it would turn the dialog
+		// into a cancel).
+		if len(argv) != 4 || argv[0] != program ||
 			argv[1] != "-NoProfile" || argv[2] != "-Command" {
-			t.Errorf("%s: argv = %q, want powershell.exe with -NoProfile -Command (no -NonInteractive)", program, argv)
+			t.Errorf("%s: argv = %q, want the given program with -NoProfile -Command (no -NonInteractive)", program, argv)
 		}
 		for _, a := range argv {
-			if a == "-NonInteractive" || a == "pwsh" {
+			if a == "-NonInteractive" {
 				t.Errorf("%s: the dialog argv must not contain %q: %q", program, a, argv)
 			}
 		}
 		if argv[3] != windowsCredentialDialogScript {
 			t.Errorf("%s: the script source is not the fixed constant", program)
+		}
+		// S6 UX: the user-name field is read-only and fixed to nod, never an
+		// empty editable field. PSHostUserInterface.PromptForCredential has
+		// only the 4-arg and the 6-arg overload, so the call must pin all six
+		// arguments in order — a 5-arg call has no overload, throws, and the
+		// catch would turn every dialog into a cancel.
+		wantCall := "$Host.UI.PromptForCredential($env:NOD_PROMPT_TITLE, $env:NOD_PROMPT_TEXT, 'nod', '', [System.Management.Automation.PSCredentialTypes]::Generic, [System.Management.Automation.PSCredentialUIOptions]::ReadOnlyUserName)"
+		if !strings.Contains(windowsCredentialDialogScript, wantCall) {
+			t.Errorf("the dialog script must call PromptForCredential with exactly these six arguments in order:\n%s\nscript:\n%s", wantCall, windowsCredentialDialogScript)
 		}
 		// No hostile text reaches any argv item, the script included.
 		for _, a := range argv {
@@ -114,15 +125,28 @@ func TestWindowsPromptArgv(t *testing.T) {
 	}
 }
 
-// R1-001/R4-001/R3-windows-taskkill-elevated: when taskkill fails (an
-// unelevated kill can be denied against an elevated command), the cancel
-// error says clearly that the elevated command may still be running, naming
-// the taskkill reason. Pure function, tested on any host.
-func TestWindowsTaskkillCancelError(t *testing.T) {
-	err := windowsTaskkillCancelError(errors.New("Access is denied."))
-	want := "could not stop the elevated command (taskkill: Access is denied.); it may still be running"
-	if err == nil || err.Error() != want {
-		t.Errorf("windowsTaskkillCancelError = %v, want exactly %q", err, want)
+// R1-001/R4-001/R3-windows-taskkill-elevated (L7): when taskkill fails, the
+// failure reported to the runner names taskkill and its reason — the trimmed
+// combined output, never just the exit status. When taskkill says the process
+// is not found, it already exited: nothing may still be running and no
+// failure is reported. Pure functions, tested on any host.
+func TestWindowsTaskkillFailure(t *testing.T) {
+	// A real failure: the reason is taskkill's combined output, trimmed.
+	err, failed := windowsTaskkillFailure([]byte("ERROR: Access is denied.\r\n"), errors.New("exit status 1"))
+	if !failed || err == nil || err.Error() != "taskkill: ERROR: Access is denied." {
+		t.Errorf("windowsTaskkillFailure = %v, %v; want \"taskkill: ERROR: Access is denied.\", true", err, failed)
+	}
+	// The process already exited: taskkill's "not found" is a success.
+	if err, failed := windowsTaskkillFailure([]byte("ERROR: The process \"1234\" not found."), errors.New("exit status 1")); failed || err != nil {
+		t.Errorf("windowsTaskkillFailure(not found) = %v, %v; want nil, false", err, failed)
+	}
+	if err, failed := windowsTaskkillFailure([]byte("ERROR: The process \"1234\" NOT FOUND."), errors.New("exit status 1")); failed || err != nil {
+		t.Errorf("windowsTaskkillFailure(NOT FOUND) = %v, %v; want nil, false (case-insensitive)", err, failed)
+	}
+	// No output at all: the reason falls back to the run error.
+	err, failed = windowsTaskkillFailure(nil, errors.New("exit status 1"))
+	if !failed || err == nil || err.Error() != "taskkill: exit status 1" {
+		t.Errorf("windowsTaskkillFailure(empty output) = %v, %v; want \"taskkill: exit status 1\", true", err, failed)
 	}
 }
 
