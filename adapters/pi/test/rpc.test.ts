@@ -284,3 +284,29 @@ test("handleRpc: an already-aborted signal denies without opening the dialog (S1
   );
   assert.deepEqual(calls, []); // zero select calls, zero spawns
 });
+
+test("handleRpc: an abort while the command runs reports the cancellation", async () => {
+  const controller = new AbortController();
+  const { ui, deps } = makeFakes({
+    answer: "Run",
+    execError: new Error("nod core run aborted"),
+    abortBeforeExec: () => controller.abort(),
+  });
+  // Approval happened, then the user interrupted while the command ran.
+  await assert.rejects(
+    () => handleRpc({ ...baseInput, signal: controller.signal, ui }, deps),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, CANCELLED_MESSAGE);
+      return true;
+    },
+  );
+});
+
+test("handleRpc: core errors pass through unchanged", async () => {
+  const { ui, deps } = makeFakes({ answer: "Run", execError: new Error("nod core exec produced no response") });
+  await assert.rejects(
+    () => handleRpc({ ...baseInput, ui }, deps),
+    /nod core exec produced no response/,
+  );
+});
