@@ -66,15 +66,33 @@ the adapter or the agent, only the redacted output comes back.
 
 - The prompt program is configured by the environment variable
   `NOD_ASKPASS_PROGRAM`, never by the request: an agent cannot choose an
-  arbitrary program. When unset, the core uses the first available of
-  `zenity`, then `systemd-ask-password` on `PATH`.
+  arbitrary program. When unset, the core uses the system's default dialog,
+  the first available on `PATH` of:
+  - macOS: `osascript` (the native hidden-answer dialog);
+  - elsewhere: `pinentry` (only in a graphical session, `WAYLAND_DISPLAY` or
+    `DISPLAY` set, since its terminal variants need a tty the core does not
+    have), then the desktop's tool — `kdialog` then `zenity` when
+    `XDG_CURRENT_DESKTOP` contains `KDE`, otherwise `zenity` then `kdialog` —
+    then `systemd-ask-password`.
+
+  The choice is by availability only: cancelling the chosen dialog never
+  falls through to the next program. With none available the command is not
+  run and the error is `no prompt program available: install pinentry,
+  zenity, kdialog or systemd-ask-password, or set NOD_ASKPASS_PROGRAM`.
 - Known programs get their native invocation (`zenity --password --title …
-  --text …`, `systemd-ask-password …`). Any other program follows the generic
-  contract: `program <title> <prompt>`, and it prints the value as the first
-  line of stdout. `pkexec` is deliberately not a default: it authenticates
-  through polkit but never returns a secret to its caller; it can still be
-  used behind `NOD_ASKPASS_PROGRAM` with a wrapper script following the
-  generic contract.
+  --text …`, `kdialog --title … --password …`, `systemd-ask-password …`,
+  `osascript` with the title and prompt passed as argv items, never inside the
+  script). Any program whose name starts with `pinentry` (default or set in
+  `NOD_ASKPASS_PROGRAM`) is driven through its Assuan protocol: `SETTITLE`,
+  `SETDESC` (the prompt, cut with `… (truncated)` past the protocol's
+  1000-byte line limit), `SETPROMPT`, `GETPIN`, `BYE`, with `%` and every
+  control character percent-encoded so no text can add a command; an `ERR`
+  reply is a cancel. Any other program follows the
+  generic contract: `program <title> <prompt>`, and it prints the value as the
+  first line of stdout. `pkexec` is deliberately not a default: it
+  authenticates through polkit but never returns a secret to its caller; it
+  can still be used behind `NOD_ASKPASS_PROGRAM` with a wrapper script
+  following the generic contract.
 - The program's stdout is captured in memory and its stderr is discarded; the
   value never reaches stdout, stderr or the response, and it is redacted from
   the command output like an adapter-supplied secret. A collected sudo password

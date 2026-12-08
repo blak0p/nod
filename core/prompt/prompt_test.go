@@ -1,0 +1,353 @@
+package prompt
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeBin creates a directory holding fake programs and makes it the whole
+// PATH, so only the programs a test installs are available.
+func fakeBin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv(EnvProgram, "")
+	return dir
+}
+
+// installArgvProgram installs a fake program that logs its name and argv (one
+// item per line) to log, prints value as its first stdout line and exits with
+// code.
+func installArgvProgram(t *testing.T, dir, name, log, value string, code int) {
+	t.Helper()
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' " + quote(name) + " >> " + quote(log) + "\n" +
+		"for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> " + quote(log) + "; done\n"
+	if value != "" {
+		script += "printf '%s\\n' " + quote(value) + "\n"
+	}
+	if code != 0 {
+		script += "exit " + strconv.Itoa(code) + "\n"
+	}
+	writeExec(t, filepath.Join(dir, name), script)
+}
+
+// installPinentry installs a fake Assuan pinentry: it greets, logs every
+// command line it receives to log, answers OK, and answers GETPIN with
+// getpinReply (raw protocol lines, e.g. "D s3cret\nOK").
+func installPinentry(t *testing.T, dir, name, log, getpinReply string) {
+	t.Helper()
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' " + quote(name) + " >> " + quote(log) + "\n" +
+		"echo 'OK Pleased to meet you'\n" +
+		"while IFS= read -r line; do\n" +
+		"  printf '%s\\n' \"$line\" >> " + quote(log) + "\n" +
+		"  case \"$line\" in\n" +
+		"    GETPIN) printf '%s\\n' " + quote(getpinReply) + " ;;\n" +
+		"    BYE) echo 'OK closing connection'; exit 0 ;;\n" +
+		"    *) echo OK ;;\n" +
+		"  esac\n" +
+		"done\n"
+	writeExec(t, filepath.Join(dir, name), script)
+}
+
+func writeExec(t *testing.T, path, script string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func readLog(t *testing.T, log string) string {
+	t.Helper()
+	b, err := os.ReadFile(log)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ""
+		}
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func graphical(t *testing.T, desktop string) {
+	t.Helper()
+	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
+	t.Setenv("DISPLAY", "")
+	t.Setenv("XDG_CURRENT_DESKTOP", desktop)
+}
+
+func headless(t *testing.T) {
+	t.Helper()
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("DISPLAY", "")
+	t.Setenv("XDG_CURRENT_DESKTOP", "")
+}
+
+func collect(t *testing.T, title, text string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return Collect(ctx, title, text)
+}
+
+// S7: with a graphical session, pinentry comes first.
+func TestCollectPrefersPinentryInGraphicalSession(t *testing.T) {
+	dir := fakeBin(t)
+	graphical(t, "KDE")
+	log := filepath.Join(t.TempDir(), "log")
+	installPinentry(t, dir, "pinentry", log, "D s3cret\nOK")
+	installArgvProgram(t, dir, "kdialog", log, "wrong", 0)
+	installArgvProgram(t, dir, "zenity", log, "wrong", 0)
+	installArgvProgram(t, dir, "systemd-ask-password", log, "wrong", 0)
+
+	got, err := collect(t, "API_KEY", "Command:\necho hi")
+	if err != nil {
+		t.Fatalf("Collect error: %v", err)
+	}
+	if got != "s3cret" {
+		t.Fatalf("value = %q, want %q", got, "s3cret")
+	}
+	if l := readLog(t, log); !strings.HasPrefix(l, "pinentry\n") || strings.Contains(l, "kdialog") || strings.Contains(l, "zenity") {
+		t.Fatalf("only pinentry must run, log:\n%s", l)
+	}
+}
+
+// S7: without a graphical session pinentry is skipped (it would need a tty).
+func TestCollectSkipsPinentryWithoutGraphicalSession(t *testing.T) {
+	dir := fakeBin(t)
+	headless(t)
+	log := filepath.Join(t.TempDir(), "log")
+	installPinentry(t, dir, "pinentry", log, "D wrong\nOK")
+	installArgvProgram(t, dir, "zenity", log, "fromzenity", 0)
+
+	got, err := collect(t, "API_KEY", "text")
+	if err != nil || got != "fromzenity" {
+		t.Fatalf("Collect = %q, %v; want fromzenity", got, err)
+	}
+	if strings.Contains(readLog(t, log), "pinentry") {
+		t.Fatalf("pinentry must not run without a graphical session")
+	}
+}
+
+// S7 + S9: on KDE kdialog comes before zenity, with its native invocation.
+func TestCollectUsesKdialogOnKDE(t *testing.T) {
+	dir := fakeBin(t)
+	graphical(t, "KDE")
+	log := filepath.Join(t.TempDir(), "log")
+	installArgvProgram(t, dir, "kdialog", log, "fromkdialog", 0)
+	installArgvProgram(t, dir, "zenity", log, "fromzenity", 0)
+
+	got, err := collect(t, "API_KEY", "line1\nline2")
+	if err != nil || got != "fromkdialog" {
+		t.Fatalf("Collect = %q, %v; want fromkdialog", got, err)
+	}
+	want := "kdialog\n[--title]\n[API_KEY]\n[--password]\n[line1\nline2]\n"
+	if l := readLog(t, log); l != want {
+		t.Fatalf("log =\n%q\nwant\n%q", l, want)
+	}
+}
+
+// S7: outside KDE zenity comes before kdialog; zenity's invocation is unchanged.
+func TestCollectUsesZenityOutsideKDE(t *testing.T) {
+	dir := fakeBin(t)
+	graphical(t, "Hyprland")
+	log := filepath.Join(t.TempDir(), "log")
+	installArgvProgram(t, dir, "kdialog", log, "fromkdialog", 0)
+	installArgvProgram(t, dir, "zenity", log, "fromzenity", 0)
+
+	got, err := collect(t, "API_KEY", "text")
+	if err != nil || got != "fromzenity" {
+		t.Fatalf("Collect = %q, %v; want fromzenity", got, err)
+	}
+	want := "zenity\n[--password]\n[--title]\n[API_KEY]\n[--text]\n[text]\n"
+	if l := readLog(t, log); l != want {
+		t.Fatalf("log =\n%q\nwant\n%q", l, want)
+	}
+}
+
+// S7: kdialog is still a fallback outside KDE when zenity is missing.
+func TestCollectFallsBackToKdialogOutsideKDE(t *testing.T) {
+	dir := fakeBin(t)
+	graphical(t, "GNOME")
+	log := filepath.Join(t.TempDir(), "log")
+	installArgvProgram(t, dir, "kdialog", log, "fromkdialog", 0)
+
+	got, err := collect(t, "API_KEY", "text")
+	if err != nil || got != "fromkdialog" {
+		t.Fatalf("Collect = %q, %v; want fromkdialog", got, err)
+	}
+}
+
+// S7: systemd-ask-password is the last fallback, invocation unchanged.
+func TestCollectFallsBackToSystemdAskPassword(t *testing.T) {
+	dir := fakeBin(t)
+	headless(t)
+	log := filepath.Join(t.TempDir(), "log")
+	installArgvProgram(t, dir, "systemd-ask-password", log, "fromsystemd", 0)
+
+	got, err := collect(t, "API_KEY", "text")
+	if err != nil || got != "fromsystemd" {
+		t.Fatalf("Collect = %q, %v; want fromsystemd", got, err)
+	}
+	if l := readLog(t, log); l != "systemd-ask-password\n[text]\n" {
+		t.Fatalf("log = %q", l)
+	}
+}
+
+// S7: nothing available is a clear error naming the programs and the variable.
+func TestCollectNoProgramIsClearError(t *testing.T) {
+	fakeBin(t)
+	graphical(t, "KDE")
+	_, err := collect(t, "API_KEY", "text")
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	want := "no prompt program available: install pinentry, zenity, kdialog or systemd-ask-password, or set NOD_ASKPASS_PROGRAM"
+	if err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
+	}
+}
+
+// S7: a cancel of the chosen program never falls through to the next one.
+func TestCollectCancelDoesNotFallThrough(t *testing.T) {
+	dir := fakeBin(t)
+	graphical(t, "Hyprland")
+	log := filepath.Join(t.TempDir(), "log")
+	installPinentry(t, dir, "pinentry", log, "ERR 83886179 Operation cancelled <Pinentry>")
+	installArgvProgram(t, dir, "zenity", log, "fromzenity", 0)
+
+	got, err := collect(t, "API_KEY", "text")
+	if err == nil || got != "" {
+		t.Fatalf("Collect = %q, %v; want a cancel error", got, err)
+	}
+	if !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("error = %q, want it to say cancelled", err.Error())
+	}
+	if strings.Contains(readLog(t, log), "zenity") {
+		t.Fatal("zenity must not run after a pinentry cancel")
+	}
+}
+
+// S8: the Assuan conversation, percent-encoding of the texts and decoding of
+// the value.
+func TestCollectPinentryAssuanProtocol(t *testing.T) {
+	dir := fakeBin(t)
+	t.Setenv(EnvProgram, filepath.Join(dir, "pinentry-qt"))
+	log := filepath.Join(t.TempDir(), "log")
+	installPinentry(t, dir, "pinentry-qt", log, "D s3%25cr%0Aet\nOK")
+
+	got, err := collect(t, "nod · API_KEY", "nod: enter 100%\n\nCommand:\necho hi\r")
+	if err != nil {
+		t.Fatalf("Collect error: %v", err)
+	}
+	if got != "s3%cr" {
+		t.Fatalf("value = %q, want the first line %q", got, "s3%cr")
+	}
+	want := "pinentry-qt\n" +
+		"SETTITLE nod · API_KEY\n" +
+		"SETDESC nod: enter 100%25%0A%0ACommand:%0Aecho hi%0D\n" +
+		"SETPROMPT Value:\n" +
+		"GETPIN\n" +
+		"BYE\n"
+	if l := readLog(t, log); l != want {
+		t.Fatalf("conversation =\n%q\nwant\n%q", l, want)
+	}
+}
+
+// S8: no D line means an empty value.
+func TestCollectPinentryEmptyValue(t *testing.T) {
+	dir := fakeBin(t)
+	t.Setenv(EnvProgram, filepath.Join(dir, "pinentry"))
+	installPinentry(t, dir, "pinentry", filepath.Join(t.TempDir(), "log"), "OK")
+
+	_, err := collect(t, "API_KEY", "text")
+	if err == nil || err.Error() != "prompt returned an empty value" {
+		t.Fatalf("error = %v, want empty value", err)
+	}
+}
+
+// S8: a non-zero exit before answering is a cancel/failure.
+func TestCollectPinentryFailureExit(t *testing.T) {
+	dir := fakeBin(t)
+	t.Setenv(EnvProgram, filepath.Join(dir, "pinentry"))
+	writeExec(t, filepath.Join(dir, "pinentry"), "#!/bin/sh\nexit 2\n")
+
+	_, err := collect(t, "API_KEY", "text")
+	if err == nil || !strings.Contains(err.Error(), "cancelled or failed") {
+		t.Fatalf("error = %v, want cancelled or failed", err)
+	}
+}
+
+// S8: a description past the Assuan line limit is cut with a marker instead
+// of being rejected by pinentry.
+func TestCollectPinentryLongDescriptionIsCut(t *testing.T) {
+	dir := fakeBin(t)
+	t.Setenv(EnvProgram, filepath.Join(dir, "pinentry"))
+	log := filepath.Join(t.TempDir(), "log")
+	installPinentry(t, dir, "pinentry", log, "D v\nOK")
+
+	long := strings.Repeat("é", 2000)
+	if _, err := collect(t, "API_KEY", long); err != nil {
+		t.Fatalf("Collect error: %v", err)
+	}
+	l := readLog(t, log)
+	if !strings.Contains(l, "\nSETDESC ") {
+		t.Fatalf("no SETDESC sent:\n%s", l)
+	}
+	for _, line := range strings.Split(l, "\n") {
+		if len(line) > 1000 {
+			t.Fatalf("protocol line of %d bytes exceeds the Assuan limit", len(line))
+		}
+		if strings.HasPrefix(line, "SETDESC ") && !strings.HasSuffix(line, "… (truncated)") {
+			t.Fatalf("SETDESC not marked as truncated: %q", line[len(line)-40:])
+		}
+	}
+}
+
+// S7: macOS uses osascript; the chain elsewhere follows the session.
+func TestDefaultCandidates(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	cases := []struct {
+		name string
+		goos string
+		env  map[string]string
+		want []string
+	}{
+		{"darwin", "darwin", map[string]string{"DISPLAY": ":0"}, []string{"osascript"}},
+		{"kde", "linux", map[string]string{"WAYLAND_DISPLAY": "w", "XDG_CURRENT_DESKTOP": "KDE"}, []string{"pinentry", "kdialog", "zenity", "systemd-ask-password"}},
+		{"gnome x11", "linux", map[string]string{"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, []string{"pinentry", "zenity", "kdialog", "systemd-ask-password"}},
+		{"headless", "linux", map[string]string{}, []string{"zenity", "kdialog", "systemd-ask-password"}},
+	}
+	for _, c := range cases {
+		if got := defaultCandidates(c.goos, env(c.env)); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: candidates = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// S9: osascript gets the title and prompt as argv items, never in the script.
+func TestOsascriptArgvKeepsTextOutOfScript(t *testing.T) {
+	title, text := `T"; do shell script "x`, `P" & (do shell script "y`
+	argv := argvFor("/usr/bin/osascript", title, text)
+	n := len(argv)
+	if n < 2 || argv[n-2] != title || argv[n-1] != text {
+		t.Fatalf("title and prompt must be the last argv items, got %q", argv)
+	}
+	for _, a := range argv[:n-2] {
+		if strings.Contains(a, "do shell script") {
+			t.Fatalf("text leaked into the script: %q", a)
+		}
+	}
+	if !strings.Contains(strings.Join(argv, " "), "with hidden answer") {
+		t.Fatalf("osascript dialog must hide the answer: %q", argv)
+	}
+}
