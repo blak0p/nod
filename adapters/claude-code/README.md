@@ -83,7 +83,7 @@ should read `✔ Validation passed`).
 | Variable | Where | Effect |
 |----------|-------|--------|
 | `NOD_BIN` | the mod's environment | Core binary path; default `nod` on `PATH` |
-| `NOD_ASKPASS_PROGRAM` | the **core's** environment | Prompt program that collects secret values / the sudo password. Default chain: `zenity`, then `systemd-ask-password` on `PATH`. Any other program follows the generic contract `program <title> <prompt>` (first stdout line is the value). Set it for the core process, not the request — an agent can never choose an arbitrary program. `pkexec` is deliberately not a default (see `core/README.md`) |
+| `NOD_ASKPASS_PROGRAM` | the **core's** environment | Prompt program that collects secret values / the sudo password. Default: the system's dialog — `osascript` on macOS; elsewhere `pinentry` (graphical session only), then `kdialog`/`zenity` (KDE first picks `kdialog`), then `systemd-ask-password` on `PATH`. Any other program follows the generic contract `program <title> <prompt>` (first stdout line is the value). Set it for the core process, not the request — an agent can never choose an arbitrary program. `pkexec` is deliberately not a default (see `core/README.md`) |
 
 The core binary inherits its environment from Claude Code's process, so export
 `NOD_ASKPASS_PROGRAM` (if you need a non-default program) before starting
