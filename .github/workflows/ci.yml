@@ -14,10 +14,46 @@ concurrency:
 
 jobs:
   core:
-    name: core (go test)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: core (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu
+            os: ubuntu-latest
+          - name: macos
+            os: macos-latest
+          - name: windows
+            os: windows-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: hashFiles('core/go.mod') != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: gofmt check
+        if: hashFiles('core/go.mod') != '' && matrix.name == 'ubuntu'
+        working-directory: core
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt needed"; exit 1; }
+      - if: hashFiles('core/go.mod') != ''
+        working-directory: core
+        run: |
+          go vet ./...
+          go test ./...
+
+  core-fedora:
+    name: core (fedora)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: fedora:latest
+    steps:
+      - name: install prerequisites
+        run: dnf install -y git tar gzip ca-certificates sudo
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -29,9 +65,72 @@ jobs:
       - if: hashFiles('core/go.mod') != ''
         working-directory: core
         run: |
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt needed"; exit 1; }
           go vet ./...
           go test ./...
+
+  core-arch:
+    name: core (arch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: archlinux:latest
+    steps:
+      - name: install prerequisites
+        run: pacman -Sy --noconfirm git tar gzip ca-certificates sudo
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: hashFiles('core/go.mod') != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - if: hashFiles('core/go.mod') != ''
+        working-directory: core
+        run: |
+          go vet ./...
+          go test ./...
+
+  core-wsl:
+    name: core (wsl)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install WSL Ubuntu
+        if: hashFiles('core/go.mod') != ''
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+      - name: go vet and go test inside WSL
+        if: hashFiles('core/go.mod') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          WIN_PATH=$(cygpath -w "$PWD")
+          wsl -d Ubuntu-24.04 -u root -- bash -e -c '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq git tar gzip ca-certificates curl jq sudo >/dev/null
+            REPO=$(wslpath -u "$1")
+            cd "$REPO/core"
+            GOVER=$(sed -n "s/^go //p" go.mod)
+            if ! command -v go >/dev/null 2>&1 || [ "$(go env GOVERSION)" != "go${GOVER}" ]; then
+              curl -fsSL "https://go.dev/dl/?mode=json&include=all" -o /tmp/godl.json
+              SHA256=$(jq -r --arg f "go${GOVER}.linux-amd64.tar.gz" "[.[] | .files[] | select(.filename == \$f) | .sha256][0] // empty" /tmp/godl.json)
+              test -n "$SHA256" || { echo "no published sha256 for go${GOVER}.linux-amd64.tar.gz" >&2; exit 1; }
+              curl -fsSL "https://go.dev/dl/go${GOVER}.linux-amd64.tar.gz" -o /tmp/go.tgz
+              echo "${SHA256}  /tmp/go.tgz" | sha256sum -c -
+              rm -rf /usr/local/go
+              tar -C /usr/local -xzf /tmp/go.tgz
+            fi
+            export PATH=/usr/local/go/bin:$PATH
+            go version
+            go vet ./...
+            go test ./...
+          ' _ "$WIN_PATH"
 
   pi-adapter:
     name: pi adapter (node --test)
