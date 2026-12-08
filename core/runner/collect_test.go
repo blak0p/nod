@@ -23,6 +23,7 @@ type fakePromptOpts struct {
 // returns the path of the file its argv is logged to.
 func setFakePrompt(t *testing.T, o fakePromptOpts) string {
 	t.Helper()
+	skipOnWindows(t, "the fake prompt program is a /bin/sh script")
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv.log")
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %s\n", shellQuote(log))

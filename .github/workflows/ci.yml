@@ -61,6 +61,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: trust the checkout (runner owns it, the container runs as root)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - if: hashFiles('core/go.mod') != ''
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -85,6 +87,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: trust the checkout (runner owns it, the container runs as root)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - if: hashFiles('core/go.mod') != ''
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -116,13 +120,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          WIN_PATH=$(cygpath -w "$PWD")
-          wsl -d Ubuntu-24.04 -u root -- bash -e -c '
+          # The script goes through stdin: wsl.exe re-parses its arguments,
+          # which breaks quoting inside a bash -c string.
+          # Git Bash sees the checkout as /d/a/..., WSL as /mnt/d/a/...
+          WSL_REPO="/mnt$PWD"
+          wsl -d Ubuntu-24.04 -u root -- bash -s -- "$WSL_REPO" <<'WSL_SCRIPT'
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y -qq git tar gzip ca-certificates curl jq sudo >/dev/null
-            REPO=$(wslpath -u "$1")
+            REPO="$1"
+            # /mnt/<drive> files are not owned by root: trust them for go's VCS stamp.
+            git config --global --add safe.directory "$REPO"
             cd "$REPO/core"
             GOVER=$(sed -n "s/^go //p" go.mod)
             if ! command -v go >/dev/null 2>&1 || [ "$(go env GOVERSION)" != "go${GOVER}" ]; then
@@ -138,7 +147,7 @@ jobs:
             go version
             go vet ./...
             go test ./...
-          ' _ "$WIN_PATH"
+          WSL_SCRIPT
 
   pi-adapter:
     name: pi adapter (node --test)

@@ -48,6 +48,7 @@ func (killFailAdapter) PromptArgv(string, string, string, func(string) string) (
 // S4/L7: a timeout whose tree kill failed says the command may still be
 // running, naming the kill reason — the timeout alone must not hide it.
 func TestRunTimeoutWithFailedTreeKillSaysMayStillBeRunning(t *testing.T) {
+	skipOnWindows(t, "the fake adapter runs commands through /bin/sh")
 	t.Cleanup(osadapter.SetAdapter(killFailAdapter{}))
 	res := Run(context.Background(), protocol.Request{
 		Version: protocol.Version, Command: "sleep 30", TimeoutSeconds: 1,
@@ -62,6 +63,7 @@ func TestRunTimeoutWithFailedTreeKillSaysMayStillBeRunning(t *testing.T) {
 // still be running, naming the kill reason. The cancel lands while the
 // command runs (an already-done context never starts a command at all).
 func TestRunCancelWithFailedTreeKillSaysMayStillBeRunning(t *testing.T) {
+	skipOnWindows(t, "the fake adapter runs commands through /bin/sh")
 	t.Cleanup(osadapter.SetAdapter(killFailAdapter{}))
 	marker := filepath.Join(t.TempDir(), "up")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -88,6 +90,7 @@ func TestRunCancelWithFailedTreeKillSaysMayStillBeRunning(t *testing.T) {
 // S4/L7: the note says "elevated command" only when the request asked for
 // elevation; otherwise it says "command".
 func TestRunFailedTreeKillNoteDependsOnElevation(t *testing.T) {
+	skipOnWindows(t, "the fake adapter runs commands through /bin/sh")
 	t.Cleanup(osadapter.SetAdapter(killFailAdapter{}))
 	res := Run(context.Background(), protocol.Request{
 		Version: protocol.Version, Command: "sleep 30", TimeoutSeconds: 1, SudoPassword: "pw",
@@ -101,6 +104,7 @@ func TestRunFailedTreeKillNoteDependsOnElevation(t *testing.T) {
 // PRESERVE: when the kill succeeds (or no kill failure is reported), the
 // timeout error is unchanged: no "may still be running" claim.
 func TestRunTimeoutWithSuccessfulKillIsUnchanged(t *testing.T) {
+	skipOnWindows(t, "the fake adapter runs commands through /bin/sh")
 	t.Cleanup(osadapter.SetAdapter(killSuccessAdapter{}))
 	res := Run(context.Background(), protocol.Request{
 		Version: protocol.Version, Command: "echo started; sleep 5", TimeoutSeconds: 1,

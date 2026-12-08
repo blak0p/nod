@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,10 +14,19 @@ import (
 	"nod/core/osadapter"
 )
 
+// skipOnWindows skips a test of Unix-only behaviour.
+func skipOnWindows(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix-only: " + reason)
+	}
+}
+
 // fakeBin creates a directory holding fake programs and makes it the whole
 // PATH, so only the programs a test installs are available.
 func fakeBin(t *testing.T) string {
 	t.Helper()
+	skipOnWindows(t, "the fake prompt programs are /bin/sh scripts")
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	t.Setenv(EnvProgram, "")
@@ -71,6 +81,7 @@ func installPinentry(t *testing.T, dir, name, log, getpinReply string) {
 
 func writeExec(t *testing.T, path, script string) {
 	t.Helper()
+	skipOnWindows(t, "the fake prompt programs are /bin/sh scripts")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

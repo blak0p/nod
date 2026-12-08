@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -70,6 +71,27 @@ func TestWindowsPlatformIsNotSupportedOnUnixBuilds(t *testing.T) {
 	}
 }
 
+// processAlive reports whether pid is a running process. A zombie (killed but
+// not yet reaped, e.g. reparented to a container PID 1 that never reaps) is
+// dead: on Linux /proc/<pid>/stat state Z, or a missing entry, means dead.
+// Elsewhere kill(pid, 0) decides.
+func processAlive(pid int) bool {
+	if runtime.GOOS == "linux" {
+		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			return false
+		}
+		// Format: pid (comm) S ...; comm may hold spaces and parens, so the
+		// state is the first field after the last ')'.
+		i := strings.LastIndexByte(string(b), ')')
+		if i < 0 || i+2 >= len(b) {
+			return false
+		}
+		return b[i+2] != 'Z'
+	}
+	return syscall.Kill(pid, 0) == nil
+}
+
 // R3-kill-untested: cancelling a command started through the unix adapter
 // kills the whole process tree — the shell and the child (grandchild of the
 // test) it spawned — not just the direct child.
@@ -106,7 +128,7 @@ func TestUnixConfigureProcessKillsWholeTreeBehaviour(t *testing.T) {
 	gone := func(pid int) bool {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			if syscall.Kill(pid, 0) != nil {
+			if !processAlive(pid) {
 				return true
 			}
 			time.Sleep(10 * time.Millisecond)

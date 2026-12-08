@@ -74,6 +74,7 @@ func installElevationTool(t *testing.T, dir, envDump string) string {
 // never opens a password dialog: the command still runs, wrapped with the
 // platform's elevation tool, and no prompt program is launched.
 func TestRunSudoWithoutPasswordCollectionNeverPrompts(t *testing.T) {
+	skipOnWindows(t, "the fake adapter and tools run through /bin/sh")
 	dir := t.TempDir()
 	promptLog := filepath.Join(dir, "prompt.log")
 	prompt := filepath.Join(dir, "fake-prompt")
@@ -103,6 +104,7 @@ func TestRunSudoWithoutPasswordCollectionNeverPrompts(t *testing.T) {
 // elevation through the OS: the command runs wrapped, and the password never
 // enters the command's environment.
 func TestRunProvidedSudoPasswordUnusedWhenOSConfirms(t *testing.T) {
+	skipOnWindows(t, "the fake adapter and tools run through /bin/sh")
 	dir := t.TempDir()
 	envDump := filepath.Join(dir, "env.dump")
 	tool := installElevationTool(t, dir, envDump)
@@ -124,6 +126,7 @@ func TestRunProvidedSudoPasswordUnusedWhenOSConfirms(t *testing.T) {
 
 // A request without sudo never reaches the elevation tool, on any platform.
 func TestRunWithoutSudoNeverElevates(t *testing.T) {
+	skipOnWindows(t, "the fake adapter and tools run through /bin/sh")
 	a := &nonCollectingAdapter{} // no tool: wrapping would fail
 	t.Cleanup(osadapter.SetAdapter(a))
 
