@@ -8,9 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 
+	"nod/core/osadapter"
 	"nod/core/prompt"
 	"nod/core/protocol"
 	"nod/core/redact"
@@ -25,9 +25,9 @@ const MaxOutputBytes = 64 * 1024
 const maxCaptureBytes = 4 * 1024 * 1024
 
 // Run validates req, collects any values the request asked the core to
-// obtain through the prompt program, runs the command through /bin/sh and
-// returns the outcome with every secret value redacted. Invalid requests
-// never run; a cancelled, empty or failed prompt also never runs.
+// obtain through the prompt program, runs the command through the platform's
+// shell and returns the outcome with every secret value redacted. Invalid
+// requests never run; a cancelled, empty or failed prompt also never runs.
 func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	// values are everything that must never reach the agent: the
 	// adapter-supplied ones first, the collected ones as they arrive. fail
@@ -75,22 +75,28 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 		env = append(env, name+"="+value)
 	}
 
-	cleanup, extraEnv, err := prepareSudo(ctx, sudoPassword)
+	adapter := osadapter.Current()
+	cleanup, extraEnv, err := adapter.PrepareSudo(ctx, sudoPassword)
 	if err != nil {
 		return fail("could not prepare sudo: "+err.Error(), "", false)
 	}
 	defer cleanup()
 	env = append(env, extraEnv...)
 
+	argv, err := adapter.ShellArgv(req.Command)
+	if err != nil {
+		return fail(err.Error(), "", false)
+	}
 	out := &tailBuffer{limit: maxCaptureBytes}
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", req.Command)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = req.Cwd
 	cmd.Env = env
 	cmd.Stdin = nil // /dev/null: secrets never travel on the command's stdin
 	cmd.Stdout = out
 	cmd.Stderr = out
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	if err := adapter.ConfigureProcess(cmd); err != nil {
+		return fail(err.Error(), "", false)
+	}
 	cmd.WaitDelay = 2 * time.Second
 
 	runErr := cmd.Run()

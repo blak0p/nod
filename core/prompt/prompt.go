@@ -11,45 +11,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"time"
+
+	"nod/core/osadapter"
 )
 
 // EnvProgram names the prompt program to use. It is configured by the
 // environment, never by a request: an agent must not be able to choose an
 // arbitrary program. When unset, the core falls back to the first available
-// of defaultCandidates.
+// of the platform's default candidates.
 const EnvProgram = "NOD_ASKPASS_PROGRAM"
-
-// goos is the OS the default chain resolves for; tests pin it.
-var goos = runtime.GOOS
-
-// defaultCandidates is the fallback order when EnvProgram is unset, picked
-// by availability only: a cancel of the chosen program never falls through.
-// macOS uses its native dialog through osascript. Elsewhere pinentry comes
-// first, but only in a graphical session (its tty variants would need a
-// terminal the core does not have); then the desktop's own tool (kdialog on
-// KDE, zenity otherwise, each the other's fallback); then
-// systemd-ask-password. pkexec is deliberately absent: it authenticates
-// through polkit but never returns a secret to its caller, so it cannot
-// collect values.
-func defaultCandidates(goos string, getenv func(string) string) []string {
-	if goos == "darwin" {
-		return []string{"osascript"}
-	}
-	var out []string
-	if getenv("WAYLAND_DISPLAY") != "" || getenv("DISPLAY") != "" {
-		out = append(out, "pinentry")
-	}
-	if strings.Contains(strings.ToUpper(getenv("XDG_CURRENT_DESKTOP")), "KDE") {
-		out = append(out, "kdialog", "zenity")
-	} else {
-		out = append(out, "zenity", "kdialog")
-	}
-	return append(out, "systemd-ask-password")
-}
 
 // maxPromptValueBytes bounds one captured value; a program that prints more
 // is cut at the bound, never grown without limit.
@@ -69,7 +41,10 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 	if isPinentry(program) {
 		return collectPinentry(ctx, program, title, prompt)
 	}
-	cmd := newCommand(ctx, program, argvFor(program, title, prompt)...)
+	cmd, err := newCommand(ctx, program, argvFor(program, title, prompt)...)
+	if err != nil {
+		return "", err
+	}
 	cmd.Stdin = nil // /dev/null: the program never waits on input
 	out := &firstLine{}
 	cmd.Stdout = out
@@ -83,16 +58,17 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 	return value, nil
 }
 
-// newCommand prepares a prompt program in its own process group, so a
+// newCommand prepares a prompt program in its own process tree, so a
 // cancelled context kills it and anything it spawned. Its stderr is
 // discarded: the program's own errors never propagate.
-func newCommand(ctx context.Context, program string, args ...string) *exec.Cmd {
+func newCommand(ctx context.Context, program string, args ...string) (*exec.Cmd, error) {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Stderr = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	if err := osadapter.Current().ConfigureProcess(cmd); err != nil {
+		return nil, err
+	}
 	cmd.WaitDelay = 5 * time.Second
-	return cmd
+	return cmd, nil
 }
 
 // runPrompt runs cmd and maps a timeout, a non-zero exit or a signal to an
@@ -109,7 +85,7 @@ func runPrompt(ctx context.Context, program string, cmd *exec.Cmd) error {
 }
 
 // resolve finds the prompt program: EnvProgram when set, else the first
-// available of defaultCandidates.
+// available of the platform's default candidates.
 func resolve() (string, error) {
 	if p := os.Getenv(EnvProgram); p != "" {
 		if _, err := exec.LookPath(p); err != nil {
@@ -117,7 +93,11 @@ func resolve() (string, error) {
 		}
 		return p, nil
 	}
-	for _, name := range defaultCandidates(goos, os.Getenv) {
+	candidates, err := osadapter.Current().PromptCandidates(os.Getenv)
+	if err != nil {
+		return "", err
+	}
+	for _, name := range candidates {
 		if p, err := exec.LookPath(name); err == nil {
 			if name == "pinentry" && terminalOnlyPinentry(p) {
 				continue

@@ -1,0 +1,29 @@
+# os-agnostic-core — one core, one adapter per OS
+
+The nod core (`core/`) is Unix-only today: `/bin/sh -c`, process-group kill (`Setpgid`, `syscall.Kill`), a Unix-socket askpass + `sudo -A` shim, and a Linux/macOS prompt chain. Make the core OS-agnostic: it only detects the OS and delegates every OS-specific operation to that OS's adapter, so adding or fixing an OS means adding or fixing its adapter without touching the core.
+
+## Specs
+
+- S1 The core detects the platform once — `linux`, `darwin`, `windows`, `wsl` (Linux whose `/proc/sys/kernel/osrelease` contains `microsoft`, case-insensitive) — and selects one OS adapter. Every OS-specific operation goes through the adapter interface: run a command through the OS shell, kill the whole process tree on cancel/timeout, elevate (`sudo: true`), and open the native masked secret dialog. Outside the adapters, `core/` has no `runtime.GOOS` branches, no `syscall` process calls and no hardcoded shell paths. Adding an OS = adding one adapter file set + one detection case.
+- S2 Linux and macOS behaviour is unchanged (pure refactor for them): `/bin/sh -c`, process-group kill, `sudo -A` + `SUDO_ASKPASS` served over the Unix socket, and the native prompt chain of `odd/tasks/pi-rpc-mode.md` S7, S8, S9, S12, S13 (osascript on macOS; pinentry → kdialog/zenity → systemd-ask-password on Linux). All existing tests keep passing unchanged in meaning.
+- S3 The core builds and vets for `GOOS=linux`, `GOOS=darwin` and `GOOS=windows` (`go build ./...` and `go vet ./...` succeed for each); CI runs `go test ./...` on ubuntu, macOS and Windows runners.
+- S4 Windows shell: commands run through PowerShell — `pwsh` when it is on `PATH`, otherwise `powershell.exe` — with `-NoProfile -NonInteractive -Command <command>`. Cancel/timeout kills the whole process tree.
+- S5 Windows elevation (`sudo: true`): use the Windows 11 built-in `sudo` when it is on `PATH`; otherwise `gsudo` when it is on `PATH`; otherwise fail before running anything with a clear error naming both (`sudo` for Windows 11, `gsudo` for Windows 10) — the command is not run. No password is collected by nod on Windows: elevation is confirmed by the OS (UAC).
+- S6 Windows secret dialog: the native Windows credential dialog (PowerShell `Get-Credential` / CredUI) with a masked field, showing the title and the prompt text. The title and prompt are passed as data (arguments/environment), never interpolated into PowerShell source. Cancel → cancel (command not run, same error contract as `pi-rpc-mode.md` S13, naming the program); `NOD_ASKPASS_PROGRAM` still overrides the default.
+- S7 WSL: commands run as on Linux (`/bin/sh`, Linux `sudo -A`), but the secret dialog opens on the Windows desktop through `powershell.exe` interop with the S6 dialog; when `powershell.exe` is not reachable, fall back to the Linux chain (S2). `NOD_ASKPASS_PROGRAM` still overrides.
+- S8 Docs: `core/README.md` and the root `README.md` describe supported platforms (Linux, macOS, Windows, WSL), the per-OS shell, elevation and dialog, and how to add an OS adapter.
+
+## Tasks
+
+- T1 [S1,S2,S3] Introduce the OS-adapter seam in `core/` (interface + platform detection incl. WSL + unix adapter holding today's shell/kill/sudo/prompt-chain code, build-tagged so the package compiles for windows with a stub windows adapter that returns a clear "not supported yet" error); pure refactor for linux/darwin; tests for detection (injected osrelease reader) and that existing tests still pass; cross-build check for darwin/windows — subagent — done — commit: (this commit)
+- T2 [S4,S5,S6] Windows adapter: PowerShell shell, tree kill, sudo→gsudo elevation, Get-Credential dialog; unit tests with fakes (argv/env built, no interpolation, elevation selection and error) — subagent — pending — commit:
+- T3 [S7] WSL adapter: Linux run + Windows-side dialog via `powershell.exe`, fallback to Linux chain; tests with fakes — subagent — pending — commit:
+- T4 [S3] CI matrix: `core` job on ubuntu-latest, macos-latest, windows-latest (Risk item 5, own commit) — subagent — pending — commit:
+- T5 [S8] README docs — subagent — pending — commit:
+- T6 [S4-S7] manual test on real Windows / WSL / macOS where available — user — pending — commit:
+
+## Log
+
+- L1 (user, verbatim, Spanish): «que funcione en mac linux y win y lo de separarlo cada eso como si fuera un adaptador me gusta por si salen so o hay alguno que no funciona bien añadirlo rapido osea un nucleo que solo distinga entre so y diga ok este es win y lo mande al adaptador que es el que sabe de win». Platforms (multi-select answer): Linux, macOS, Windows and WSL.
+- L2 (user, verbatim): «perfe vamos con las tareas esas y despues primero hacemos qeu el nucleo sea agnostico de el sistema»
+- L3 (user decisions, 2026-12-08): Windows elevation — «sudo de win y para win 10 el otro es que no se cual es» → Win11 built-in `sudo`, then `gsudo` (Windows 10); Windows shell — PowerShell (pwsh or powershell.exe); Windows dialog — Get-Credential / CredUI; WSL dialog — on Windows via powershell.exe.

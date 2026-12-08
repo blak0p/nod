@@ -49,6 +49,12 @@ func readArgvLog(t *testing.T, log string) string {
 	return string(data)
 }
 
+// shellQuote single-quotes s for /bin/sh (the fake prompt programs are
+// shell scripts).
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func TestRunCollectsSecretInjectsItAndRedactsIt(t *testing.T) {
 	log := setFakePrompt(t, fakePromptOpts{value: "collected-tok-42"})
 	res := run(t, protocol.Request{

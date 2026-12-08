@@ -4,11 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"nod/core/osadapter"
 )
 
 // fakeBin creates a directory holding fake programs and makes it the whole
@@ -22,13 +23,10 @@ func fakeBin(t *testing.T) string {
 	return dir
 }
 
-// pinGOOS pins the OS the default chain resolves for, so the tests pass on
-// any host.
+// pinGOOS pins the platform the default chain resolves for, so the tests
+// pass on any host (S12: the seam lives in the OS adapter now).
 func pinGOOS(t *testing.T, os string) {
-	t.Helper()
-	old := goos
-	goos = os
-	t.Cleanup(func() { goos = old })
+	osadapter.PinForTest(t, osadapter.Platform(os))
 }
 
 // installArgvProgram installs a fake program that logs its name and argv (one
@@ -319,27 +317,6 @@ func TestCollectPinentryLongDescriptionIsCut(t *testing.T) {
 		}
 		if strings.HasPrefix(line, "SETDESC ") && !strings.HasSuffix(line, "… (truncated)") {
 			t.Fatalf("SETDESC not marked as truncated: %q", line[len(line)-40:])
-		}
-	}
-}
-
-// S7: macOS uses osascript; the chain elsewhere follows the session.
-func TestDefaultCandidates(t *testing.T) {
-	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
-	cases := []struct {
-		name string
-		goos string
-		env  map[string]string
-		want []string
-	}{
-		{"darwin", "darwin", map[string]string{"DISPLAY": ":0"}, []string{"osascript"}},
-		{"kde", "linux", map[string]string{"WAYLAND_DISPLAY": "w", "XDG_CURRENT_DESKTOP": "KDE"}, []string{"pinentry", "kdialog", "zenity", "systemd-ask-password"}},
-		{"gnome x11", "linux", map[string]string{"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, []string{"pinentry", "zenity", "kdialog", "systemd-ask-password"}},
-		{"headless", "linux", map[string]string{}, []string{"zenity", "kdialog", "systemd-ask-password"}},
-	}
-	for _, c := range cases {
-		if got := defaultCandidates(c.goos, env(c.env)); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: candidates = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
