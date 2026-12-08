@@ -42,7 +42,7 @@ func (nonCollectingAdapter) PromptCandidates(func(string) string) ([]string, err
 	return []string{"no-such-dialog"}, nil
 }
 
-func (nonCollectingAdapter) PromptArgv(string, string, string) ([]string, []string, bool) {
+func (nonCollectingAdapter) PromptArgv(string, string, string, func(string) string) ([]string, []string, bool) {
 	return nil, nil, false
 }
 

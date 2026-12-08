@@ -21,15 +21,32 @@ func windowsShellArgv(lookPath func(string) (string, error), command string) []s
 	return []string{program, "-NoProfile", "-NonInteractive", "-Command", command}
 }
 
+// windowsPromptCandidates returns the default dialog candidates: only
+// powershell.exe (S6 review advisory R3-001/R4). pwsh 7 renders
+// PromptForCredential as a console text prompt, not a GUI, so it is never a
+// default; an explicit NOD_ASKPASS_PROGRAM naming pwsh is still honoured as
+// the user's choice (the prompt package resolves it and windowsPromptArgv
+// still adapts it).
+func windowsPromptCandidates() []string {
+	return []string{"powershell.exe"}
+}
+
 // windowsTaskkillFailure reports a failed tree kill to the runner (L7): an
 // unelevated taskkill can be denied against an elevated command (nod never
 // invents elevation for the kill), so the failure must be visible. The
-// reason is taskkill's combined output, trimmed — never just its exit status.
-// When taskkill says the process is not found, the process already exited:
-// there is nothing left to stop, no failure is reported (failed=false) and
-// the message must not claim the command may still be running.
-func windowsTaskkillFailure(combined []byte, err error) (error, bool) {
-	if windowsTaskkillProcessGone(string(combined)) {
+// reason is taskkill's combined output, trimmed — never just its exit
+// status.
+//
+// The already-exited decision is made by taskkill's EXIT CODE, never by its
+// text (S4 review advisory R1-001/R3-002): localized Windows renders "not
+// found" in other languages, and a partial tree can mix an "Access is
+// denied" line with a not-found line — matching the English text would hide
+// the denial. Exit code 128 (process not found) alone means the process
+// already exited: there is nothing left to stop, no failure is reported
+// (failed=false) and the message must not claim the command may still be
+// running. Any other failure is a kill failure.
+func windowsTaskkillFailure(combined []byte, exitCode int, err error) (error, bool) {
+	if exitCode == windowsTaskkillProcessNotFound {
 		return nil, false
 	}
 	reason := strings.TrimSpace(string(combined))
@@ -39,12 +56,9 @@ func windowsTaskkillFailure(combined []byte, err error) (error, bool) {
 	return fmt.Errorf("taskkill: %s", reason), true
 }
 
-// windowsTaskkillProcessGone reports whether taskkill's output says the
-// process was already gone ("not found", case-insensitively): an already
-// exited process is a successful kill, not a failure.
-func windowsTaskkillProcessGone(combined string) bool {
-	return strings.Contains(strings.ToLower(combined), "not found")
-}
+// windowsTaskkillProcessNotFound is taskkill's exit code for "the process
+// was not found": an already exited process is a successful kill.
+const windowsTaskkillProcessNotFound = 128
 
 // errNoWindowsElevation fails a sudo request before anything runs when
 // neither elevation tool is installed. It names both tools and the Windows

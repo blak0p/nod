@@ -125,28 +125,53 @@ func TestWindowsPromptArgv(t *testing.T) {
 	}
 }
 
-// R1-001/R4-001/R3-windows-taskkill-elevated (L7): when taskkill fails, the
-// failure reported to the runner names taskkill and its reason — the trimmed
-// combined output, never just the exit status. When taskkill says the process
-// is not found, it already exited: nothing may still be running and no
-// failure is reported. Pure functions, tested on any host.
+// S6 review advisory (R3-001/R4): the default dialog candidates are only
+// powershell.exe. pwsh 7 renders PromptForCredential as a console text
+// prompt, not a GUI, so it is never a default; an explicit
+// NOD_ASKPASS_PROGRAM naming pwsh is still honoured (the prompt package
+// resolves it, and windowsPromptArgv still adapts it).
+func TestWindowsPromptCandidates(t *testing.T) {
+	if got := windowsPromptCandidates(); !reflect.DeepEqual(got, []string{"powershell.exe"}) {
+		t.Errorf("windowsPromptCandidates = %q, want exactly [powershell.exe]", got)
+	}
+}
+
+// R1-001/R3-002 (S4 review advisory): the already-exited decision is made
+// by taskkill's exit code, never by its text: localized Windows renders
+// "not found" in other languages, and a partial tree can mix an "Access is
+// denied" line with a not-found line. Exit code 128 (process not found)
+// alone means the process already exited; any other failure is a kill
+// failure whose reason is the trimmed combined output.
 func TestWindowsTaskkillFailure(t *testing.T) {
+	// Exit 128 with localized output: the process already exited, and the
+	// text must not decide.
+	localized := "ERROR: Der Prozess \"1234\" ist nicht gefunden.\r\n"
+	if err, failed := windowsTaskkillFailure([]byte(localized), 128, errors.New("exit status 128")); failed || err != nil {
+		t.Errorf("windowsTaskkillFailure(localized, exit 128) = %v, %v; want nil, false", err, failed)
+	}
+	// A partial tree with mixed output but exit 1: a kill failure whose
+	// reason is the trimmed combined output — the not-found line must not
+	// hide the denial.
+	mixed := "ERROR: Access is denied.\r\nERROR: The process \"5678\" not found.\r\n"
+	err, failed := windowsTaskkillFailure([]byte(mixed), 1, errors.New("exit status 1"))
+	if !failed || err == nil || err.Error() != "taskkill: ERROR: Access is denied.\r\nERROR: The process \"5678\" not found." {
+		t.Errorf("windowsTaskkillFailure(mixed, exit 1) = %v, %v; want the trimmed combined output as the reason", err, failed)
+	}
 	// A real failure: the reason is taskkill's combined output, trimmed.
-	err, failed := windowsTaskkillFailure([]byte("ERROR: Access is denied.\r\n"), errors.New("exit status 1"))
+	err, failed = windowsTaskkillFailure([]byte("ERROR: Access is denied.\r\n"), 1, errors.New("exit status 1"))
 	if !failed || err == nil || err.Error() != "taskkill: ERROR: Access is denied." {
 		t.Errorf("windowsTaskkillFailure = %v, %v; want \"taskkill: ERROR: Access is denied.\", true", err, failed)
 	}
-	// The process already exited: taskkill's "not found" is a success.
-	if err, failed := windowsTaskkillFailure([]byte("ERROR: The process \"1234\" not found."), errors.New("exit status 1")); failed || err != nil {
-		t.Errorf("windowsTaskkillFailure(not found) = %v, %v; want nil, false", err, failed)
-	}
-	if err, failed := windowsTaskkillFailure([]byte("ERROR: The process \"1234\" NOT FOUND."), errors.New("exit status 1")); failed || err != nil {
-		t.Errorf("windowsTaskkillFailure(NOT FOUND) = %v, %v; want nil, false (case-insensitive)", err, failed)
-	}
 	// No output at all: the reason falls back to the run error.
-	err, failed = windowsTaskkillFailure(nil, errors.New("exit status 1"))
+	err, failed = windowsTaskkillFailure(nil, 1, errors.New("exit status 1"))
 	if !failed || err == nil || err.Error() != "taskkill: exit status 1" {
 		t.Errorf("windowsTaskkillFailure(empty output) = %v, %v; want \"taskkill: exit status 1\", true", err, failed)
+	}
+	// A failure that is not an exit status (taskkill itself missing) still
+	// reports: exit code -1 is a kill failure.
+	err, failed = windowsTaskkillFailure(nil, -1, errors.New("exec: taskkill: executable file not found"))
+	if !failed || err == nil || err.Error() != "taskkill: exec: taskkill: executable file not found" {
+		t.Errorf("windowsTaskkillFailure(no exit code) = %v, %v; want a kill failure", err, failed)
 	}
 }
 

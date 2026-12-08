@@ -80,8 +80,10 @@ type Adapter interface {
 	// environment the platform's native dialog needs for the title and the
 	// prompt. ok is false when the program follows the generic contract the
 	// prompt package applies. The texts travel as data (environment), never
-	// inside a script source.
-	PromptArgv(program, title, prompt string) (argv []string, env []string, ok bool)
+	// inside a script source. env reads the environment (os.Getenv in
+	// production): WSL needs it to merge the prompt texts into WSLENV, so
+	// they reach the Windows dialog process.
+	PromptArgv(program, title, prompt string, getenv func(string) string) (argv []string, extraEnv []string, ok bool)
 }
 
 // osReleasePath is the kernel release used to tell WSL from plain Linux.
@@ -157,6 +159,6 @@ func (notSupportedAdapter) PromptCandidates(func(string) string) ([]string, erro
 	return nil, errNotSupported
 }
 
-func (notSupportedAdapter) PromptArgv(string, string, string) ([]string, []string, bool) {
+func (notSupportedAdapter) PromptArgv(string, string, string, func(string) string) ([]string, []string, bool) {
 	return nil, nil, false
 }

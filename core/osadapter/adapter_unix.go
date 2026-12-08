@@ -4,9 +4,17 @@ package osadapter
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
+)
+
+// wslLookPath and wslFileExists locate the Windows powershell.exe for the
+// WSL interop dialog (S7); tests replace them, production uses the real ones.
+var (
+	wslLookPath   = exec.LookPath
+	wslFileExists = func(path string) bool { _, err := os.Stat(path); return err == nil }
 )
 
 // unixAdapter serves linux, darwin and wsl: the behaviour the core has
@@ -17,9 +25,10 @@ type unixAdapter struct {
 }
 
 // AdapterFor returns the adapter for a detected platform. Every unix build
-// serves linux, darwin and wsl with the unix adapter (wsl behaves exactly
-// like linux until its Windows-side dialog lands); the windows platform is
-// not served here.
+// serves linux, darwin and wsl with the unix adapter; wsl runs everything as
+// linux but opens its secret dialog on the Windows desktop through
+// powershell.exe interop (S7), falling back to the Linux chain when
+// powershell.exe is not reachable. The windows platform is not served here.
 func AdapterFor(p Platform) Adapter {
 	if p == PlatformWindows {
 		return notSupportedAdapter{}
@@ -62,13 +71,28 @@ func (unixAdapter) Elevate(ctx context.Context, sudo bool, argv []string, passwo
 func (unixAdapter) CollectsSudoPassword() bool { return true }
 
 // PromptArgv: unix prompt programs follow the invocations the prompt
-// package knows; the adapter gives them no platform-specific treatment.
-func (unixAdapter) PromptArgv(string, string, string) ([]string, []string, bool) {
+// package knows; the adapter gives them no platform-specific treatment —
+// except on wsl, where a Windows PowerShell program is the S6 credential
+// dialog run through interop: its texts reach the Windows process only when
+// WSLENV lists them, so the command env carries the merged WSLENV entry too.
+func (a unixAdapter) PromptArgv(program, title, prompt string, getenv func(string) string) ([]string, []string, bool) {
+	if a.platform == PlatformWSL {
+		if argv, textEnv, ok := windowsPromptArgv(program, title, prompt); ok {
+			return argv, append(textEnv, wslDialogEnv(getenv)...), true
+		}
+	}
 	return nil, nil, false
 }
 
 // PromptCandidates returns the default native prompt chain of the platform.
+// On wsl the chain tries the Windows credential dialog first (S7): the
+// interop powershell.exe when it is reachable, else the Linux chain.
 func (a unixAdapter) PromptCandidates(env func(string) string) ([]string, error) {
+	if a.platform == PlatformWSL {
+		if program := wslPowerShellProgram(wslLookPath, wslFileExists); program != "" {
+			return []string{program}, nil
+		}
+	}
 	return defaultCandidates(a.platform, env), nil
 }
 

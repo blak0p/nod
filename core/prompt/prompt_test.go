@@ -415,7 +415,7 @@ func (invocationAdapter) PromptCandidates(func(string) string) ([]string, error)
 	return []string{"pwsh"}, nil
 }
 
-func (invocationAdapter) PromptArgv(program, title, prompt string) ([]string, []string, bool) {
+func (invocationAdapter) PromptArgv(program, title, prompt string, _ func(string) string) ([]string, []string, bool) {
 	return []string{program, "-NoProfile", "-Command", "dialog-script"},
 		[]string{"NOD_PROMPT_TITLE=" + title, "NOD_PROMPT_TEXT=" + prompt}, true
 }
@@ -485,7 +485,7 @@ func TestCollectAdapterEnvExtendsExistingEnv(t *testing.T) {
 // credential-dialog invocation: the osadapter Windows prompt argv builder.
 type windowsDialogAdapter struct{ invocationAdapter }
 
-func (windowsDialogAdapter) PromptArgv(program, title, prompt string) ([]string, []string, bool) {
+func (windowsDialogAdapter) PromptArgv(program, title, prompt string, _ func(string) string) ([]string, []string, bool) {
 	return osadapter.WindowsPromptArgv(program, title, prompt)
 }
 
@@ -538,6 +538,75 @@ func TestCollectWindowsDialogHostileTextStaysInEnv(t *testing.T) {
 	}
 	if _, err := os.Stat(pwned); err == nil {
 		t.Fatal("the hostile text created a file: command substitution ran")
+	}
+}
+
+// S7: on wsl the secret dialog opens on the Windows desktop through
+// powershell.exe interop: the fixed S6 invocation runs, the texts travel as
+// environment data, WSLENV carries the names to the Windows process (merged
+// into any existing value, never dropped) and the CRLF value Windows
+// prints is trimmed. The Linux chain stays as a fallback only.
+func TestCollectWSLUsesWindowsDialogViaPowershellInterop(t *testing.T) {
+	dir := fakeBin(t)
+	pinGOOS(t, "wsl")
+	graphical(t, "ubuntu:GNOME") // the Linux chain would be available too
+	log := filepath.Join(t.TempDir(), "log")
+	script := "#!/bin/sh\n" +
+		"for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> " + quote(log) + "; done\n" +
+		"printf 'title=%s\\n' \"$NOD_PROMPT_TITLE\" >> " + quote(log) + "\n" +
+		"printf 'text=%s\\n' \"$NOD_PROMPT_TEXT\" >> " + quote(log) + "\n" +
+		"printf 'wslenv=%s\\n' \"$WSLENV\" >> " + quote(log) + "\n" +
+		"printf 'wsl-secret\\r\\n'\n"
+	writeExec(t, filepath.Join(dir, "powershell.exe"), script)
+	// A Linux-chain program that must stay unused, and an existing WSLENV
+	// value that must survive the merge.
+	installArgvProgram(t, dir, "zenity", log, "fromzenity", 0)
+	t.Setenv("WSLENV", "FOO/u")
+
+	got, err := collect(t, "API_KEY", "Command:\necho hi")
+	if err != nil || got != "wsl-secret" {
+		t.Fatalf("Collect = %q, %v; want the CRLF value trimmed to %q", got, err, "wsl-secret")
+	}
+	l := readLog(t, log)
+	if strings.Contains(l, "fromzenity") {
+		t.Fatalf("the Windows dialog must win over the Linux chain, log:\n%s", l)
+	}
+	if !strings.Contains(l, "[-NoProfile]\n[-Command]\n[$ErrorActionPreference = 'Stop'") {
+		t.Errorf("the fixed S6 dialog script must run, log:\n%s", l)
+	}
+	if !strings.Contains(l, "title=API_KEY") || !strings.Contains(l, "text=Command:\necho hi") {
+		t.Errorf("the texts must travel as environment data, log:\n%s", l)
+	}
+	if !strings.Contains(l, "wslenv=FOO/u:NOD_PROMPT_TITLE:NOD_PROMPT_TEXT") {
+		t.Errorf("WSLENV must carry the prompt texts, keeping the existing entry, log:\n%s", l)
+	}
+}
+
+// S7: an explicit NOD_ASKPASS_PROGRAM still overrides the wsl chain, and it
+// keeps the generic contract (no Windows interop treatment).
+func TestCollectWSLExplicitProgramOverrides(t *testing.T) {
+	dir := fakeBin(t)
+	pinGOOS(t, "wsl")
+	graphical(t, "ubuntu:GNOME")
+	log := filepath.Join(t.TempDir(), "log")
+	installArgvProgram(t, dir, "powershell.exe", log, "frompowershell", 0)
+	custom := filepath.Join(dir, "custom-askpass")
+	writeExec(t, custom, "#!/bin/sh\n"+
+		"printf 'custom\\n' >> "+quote(log)+"\n"+
+		"for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> "+quote(log)+"; done\n"+
+		"printf 'custom-secret\\n'\n")
+	t.Setenv(EnvProgram, custom)
+
+	got, err := collect(t, "API_KEY", "text")
+	if err != nil || got != "custom-secret" {
+		t.Fatalf("Collect = %q, %v; want the explicit program's value", got, err)
+	}
+	l := readLog(t, log)
+	if strings.Contains(l, "frompowershell") {
+		t.Fatalf("the explicit program must override the wsl chain, log:\n%s", l)
+	}
+	if !strings.HasSuffix(l, "[API_KEY]\n[text]\n") {
+		t.Errorf("the explicit program keeps the generic argv contract, log:\n%s", l)
 	}
 }
 

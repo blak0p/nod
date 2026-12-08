@@ -43,7 +43,7 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 	}
 	args := argvFor(program, title, prompt)
 	var env []string
-	if argv, extraEnv, ok := osadapter.Current().PromptArgv(program, title, prompt); ok && len(argv) > 0 {
+	if argv, extraEnv, ok := osadapter.Current().PromptArgv(program, title, prompt, os.Getenv); ok && len(argv) > 0 {
 		// The platform gives the program a native invocation (the Windows
 		// credential dialog): the texts travel as environment data, never
 		// inside a script source.
@@ -57,11 +57,15 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 		// The adapter's entries extend any Env already set on the command
 		// (R3-prompt-env-override): they never replace it. With no Env set,
 		// the process inherits the environment, so os.Environ() is the base.
+		// An adapter entry whose name the base already carries replaces that
+		// entry: the merged environment list the adapter supplies for its
+		// native dialog must win over the inherited value, or the dialog
+		// process would never see the texts.
 		base := cmd.Env
 		if base == nil {
 			base = os.Environ()
 		}
-		cmd.Env = append(base, env...)
+		cmd.Env = mergeEnv(base, env)
 	}
 	cmd.Stdin = nil // /dev/null: the program never waits on input
 	out := &firstLine{}
@@ -74,6 +78,25 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 		return "", errors.New("prompt returned an empty value")
 	}
 	return value, nil
+}
+
+// mergeEnv appends extra to base, replacing any base entry whose name extra
+// also carries: the adapter's entries are authoritative for their names (the
+// merged environment list its native dialog supplies must win over the
+// inherited value), while every other base entry survives untouched.
+func mergeEnv(base, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+skip: // base entries the adapter replaces are dropped
+	for _, b := range base {
+		name, _, _ := strings.Cut(b, "=")
+		for _, e := range extra {
+			if en, _, _ := strings.Cut(e, "="); en == name {
+				continue skip
+			}
+		}
+		out = append(out, b)
+	}
+	return append(out, extra...)
 }
 
 // newCommand prepares a prompt program in its own process tree, so a

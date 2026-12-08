@@ -41,7 +41,7 @@ func (killFailAdapter) PromptCandidates(func(string) string) ([]string, error) {
 	return nil, nil
 }
 
-func (killFailAdapter) PromptArgv(string, string, string) ([]string, []string, bool) {
+func (killFailAdapter) PromptArgv(string, string, string, func(string) string) ([]string, []string, bool) {
 	return nil, nil, false
 }
 

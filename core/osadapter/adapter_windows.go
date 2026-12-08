@@ -4,6 +4,7 @@ package osadapter
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"strconv"
 )
@@ -41,8 +42,12 @@ func (windowsAdapter) ShellArgv(command string) ([]string, error) {
 // the failure is recorded and reported through the returned reporter, and
 // the runner appends it to the timeout/cancel outcome — the command may
 // still be running (R1-001/R4-001/R3-windows-taskkill-elevated, L7). When
-// taskkill says the process already exited, the kill is a success and
-// nothing is reported. Cancel itself returns nil: the failure travels only
+// taskkill's exit code says the process was not found (128), it already
+// exited and the kill is a success: nothing is reported. The decision is the
+// exit code, never taskkill's output text — localized Windows renders the
+// message in other languages, and a partial tree can mix an "Access is
+// denied" line with a not-found line (S4 review advisory R1-001/R3-002).
+// Cancel itself returns nil: the failure travels only
 // through the reporter, so the runner's message never carries a wrapped exec
 // error or a duplicate. The reporter is read after the command's Run returns,
 // which happens after Cancel completes (exec hands the result over a
@@ -54,7 +59,12 @@ func (windowsAdapter) ConfigureProcess(cmd *exec.Cmd) (func() error, error) {
 		if err == nil {
 			return nil
 		}
-		if fail, failed := windowsTaskkillFailure(out, err); failed {
+		exitCode := -1
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		}
+		if fail, failed := windowsTaskkillFailure(out, exitCode, err); failed {
 			killErr = fail
 		}
 		return nil
@@ -86,16 +96,18 @@ func (windowsAdapter) Elevate(_ context.Context, sudo bool, argv []string, _ str
 func (windowsAdapter) CollectsSudoPassword() bool { return false }
 
 // PromptCandidates returns the PowerShell programs that can show the native
-// credential dialog, in preference order. powershell.exe comes first: only
-// Windows PowerShell 5.1 (always present) shows the CredUI GUI; pwsh 7
-// renders PromptForCredential as a console text prompt.
+// credential dialog. powershell.exe is the only default candidate: Windows
+// PowerShell 5.1 (always present) shows the CredUI GUI, while pwsh 7 renders
+// PromptForCredential as a console text prompt (S6 review advisory
+// R3-001/R4); an explicit NOD_ASKPASS_PROGRAM naming pwsh is still honoured.
 func (windowsAdapter) PromptCandidates(func(string) string) ([]string, error) {
-	return []string{"powershell.exe", "pwsh"}, nil
+	return windowsPromptCandidates(), nil
 }
 
 // PromptArgv runs the native masked credential dialog through PowerShell
 // with the title and the prompt as environment data, never inside the
-// script source.
-func (windowsAdapter) PromptArgv(program, title, prompt string) ([]string, []string, bool) {
+// script source. getenv is unused here: Windows processes need no WSLENV
+// merge.
+func (windowsAdapter) PromptArgv(program, title, prompt string, _ func(string) string) ([]string, []string, bool) {
 	return windowsPromptArgv(program, title, prompt)
 }
