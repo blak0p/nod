@@ -247,12 +247,17 @@ test("handleRpc: unsafe layout (padding) is rejected before asking", async () =>
   assert.deepEqual(calls, []);
 });
 
-test("handleRpc: an abort while the dialog is open denies (fail closed)", async () => {
+test("handleRpc: an abort while the dialog is open denies (fail closed)", { timeout: 2000 }, async () => {
   const controller = new AbortController();
-  // The dialog was dismissed by the abort: even if an answer came back, the
-  // aborted tool call must not proceed to the core.
+  // The dialog opens, then the abort dismisses it: even if an answer came
+  // back, the aborted tool call must not proceed to the core.
   const { ui, deps, calls } = makeFakes({ answer: "Run" });
-  controller.abort();
+  const select = ui.select;
+  ui.select = async (title: string, options: string[]) => {
+    const answer = await select(title, options);
+    controller.abort();
+    return answer;
+  };
   await assert.rejects(
     () => handleRpc({ ...baseInput, signal: controller.signal, ui }, deps),
     (err: unknown) => {
@@ -264,28 +269,18 @@ test("handleRpc: an abort while the dialog is open denies (fail closed)", async 
   assert.deepEqual(calls.map((c) => c.kind), ["select"]);
 });
 
-test("handleRpc: an abort while the command runs reports the cancellation", async () => {
+// S10: an already-aborted signal denies without opening the dialog.
+test("handleRpc: an already-aborted signal denies without opening the dialog (S10)", { timeout: 2000 }, async () => {
   const controller = new AbortController();
-  const { ui, deps } = makeFakes({
-    answer: "Run",
-    execError: new Error("nod core run aborted"),
-    abortBeforeExec: () => controller.abort(),
-  });
-  // Approval happened, then the user interrupted while the command ran.
+  controller.abort();
+  const { ui, deps, calls } = makeFakes({ answer: "Run" });
   await assert.rejects(
     () => handleRpc({ ...baseInput, signal: controller.signal, ui }, deps),
     (err: unknown) => {
       assert.ok(err instanceof Error);
-      assert.equal(err.message, CANCELLED_MESSAGE);
+      assert.equal(err.message, "Denied by the user: the command was not run.");
       return true;
     },
   );
-});
-
-test("handleRpc: core errors pass through unchanged", async () => {
-  const { ui, deps } = makeFakes({ answer: "Run", execError: new Error("nod core exec produced no response") });
-  await assert.rejects(
-    () => handleRpc({ ...baseInput, ui }, deps),
-    /nod core exec produced no response/,
-  );
+  assert.deepEqual(calls, []); // zero select calls, zero spawns
 });

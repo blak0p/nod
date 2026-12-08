@@ -66,6 +66,8 @@ function selectWithAbort(
   options: string[],
   signal?: AbortSignal,
 ): Promise<string | undefined> {
+  // S10: an already-aborted call never opens the dialog.
+  if (signal?.aborted) return Promise.reject(new Error(DENIED_MESSAGE));
   const selectPromise = ui.select(title, options, signal ? { signal } : undefined);
   if (!signal) return selectPromise;
   return new Promise((resolve, reject) => {
