@@ -127,12 +127,58 @@ persisted in the session transcript and model-visible.
     U+FEFF), lone surrogates (`Cs`), private use (`Co`), unassigned (`Cn`),
     line/paragraph separators U+2028/U+2029 (`Zl`/`Zp`), invisible fillers
     (U+034F, U+115F–U+1160, U+17B4–U+17B5, U+2800, U+3164, U+FFA0) and
-    variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF);
-  - the approval end-marker text (any `(--- end of command,` prefix);
-  - layout padding: a run of more than 3 consecutive lines with no alphanumeric
-    character (blank, whitespace-only, or comment/punctuation-only — e.g. only
-    `#`, `;`, dots or spaces), or a single line of more than 200 whitespace
-    characters. Occasional comment lines in a normal script are fine.
+    variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF).
+    **Note:** the `Cn` (unassigned) classification depends on the Node/ICU
+    Unicode version — a code point that is unassigned in one version can be
+    assigned (and then no longer refused) in a newer one.
+  - **with one deliberate exception for visible text** (T7): ZWJ (U+200D),
+    ZWNJ (U+200C) and VS16 (U+FE0F) are allowed only when they are part of
+    visible content. The emoji context is the real Unicode
+    **Extended_Pictographic** property (not a hand-rolled range, so circled
+    letters, arrows and keycap bases do not count): ZWJ between two
+    Extended_Pictographic characters (👨‍💻, 👨‍👩‍👦; the side before it may carry a
+    VS16, e.g. ❤️‍🔥), VS16 directly after an Extended_Pictographic base (❤️).
+    **ZWNJ is narrower** (verifier finding F1): it is allowed only between
+    two letters of scripts that actually use it — Arabic/Persian/Urdu and the
+    Indic scripts — because a ZWNJ between Latin/ASCII letters changes the
+    word (`exa<ZWNJ>mple.com` is not `example.com`, `$HO<ZWNJ>ME` is not
+    `$HOME`); ZWNJ with a Latin neighbour is refused. Isolated, leading,
+    repeated, or whitespace/punctuation-adjacent occurrences stay rejected
+    (they can hide or reflow content), and keycap bases (digits, `#`, `*`)
+    are deliberately not accepted as emoji neighbours — such sequences are
+    refused (fail closed). As with `Cn`, the Extended_Pictographic
+    classification depends on the Node/ICU Unicode version.
+  - the approval end-marker text (any `(--- end of command,` prefix). The
+    comparison runs after **NFKC normalization plus Unicode hyphen/dash
+    lookalike folding** (U+2010–U+2015, U+2212, and U+FE58/U+FE63/U+FF0D
+    which NFKC folds to `-`), so a marker written with lookalike hyphens or
+    fullwidth parentheses/comma is refused too. The lookalikes themselves are
+    legitimate punctuation elsewhere and stay allowed.
+  - layout padding (T7 rules, verifier finding F2 restores the original
+    invariant): **any line with no alphanumeric character** (letter or digit)
+    counts toward a run of consecutive no-alphanumeric lines, and a run
+    longer than 3 is rejected — blank lines, whitespace-only lines (tabs
+    count), comment-only lines, and `:`/`-`/`//`/`\`/`*`/`{`-style
+    punctuation-only lines all count. The one exception: **pure closer lines**
+    (optional leading whitespace, then only `)` `]` `}` with an optional
+    trailing `;` or `,`, and no trailing whitespace beyond normal spaces/tabs
+    — e.g. `}`, `});`, `})  `, `\t}`) may extend the run up to a **hard cap of
+    8 consecutive no-alphanumeric lines**, so heredoc and nested-JSON closer
+    stacks pass while unbounded bracket or punctuation padding does not (a
+    9th consecutive closer is rejected; a blank/filler line inside an
+    extended run neither resets nor extends it). Exactly **one trailing empty
+    line** (the final "" after a terminating newline) is ignored when
+    counting runs, so a closer stack followed by a final newline is not
+    padding — two trailing empty lines still count. Block keywords `fi`/`done`/
+    `esac` contain alphanumerics and reset the run anyway. Additionally
+    rejected: a line with more than 200 **total** whitespace characters (not
+    only consecutive) **when the whitespace also dominates the line** — more
+    than half of its characters (a line of 100 × (40 spaces + `;`) carries
+    4000 whitespace chars and is rejected; a `git add` line with 250 file
+    names has ~250 spaces among ~1800 non-whitespace chars and stays
+    allowed), and a run of more than **40 consecutive whitespace characters
+    inside a line with visible content** (it would push text off the line).
+    Occasional comment lines in a normal script are fine.
 
   Newline and tab stay allowed, and visible spaces (U+00A0, U+2003, U+202F,
   U+3000) are not rejected. The error names the character class and code point
@@ -204,4 +250,14 @@ warning), request shape (names/flags only), result shaping, redaction
 pass-through, timeout handling and clamp/floor notes, core location, input
 validation (control/bidi characters, marker spoofing, blank-line padding),
 abnormal-exit diagnostics, gating hooks failing closed on a thrown internal
-step, and NOD_BIN-independent tests.
+step, and NOD_BIN-independent tests. T7 additions: closer stacks up to the
+8-line cap pass while blank/comment/punctuation padding runs and unbounded
+bracket stacks stay rejected, ZWJ/VS16 allowed only in Extended_Pictographic
+contexts and ZWNJ only between letters of scripts that use it (Latin/ZWNJ
+forms rejected with an exact message), inline whitespace runs > 40 rejected
+(40 allowed), per-line total whitespace > 200 with > 50% whitespace share
+rejected (long content lines like `git add` × 250 files allowed), one
+trailing empty line ignored for closer stacks, tab-only lines count toward
+the padding run, and hyphen-lookalike / fullwidth end-marker spoofs
+refused after normalization — every rejected case asserts zero `$.ui.ask` and
+zero `$.process.run` calls.

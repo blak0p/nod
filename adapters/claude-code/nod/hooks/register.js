@@ -32,6 +32,15 @@
 // command. Long runs of blank lines (which would push the real end out of
 // view) are rejected too — the decision is reject, not collapse, so the
 // approved bytes and the run bytes stay identical.
+//
+// T7 tuning (advisories R3-padding-false-positive, R3-legit-format-chars,
+// R1-001 / R1-inline-padding): the padding rule no longer counts lines of
+// closing brackets or block keywords (`}`, `)`, `};`, `fi`, `done`), so
+// heredocs and nested structures pass; ZWJ/ZWNJ/VS16 are allowed when they
+// are part of visible text (emoji sequences, letter-to-letter); inline
+// whitespace runs inside a line with content, tab-only lines and Unicode
+// hyphen lookalike end markers (compared after NFKC + lookalike
+// normalization) are refused.
 
 export const TOOL_NAME = "nod_run";
 // Full tool name: mcp__<plugin name>__<registered name>.
@@ -79,7 +88,7 @@ const GATING_CALL_FALLBACK_ERROR =
 
 const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-// T6 R1-001 (fail-closed input rules, decided and documented):
+// T6 R1-001 + T7 (fail-closed input rules, decided and documented):
 //  - Terminal control characters: C0 except \n and \t (so ESC, CR, backspace,
 //    NUL, ...), DEL (U+007F) and C1 (U+0080–U+009F) are refused — they can
 //    make the approved rendering differ from what runs.
@@ -91,18 +100,81 @@ const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 //    plus explicit ranges for invisible fillers that are not Cf (U+034F,
 //    U+115F–U+1160, U+17B4–U+17B5, U+2800, U+3164, U+FFA0) and variation
 //    selectors (U+FE00–U+FE0F, U+E0100–U+E01EF). \n and \t stay allowed;
-//    visible spaces (U+00A0, U+2003, U+202F, U+3000) stay allowed.
-//  - Padding runs: more than 3 consecutive lines containing NO alphanumeric
-//    character (blank, whitespace-only, or comment/punctuation-only) are
-//    refused, and any single line of more than 200 whitespace characters —
-//    not collapsed, because collapsing would make the approved bytes differ
-//    from the run bytes; they are a trick to push the real end of the command
-//    out of view. Occasional comment lines in a normal script are fine.
-//  - The exact end-of-command marker text may not appear inside a command
-//    (any "(--- end of command," prefix is refused).
+//    visible spaces (U+00A0, U+2003, U+202F, U+3000) stay allowed. Note:
+//    \p{Cn} (unassigned) classification depends on the Node/ICU Unicode
+//    version — a code point unassigned today can become assigned later.
+//  - T7 (R3-legit-format-chars): ZWJ (U+200D), ZWNJ (U+200C) and VS16
+//    (U+FE0F) are allowed ONLY inside visible text — ZWJ between two
+//    Extended_Pictographic characters (the previous side may carry a VS16,
+//    e.g. ❤️‍🔥), VS16 directly after an Extended_Pictographic base. ZWNJ is
+//    narrower still (T7-verify F1): only between two letters of scripts
+//    that actually use ZWNJ (Arabic/Persian/Urdu and the Indic scripts) —
+//    ZWNJ between Latin/ASCII letters is refused, because it changes the
+//    word (an $HO<ZWNJ>ME variable is not $HOME). Isolated, leading, repeated, or
+//    whitespace/punctuation-adjacent occurrences stay refused (they can hide
+//    or reflow content). Keycap bases (digits, `#`, `*`) are deliberately
+//    NOT accepted as VS16/ZWJ neighbours — fail closed.
+//  - Padding runs (T7-verify F2 restores the L11 invariant): ANY line with
+//    no alphanumeric character (letter or digit) counts toward a run of
+//    consecutive no-alphanumeric lines, and a run longer than 3 is refused —
+//    EXCEPT that pure closer lines (optional leading whitespace, then only
+//    `)` `]` `}` with an optional trailing `;` or `,`, and no trailing
+//    whitespace beyond normal) may extend the run up to a hard cap of 8
+//    consecutive no-alphanumeric lines (T7 R3-padding-false-positive: heredoc
+//    and nested-JSON closer stacks pass; `fi`/`done` contain alphanumerics
+//    and reset the run anyway). Blank/filler lines inside an extended run
+//    never reset it and never extend it — only closers do. Exactly one
+//    trailing empty line (the final "" after a terminating newline) is
+//    ignored when counting runs (T7-verify2 A1); two trailing empty lines
+//    still count. Additionally refused: a line with MORE THAN 200 TOTAL
+//    whitespace characters only when whitespace also dominates the line
+//    (> 50% of its characters, T7-verify2 A3 — a `git add` line with 250
+//    file names is ~250 spaces of ~1800 chars and stays allowed), and a run
+//    of more than 40 whitespace characters inside a line WITH visible
+//    content (T7 R1-inline-padding — it pushes text off-screen) — not
+//    collapsed, because collapsing would make the approved bytes differ from
+//    the run bytes.
+//  - The end-of-command marker text may not appear inside a command (any
+//    "(--- end of command," prefix is refused). T7 (R1-001): the comparison
+//    runs after NFKC normalization and replacing Unicode hyphen/dash
+//    lookalikes (U+2010–U+2015, U+2212; U+FE58/U+FE63/U+FF0D also fold to
+//    `-` under NFKC), so a lookalike marker is refused too. Lookalikes
+//    themselves are legitimate punctuation elsewhere and stay allowed.
 // Errors name the character class and the code point, never the command.
 const MAX_CONSECUTIVE_PADDING_LINES = 3;
+// T7-verify F2: pure closers may extend a no-alphanumeric run beyond 3, but
+// never past this hard cap of consecutive no-alphanumeric lines.
+const MAX_PADDING_RUN_WITH_CLOSERS = 8;
 const MAX_WHITESPACE_LINE_CHARS = 200;
+// T7 (R1-inline-padding): consecutive-whitespace runs inside a line with
+// visible content (a whitespace-only line is exempt here: it counts toward
+// the padding run and the per-line total-whitespace rule covers it).
+const MAX_INLINE_WHITESPACE_RUN = 40;
+const INLINE_WHITESPACE_RUN_RE = new RegExp(`\\s{${MAX_INLINE_WHITESPACE_RUN + 1},}`);
+// L11 invariant (restored by T7-verify F2): a line counts toward the padding
+// run when it holds no letter and no digit.
+const ALNUM_RE = /[\p{L}\p{N}]/u;
+// T7-verify F2: a PURE closer line — optional leading whitespace, then only
+// `)` `]` `}` (one or more), an optional trailing `;` or `,`, and no trailing
+// whitespace beyond normal spaces/tabs. Such lines may extend a
+// no-alphanumeric run up to MAX_PADDING_RUN_WITH_CLOSERS.
+const CLOSER_LINE_RE = /^[ \t]*[)\]}]+[;,]?[ \t]*$/;
+// T7 (R3-legit-format-chars): the three format characters allowed inside
+// visible text under strict context rules (see the rule block above).
+const ZWNJ_CP = 0x200c;
+const ZWJ_CP = 0x200d;
+const VS16_CP = 0xfe0f;
+// T7-verify F1: the scripts that actually use ZWNJ in visible text — Arabic
+// script (incl. Persian/Urdu presentation forms) and the main Indic scripts.
+// ZWNJ between Latin/ASCII letters is refused: it changes the word.
+const ZWNJ_SCRIPT_RE =
+  /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0A80-\u0AFF\u0B00-\u0B7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u0D80-\u0DFF]/u;
+// Emoji context for ZWJ/VS16 (T7-verify advisory): the real Unicode
+// Extended_Pictographic property — not a hand-rolled range, so circled
+// letters, arrows and keycap bases do not count as emoji. (©/® are part of
+// Extended_Pictographic by definition; like \p{Cn}, this classification
+// depends on the Node/ICU Unicode version.)
+const EMOJI_CP_RE = /\p{Extended_Pictographic}/u;
 
 // Per-code-point Unicode-property refusals, in check order.
 const UNSAFE_CLASS_TESTS = [
@@ -116,10 +188,6 @@ const UNSAFE_CLASS_TESTS = [
 // nothing (or as a space): Hangul/braille/Khmer fillers and VS1–VS256.
 const INVISIBLE_FILLER_RE =
   /[\u034F\u115F\u1160\u17B4\u17B5\u2800\u3164\uFFA0\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]/u;
-// A line counts as padding material when it holds no letter and no digit
-// (blank, whitespace-only, or comment/punctuation-only).
-const ALNUM_RE = /[\p{L}\p{N}]/u;
-
 function controlCharClass(cp) {
   if (cp === 0x001b) return "ESC";
   if (cp === 0x000d) return "carriage return (CR)";
@@ -134,6 +202,27 @@ function hex4(cp) {
   return cp.toString(16).toUpperCase().padStart(4, "0");
 }
 
+function isEmojiCp(cp) {
+  return EMOJI_CP_RE.test(String.fromCodePoint(cp));
+}
+
+function isLetterCp(cp) {
+  return /\p{L}/u.test(String.fromCodePoint(cp));
+}
+
+/**
+ * T7: the code point before index i is an emoji base, possibly rendered with
+ * an emoji-presentation selector (❤️‍🔥: U+2764 U+FE0F U+200D ...), so a ZWJ
+ * after VS16 still counts as an emoji-to-emoji context. A raw VS16 or ZWJ
+ * neighbour never does (repeats stay refused).
+ */
+function prevIsEmojiOrEmojiPresentation(cps, i) {
+  if (i <= 0) return false;
+  const prev = cps[i - 1];
+  if (isEmojiCp(prev)) return true;
+  return prev === VS16_CP && i >= 2 && isEmojiCp(cps[i - 2]);
+}
+
 /**
  * Reject a command that could render differently in the approval dialog than
  * it runs, or that carries invisible/bidi/format Unicode. Returns an error
@@ -141,20 +230,49 @@ function hex4(cp) {
  * when the command is clean. The message NEVER contains the command text.
  */
 export function findUnsafeCommandChar(command) {
-  for (const ch of command) {
-    const cp = ch.codePointAt(0);
+  const cps = [...command].map((ch) => ch.codePointAt(0));
+  for (let i = 0; i < cps.length; i++) {
+    const cp = cps[i];
+    const prev = i > 0 ? cps[i - 1] : null;
+    const next = i < cps.length - 1 ? cps[i + 1] : null;
     if (cp === 0x000a || cp === 0x0009) continue; // \n and \t stay allowed
+    // T7 (R3-legit-format-chars): ZWJ/ZWNJ/VS16 are allowed only inside
+    // visible text; every other occurrence stays refused (fail closed).
+    if (cp === ZWJ_CP) {
+      if (next !== null && isEmojiCp(next) && prevIsEmojiOrEmojiPresentation(cps, i)) continue;
+      return `invalid input: command contains ZWJ (U+${hex4(cp)}) outside an emoji-to-emoji context; invisible and bidi characters are not allowed`;
+    }
+    if (cp === ZWNJ_CP) {
+      // T7-verify F1: only letters of scripts that use ZWNJ (Arabic/Persian,
+      // Indic) — a ZWNJ between Latin/ASCII letters changes the word and is
+      // refused even though both neighbours are letters.
+      if (
+        prev !== null &&
+        next !== null &&
+        isLetterCp(prev) &&
+        isLetterCp(next) &&
+        ZWNJ_SCRIPT_RE.test(String.fromCodePoint(prev)) &&
+        ZWNJ_SCRIPT_RE.test(String.fromCodePoint(next))
+      ) {
+        continue;
+      }
+      return `invalid input: command contains ZWNJ (U+${hex4(cp)}) outside a letter-to-letter context in scripts that use ZWNJ; invisible and bidi characters are not allowed`;
+    }
+    if (cp === VS16_CP) {
+      if (prev !== null && isEmojiCp(prev)) continue;
+      return `invalid input: command contains VS16 (U+${hex4(cp)}) without a preceding emoji base; invisible and bidi characters are not allowed`;
+    }
     if (cp <= 0x1f || cp === 0x007f || (cp >= 0x0080 && cp <= 0x009f)) {
       return `invalid input: command contains ${controlCharClass(cp)} (U+${hex4(cp)}); terminal control characters are not allowed`;
     }
     if (cp >= 0xd800 && cp <= 0xdfff) {
       return `invalid input: command contains a lone surrogate (U+${hex4(cp)}); invisible and bidi characters are not allowed`;
     }
-    if (INVISIBLE_FILLER_RE.test(ch)) {
+    if (INVISIBLE_FILLER_RE.test(String.fromCodePoint(cp))) {
       return `invalid input: command contains an invisible filler or variation selector (U+${hex4(cp)}); invisible and bidi characters are not allowed`;
     }
     for (const [re, label] of UNSAFE_CLASS_TESTS) {
-      if (re.test(ch)) {
+      if (re.test(String.fromCodePoint(cp))) {
         return `invalid input: command contains ${label} (U+${hex4(cp)}); invisible and bidi characters are not allowed`;
       }
     }
@@ -162,23 +280,63 @@ export function findUnsafeCommandChar(command) {
   return null;
 }
 
+// T7 (R1-001): Unicode hyphen/dash lookalikes that could imitate the end
+// marker. NFKC already folds U+FE58/U+FE63/U+FF0D to `-`; the rest are
+// replaced explicitly before the marker comparison.
+const HYPHEN_LOOKALIKE_RE = /[\u2010-\u2015\u2212]/g;
+
 /**
  * Refuse commands whose layout could push the real end of the command out of
- * view (runs of blank/comment-only/punctuation-only lines, one huge whitespace
- * line) or forge the approval end marker.
+ * view (runs of blank/comment-only/separator-only lines, inline whitespace
+ * runs, one huge whitespace line) or forge the approval end marker — the
+ * marker check compares after NFKC + hyphen-lookalike normalization, so a
+ * lookalike marker is refused too (T7).
  */
 export function findUnsafeCommandLayout(command) {
-  if (command.includes(END_MARKER_PREFIX)) {
+  const normalized = command.normalize("NFKC").replace(HYPHEN_LOOKALIKE_RE, "-");
+  if (normalized.includes(END_MARKER_PREFIX)) {
     return "invalid input: command contains the approval end-of-command marker text; it is not allowed";
   }
+  const lines = command.split("\n");
+  // T7-verify2 A1: a command ending with a terminating newline carries one
+  // trailing empty line that is not content — ignore exactly it when
+  // counting runs, so a closer stack followed by a final newline is not
+  // padding. Two trailing empty lines still count (only one is dropped).
+  if (lines[lines.length - 1] === "") lines.pop();
   let run = 0;
-  for (const line of command.split("\n")) {
-    if (line.trim() === "" && line.length > MAX_WHITESPACE_LINE_CHARS) {
+  for (const line of lines) {
+    const trimmed = line.trim();
+    // T7 (R1-inline-padding): a whitespace run inside a line WITH visible
+    // content pushes text off-screen within the line. Whitespace-only lines
+    // are exempt here (they count toward the padding run below).
+    if (trimmed !== "" && INLINE_WHITESPACE_RUN_RE.test(line)) {
+      return `invalid input: command contains a run of more than ${MAX_INLINE_WHITESPACE_RUN} whitespace characters inside a line with visible content; inline whitespace padding is not allowed`;
+    }
+    // T7-verify F2 + A3: the TOTAL whitespace of a line is capped, not just
+    // consecutive runs — but only when the whitespace also DOMINATES the
+    // line (> 50% of its characters). A line of 40-space + `;` groups never
+    // trips the inline rule but carries thousands of whitespace chars and is
+    // whitespace-dominated; a `git add` line with 250 file names has ~250
+    // spaces among ~1800 non-whitespace chars and stays allowed.
+    const whitespaceCount = (line.match(/\s/g) || []).length;
+    if (whitespaceCount > MAX_WHITESPACE_LINE_CHARS && whitespaceCount * 2 > line.length) {
       return `invalid input: command contains a single line of more than ${MAX_WHITESPACE_LINE_CHARS} whitespace characters; whitespace padding is not allowed`;
     }
+    // T7-verify F2 (L11 invariant restored): ANY line with no alphanumeric
+    // character counts toward a run of consecutive no-alphanumeric lines.
+    // A run longer than 3 is refused, EXCEPT that pure closer lines (`)`,
+    // `]`, `}`, optional leading/trailing spaces/tabs and trailing `;`/`,`,
+    // e.g. `\t}`, `});`, `})  `) may extend it up to the hard cap — so
+    // heredoc/nested-JSON closer stacks pass while unbounded bracket or
+    // punctuation padding does not. Blank/filler lines inside an extended
+    // run neither reset nor extend it. `fi`/`done` hold alphanumerics and
+    // reset the run anyway.
     if (!ALNUM_RE.test(line)) {
       run += 1;
-      if (run > MAX_CONSECUTIVE_PADDING_LINES) {
+      if (run > MAX_PADDING_RUN_WITH_CLOSERS) {
+        return `invalid input: command contains a run of more than ${MAX_PADDING_RUN_WITH_CLOSERS} consecutive lines; padding is not allowed`;
+      }
+      if (run > MAX_CONSECUTIVE_PADDING_LINES && !CLOSER_LINE_RE.test(line)) {
         return `invalid input: command contains a run of more than ${MAX_CONSECUTIVE_PADDING_LINES} blank or comment-only lines; blank-line padding is not allowed`;
       }
     } else {
