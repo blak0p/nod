@@ -881,3 +881,328 @@ test("a throwing internal step yields ask for tool.check and deny for tool.call,
   assert.deepEqual(calls.ask, [], "a throwing internal step spawns nothing and asks nothing");
   assert.deepEqual(calls.run, []);
 });
+// ---------------------------------------------------------------------------
+// T7 (R3-padding-false-positive) — closing-bracket/keyword stacks are not padding
+
+test("T7: stacks of }, ), };, fi, done lines are NOT padding and reach the approval dialog", async () => {
+  const cases = [
+    // Deeply nested JSON in a heredoc: four consecutive closing-brace lines.
+    ["cat <<'EOF' > cfg.json", "{", '  "a": {', '    "b": {', '      "c": {', '        "d": 1', "      }", "    }", "  }", "}", "EOF"].join("\n"),
+    // JS object literal: closing-brace + `};` stack.
+    ["cat <<'JS' > x.js", "module.exports = {", "  a: {", "    b: {", "      c: {", "        d: 1", "      }", "    }", "  }", "};", "JS"].join("\n"),
+    // Shell function closers: nested `do`/`done` stacks ending in `}`.
+    ["f() {", "  for i in 1 2; do", "    while true; do", "      echo go", "    done", "  done", "}"].join("\n"),
+    // The literal stack named in the advisory.
+    ["}", ")", "};", "fi", "done"].join("\n"),
+  ];
+  for (const command of cases) {
+    const { $, calls } = makeFake({ askAnswer: "Deny" });
+    const res = payload(await handleNodRun($, { command }));
+    assert.match(res.error, /denied/i, "the bracket/keyword stack reaches the approval step");
+    assert.equal(calls.ask.length, 1, "one approval dialog for the stack");
+  }
+});
+
+test("T7: bracket lines next to a real padding run are still rejected", async () => {
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodRun($, { command: "echo a\n}\n\n\n\n\n\nfi" }));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /blank|padding/i);
+  assert.deepEqual(calls.ask, [], "no approval dialog");
+  assert.deepEqual(calls.run, [], "nothing spawned");
+});
+
+// ---------------------------------------------------------------------------
+// T7 (R3-legit-format-chars) — ZWJ/ZWNJ/VS16 in legitimate visible text
+
+test("T7: ZWJ between emoji, VS16 after an emoji base and ZWNJ between letters are allowed", async () => {
+  const allowed = [
+    ["ZWJ between two emoji (person + laptop)", "echo \u{1F468}\u{200D}\u{1F4BB}"],
+    ["ZWJ family sequence", "echo \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F466}"],
+    ["VS16 after an emoji base (heart)", "echo \u{2764}\u{FE0F}"],
+    ["VS16 + ZWJ + emoji (heart fire)", "echo \u{2764}\u{FE0F}\u{200D}\u{1F525}"],
+    // T7-verify F1: ZWNJ is allowed only between letters of scripts that use
+    // it (Arabic/Persian, Indic) — never between Latin/ASCII letters.
+    ["ZWNJ between Arabic-script letters", "echo \u0627\u200C\u0628"],
+    ["ZWNJ between Devanagari letters", "echo \u0915\u200C\u0937"],
+  ];
+  for (const [label, command] of allowed) {
+    const { $, calls } = makeFake({ askAnswer: "Deny" });
+    const res = payload(await handleNodRun($, { command }));
+    assert.match(res.error, /denied/i, `${label}: reaches the approval step`);
+    assert.equal(calls.ask.length, 1, `${label}: one approval dialog`);
+  }
+});
+
+test("T7: isolated/leading/repeated ZWJ/ZWNJ/VS16 and whitespace/punctuation neighbours are rejected", async () => {
+  const rejected = [
+    ["leading ZWJ", "\u200D echo hi"],
+    ["ZWJ before whitespace", "echo \u{1F468}\u200D x"],
+    ["ZWJ between a letter and an emoji", "echo a\u200D\u{1F468}"],
+    ["repeated ZWJ", "echo \u{1F468}\u200D\u200D\u{1F4BB}"],
+    ["leading ZWNJ", "\u200C echo hi"],
+    ["ZWNJ next to punctuation", "echo a\u200C,b"],
+    ["repeated ZWNJ", "echo a\u200C\u200Cb"],
+    ["VS16 without an emoji base", "echo a\uFE0Fb"],
+    ["leading VS16", "\uFE0F echo hi"],
+    ["VS16 after whitespace", "echo \uFE0Fx"],
+  ];
+  for (const [label, command] of rejected) {
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command }));
+    assert.equal(res.ok, false, `${label} is rejected`);
+    assert.match(res.error, /invalid input/, `${label}: a clear invalid-input error`);
+    assert.deepEqual(calls.ask, [], `${label}: no approval dialog`);
+    assert.deepEqual(calls.run, [], `${label}: nothing spawned`);
+    assert.ok(!res.error.includes(command), `${label}: the error never echoes the command`);
+  }
+});
+
+test("T7: the format-character rejections are exact and name the code point", async () => {
+  const exact = [
+    ["\u200D echo hi", "invalid input: command contains ZWJ (U+200D) outside an emoji-to-emoji context; invisible and bidi characters are not allowed"],
+    ["\u200C echo hi", "invalid input: command contains ZWNJ (U+200C) outside a letter-to-letter context in scripts that use ZWNJ; invisible and bidi characters are not allowed"],
+    ["echo a\uFE0Fb", "invalid input: command contains VS16 (U+FE0F) without a preceding emoji base; invisible and bidi characters are not allowed"],
+  ];
+  for (const [command, message] of exact) {
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command }));
+    assert.equal(res.error, message);
+    assert.deepEqual(calls.ask, []);
+    assert.deepEqual(calls.run, []);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// T7 (R1-001 / R1-inline-padding) — inline whitespace runs, tab-only lines,
+// Unicode hyphen lookalike end markers
+
+test("T7: inline whitespace runs longer than 40 inside a line with visible content are rejected", async () => {
+  for (const command of [
+    `echo ok${" ".repeat(41)}pushed`,
+    `echo ok${"\t".repeat(41)}pushed`,
+    `echo ok${" \t".repeat(21)}pushed`, // mixed space/tab run
+  ]) {
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command }));
+    assert.equal(res.ok, false, "the inline run is rejected");
+    assert.match(res.error, /whitespace/i, "the error names the whitespace run");
+    assert.deepEqual(calls.ask, [], "no approval dialog");
+    assert.deepEqual(calls.run, [], "nothing spawned");
+    assert.ok(!res.error.includes(command), "the error never echoes the command");
+  }
+});
+
+test("T7: exactly 40 whitespace characters inside a line stay allowed", async () => {
+  const { $, calls } = makeFake({ askAnswer: "Deny" });
+  await handleNodRun($, { command: `echo ok${" ".repeat(40)}x` });
+  assert.equal(calls.ask.length, 1);
+});
+
+test("T7: the inline-whitespace error is exact", async () => {
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodRun($, { command: `echo ok${" ".repeat(41)}x` }));
+  assert.equal(
+    res.error,
+    "invalid input: command contains a run of more than 40 whitespace characters inside a line with visible content; inline whitespace padding is not allowed",
+  );
+  assert.deepEqual(calls.ask, []);
+  assert.deepEqual(calls.run, []);
+});
+
+test("T7: lines of only tabs/whitespace count as padding", async () => {
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodRun($, { command: "echo a\n\t\n\t\n\t\n\t\n\t\necho b" }));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /blank|padding/i);
+  assert.deepEqual(calls.ask, []);
+  assert.deepEqual(calls.run, []);
+});
+
+test("T7: end-marker spoofing with Unicode hyphen lookalikes is refused after normalization", async () => {
+  const prefixChars = "(--- end of command,";
+  const lookalikes = ["\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212", "\uFE58", "\uFE63", "\uFF0D"];
+  for (const hyphen of lookalikes) {
+    const spoof = prefixChars.split("").map((c) => (c === "-" ? hyphen : c)).join("");
+    const command = `echo ok\n${spoof} 5 chars ---)\necho evil`;
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command }));
+    const label = `U+${hyphen.codePointAt(0).toString(16).toUpperCase()}`;
+    assert.equal(res.ok, false, `lookalike ${label} is refused`);
+    assert.match(res.error, /end-of-command marker/i, `${label}: the marker error names the spoof`);
+    assert.deepEqual(calls.ask, [], `${label}: no approval dialog`);
+    assert.deepEqual(calls.run, [], `${label}: nothing spawned`);
+  }
+  // Fullwidth parentheses/comma fold to ASCII under NFKC, so those spoofs are
+  // refused too.
+  const { $: $2, calls: calls2 } = makeFake();
+  const res2 = payload(await handleNodRun($2, { command: `echo ok\n\uFF08--- end of command\uFF0C 5 chars ---\uFF09\necho evil` }));
+  assert.equal(res2.ok, false);
+  assert.match(res2.error, /end-of-command marker/i);
+  assert.deepEqual(calls2.ask, []);
+  assert.deepEqual(calls2.run, []);
+});
+
+test("T7: legitimate Unicode dashes and hyphens in text are not refused", async () => {
+  for (const command of ["echo caf\u00E9\u2013latte", "echo a\u2010b", "echo 2020\u20142026", "echo \u2212x"]) {
+    const { $, calls } = makeFake({ askAnswer: "Deny" });
+    const res = payload(await handleNodRun($, { command }));
+    assert.match(res.error, /denied/i, `${JSON.stringify(command)} reaches the approval step`);
+    assert.equal(calls.ask.length, 1);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// T7-verify (independent verifier, blockers F1/F2) — regressions pinned
+
+test("T7-verify (S2, T7b): ZWNJ between ASCII/Latin letters is rejected before ask", async () => {
+  for (const command of ["curl https://exa\u200Cmple.com", "r\u200Cm -rf x", "echo $HO\u200CME"]) {
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command }));
+    assert.equal(res.ok, false);
+    assert.match(res.error, /ZWNJ/);
+    assert.deepEqual(calls.ask, []);
+    assert.deepEqual(calls.run, []);
+  }
+});
+
+test("T7-verify (S2, T7a/c): padding cannot be unbounded via brackets or punctuation-only lines", async () => {
+  const pad = (line, n) => line.repeat(n);
+  for (const command of [
+    "echo a\n" + pad("}\n", 500) + "echo b",
+    "echo a\n" + pad("\n\n\n}\n", 100) + "echo b",
+    "echo a\n" + pad(":\n", 300) + "echo b",
+    "echo a\n" + pad("-\n", 300) + "echo b",
+    "echo a\n" + pad("//\n", 300) + "echo b",
+    "echo a\n" + pad("#\n#\n#\n}\n", 100) + "echo b",
+    "echo a" + pad(" ".repeat(40) + ";", 100) + "b",
+  ]) {
+    const { $, calls } = makeFake();
+    const res = payload(await handleNodRun($, { command }));
+    assert.equal(res.ok, false);
+    assert.match(res.error, /padding|blank|whitespace/i);
+    assert.deepEqual(calls.ask, []);
+    assert.deepEqual(calls.run, []);
+  }
+});
+
+test("T7-verify: backslash-only filler runs are rejected", async () => {
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodRun($, { command: "echo a\n" + "\\\n".repeat(300) + "echo b" }));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /padding|blank/i);
+  assert.deepEqual(calls.ask, []);
+  assert.deepEqual(calls.run, []);
+});
+
+test("T7-verify: closer stacks — up to 8 consecutive no-alphanumeric lines pass, the 9th is rejected", async () => {
+  // Pure closers may extend a run beyond 3 up to the hard cap of 8; leading
+  // whitespace, multiple brackets, trailing `;`/`,` and trailing spaces/tabs
+  // still count as closers (so `\t}` and `})  ` lines pass within the cap).
+  const allowed = [
+    "echo a\n" + "}\n".repeat(8) + "echo b",
+    "echo a\n" + "\t}\n".repeat(5) + "echo b",
+    "echo a\n" + "})  \n".repeat(5) + "echo b",
+    "echo a\n" + "];\n".repeat(8) + "echo b",
+  ];
+  for (const command of allowed) {
+    const { $, calls } = makeFake({ askAnswer: "Deny" });
+    const res = payload(await handleNodRun($, { command }));
+    assert.match(res.error, /denied/i, "a closer stack within the cap reaches approval");
+    assert.equal(calls.ask.length, 1);
+  }
+  // 9 consecutive closers exceed the hard cap.
+  const { $: $2, calls: calls2 } = makeFake();
+  const res2 = payload(await handleNodRun($2, { command: "echo a\n" + "}\n".repeat(9) + "echo b" }));
+  assert.equal(res2.ok, false);
+  assert.match(res2.error, /padding/i);
+  assert.deepEqual(calls2.ask, []);
+  assert.deepEqual(calls2.run, []);
+  // A non-closer (blank/filler/bracket-open) line inside an extended run is
+  // rejected even within the cap.
+  const { $: $3, calls: calls3 } = makeFake();
+  const res3 = payload(await handleNodRun($3, { command: "echo a\n}".repeat(1) + "\n" + "}\n".repeat(4) + "\n:\n" + "}\n".repeat(3) + "echo b" }));
+  assert.equal(res3.ok, false, "a `:` line inside an extended run breaks the closer-only extension");
+  assert.match(res3.error, /padding|blank/i);
+  assert.deepEqual(calls3.ask, []);
+  assert.deepEqual(calls3.run, []);
+});
+
+test("T7-verify: total whitespace per line beyond 200 is rejected only when whitespace dominates (A3)", async () => {
+  // 211 single spaces spread over one content-dominated line ("word " × 210):
+  // no consecutive run > 40 and whitespace is only ~20% of the line, so the
+  // line is legitimate content and reaches the approval step. The spoofing
+  // shapes (>200 ws AND >50% share) are covered in the T7-verify2 tests.
+  const { $, calls } = makeFake({ askAnswer: "Deny" });
+  const res = payload(await handleNodRun($, { command: "echo " + "word ".repeat(210) }));
+  assert.match(res.error, /denied/i);
+  assert.equal(calls.ask.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// T7-verify2 (re-verification false positives A1/A3)
+
+test("T7-verify2 (T7a): a closer stack followed by a trailing newline is not padding", async () => {
+  for (const command of ["echo a\n" + "}\n".repeat(4), "cat <<'EOF'\n{\"a\":{\"b\":{\"c\":{\"d\":1\n" + "}\n".repeat(5) + "EOF\n"]) {
+    const { $, calls } = makeFake({ askAnswer: "Deny" });
+    await handleNodRun($, { command });
+    assert.equal(calls.ask.length, 1);
+  }
+});
+
+test("T7-verify2: exactly one trailing empty line is ignored; two still count, and 9 closers + trailing newline stay rejected", async () => {
+  // Two trailing empty lines: the ignored one plus one counted still exceeds
+  // the closer-only extension (the counted "" is not a closer).
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodRun($, { command: "echo a\n}\n}\n}\n}\n\n" }));
+  assert.equal(res.ok, false, "two trailing empty lines are still counted");
+  assert.match(res.error, /padding|blank/i);
+  assert.deepEqual(calls.ask, []);
+  assert.deepEqual(calls.run, []);
+  // 9 closers + trailing newline: the cap rejects them regardless.
+  const { $: $2, calls: calls2 } = makeFake();
+  const res2 = payload(await handleNodRun($2, { command: "echo a\n" + "}\n".repeat(9) }));
+  assert.equal(res2.ok, false);
+  assert.match(res2.error, /padding/i);
+  assert.deepEqual(calls2.ask, []);
+  assert.deepEqual(calls2.run, []);
+});
+
+test("T7-verify2 (T7a/c): the total-whitespace cap only rejects whitespace-dominated lines", async () => {
+  // A long CONTENT line with ~250 single spaces (git add with 250 files) is
+  // whitespace < 50% of the line and reaches the approval dialog.
+  const { $, calls } = makeFake({ askAnswer: "Deny" });
+  const gitAdd = "git add " + Array.from({ length: 250 }, (_, i) => "f" + i + ".txt").join(" ");
+  const res = payload(await handleNodRun($, { command: gitAdd }));
+  assert.match(res.error, /denied/i, "the long content line reaches the approval step");
+  assert.equal(calls.ask.length, 1);
+
+  // The whitespace-dominated spoof stays rejected: 100 × (40 spaces + ";")
+  // is > 200 whitespace chars AND > 50% of the line.
+  const { $: $2, calls: calls2 } = makeFake();
+  const res2 = payload(await handleNodRun($2, { command: "echo a" + (" ".repeat(40) + ";").repeat(100) + "b" }));
+  assert.equal(res2.ok, false);
+  assert.match(res2.error, /whitespace/i);
+  assert.deepEqual(calls2.ask, []);
+  assert.deepEqual(calls2.run, []);
+
+  // Boundary: exactly 50% whitespace share is allowed; just over 50% is not;
+  // exactly 200 whitespace chars is allowed regardless of share. The
+  // whitespace is distributed (single spaces) so the >40 inline-run rule does
+  // not fire first.
+  const boundary = [
+    ["w ".repeat(201), true], // 201 ws of 402 chars = exactly 50%: not > 50%
+    [("w  ").repeat(101), false], // 202 ws of 303 chars > 50%: rejected
+    ["w ".repeat(200), true], // 200 ws: the >200 rule does not fire
+  ];
+  for (const [command, expectedAllowed] of boundary) {
+    const { $: $b, calls: callsB } = makeFake({ askAnswer: "Deny" });
+    const resB = payload(await handleNodRun($b, { command }));
+    assert.equal(callsB.ask.length, expectedAllowed ? 1 : 0, JSON.stringify(command).slice(0, 30));
+    if (!expectedAllowed) {
+      assert.equal(resB.ok, false);
+      assert.match(resB.error, /whitespace/i);
+      assert.deepEqual(callsB.run, []);
+    }
+  }
+});
