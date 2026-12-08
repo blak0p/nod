@@ -53,7 +53,8 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 
-	collected, sudoPassword, err := collectRequested(ctx, req)
+	adapter := osadapter.Current()
+	collected, sudoPassword, err := collectRequested(ctx, req, adapter)
 	if err != nil {
 		return fail(err.Error(), "", false)
 	}
@@ -75,20 +76,22 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 		env = append(env, name+"="+value)
 	}
 
-	adapter := osadapter.Current()
-	cleanup, extraEnv, err := adapter.PrepareSudo(ctx, sudoPassword)
+	// sudoRequested covers both ways a request can ask for elevation: a
+	// password provided by the adapter or collected through the prompt.
+	sudoRequested := req.SudoPassword != "" || req.CollectSudoPassword
+	argv, err := adapter.ShellArgv(req.Command)
+	if err != nil {
+		return fail(err.Error(), "", false)
+	}
+	runArgv, cleanup, extraEnv, err := adapter.Elevate(ctx, sudoRequested, argv, sudoPassword)
 	if err != nil {
 		return fail("could not prepare sudo: "+err.Error(), "", false)
 	}
 	defer cleanup()
 	env = append(env, extraEnv...)
 
-	argv, err := adapter.ShellArgv(req.Command)
-	if err != nil {
-		return fail(err.Error(), "", false)
-	}
 	out := &tailBuffer{limit: maxCaptureBytes}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := exec.CommandContext(ctx, runArgv[0], runArgv[1:]...)
 	cmd.Dir = req.Cwd
 	cmd.Env = env
 	cmd.Stdin = nil // /dev/null: secrets never travel on the command's stdin
@@ -122,7 +125,10 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 // through the configured prompt program (a native masked dialog). It returns
 // the collected secret values by name and the sudo password (empty when none
 // was requested). Requests without collect fields never launch a prompt.
-func collectRequested(ctx context.Context, req protocol.Request) (secrets map[string]string, sudoPassword string, err error) {
+// A platform that confirms the elevation through the OS (Windows UAC) never
+// opens a sudo password dialog: Elevate wraps the command with the
+// platform's elevation tool instead.
+func collectRequested(ctx context.Context, req protocol.Request, adapter osadapter.Adapter) (secrets map[string]string, sudoPassword string, err error) {
 	if len(req.CollectSecrets) == 0 && !req.CollectSudoPassword {
 		return nil, "", nil
 	}
@@ -138,7 +144,7 @@ func collectRequested(ctx context.Context, req protocol.Request) (secrets map[st
 		}
 		secrets[name] = value
 	}
-	if req.CollectSudoPassword {
+	if req.CollectSudoPassword && adapter.CollectsSudoPassword() {
 		title := "nod · sudo password"
 		text := fmt.Sprintf("nod: enter the sudo password\n\nCommand:\n%s", req.Command)
 		sudoPassword, err = prompt.Collect(ctx, title, text)

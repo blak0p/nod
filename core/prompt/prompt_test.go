@@ -3,6 +3,7 @@ package prompt
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -388,6 +389,58 @@ func TestCollectSkipsTerminalOnlyPinentry(t *testing.T) {
 		if err != nil || got != "wrong" {
 			t.Fatalf("%s explicit: Collect = %q, %v; want the explicit program to run", variant, got, err)
 		}
+	}
+}
+
+// invocationAdapter gives its prompt program a platform-specific invocation
+// with the texts as environment data (the Windows credential-dialog shape).
+type invocationAdapter struct{}
+
+func (invocationAdapter) Platform() osadapter.Platform { return osadapter.PlatformLinux }
+
+func (invocationAdapter) ShellArgv(string) ([]string, error) { return nil, nil }
+
+func (invocationAdapter) ConfigureProcess(*exec.Cmd) error { return nil }
+
+func (invocationAdapter) Elevate(context.Context, bool, []string, string) ([]string, func(), []string, error) {
+	return nil, func() {}, nil, nil
+}
+
+func (invocationAdapter) CollectsSudoPassword() bool { return true }
+
+func (invocationAdapter) PromptCandidates(func(string) string) ([]string, error) {
+	return []string{"pwsh"}, nil
+}
+
+func (invocationAdapter) PromptArgv(program, title, prompt string) ([]string, []string, bool) {
+	return []string{program, "-NoProfile", "-Command", "dialog-script"},
+		[]string{"NOD_PROMPT_TITLE=" + title, "NOD_PROMPT_TEXT=" + prompt}, true
+}
+
+// S6 wiring: when the adapter gives the prompt program a native invocation,
+// its argv and environment are used instead of the generic contract, and the
+// value is read like from any other program.
+func TestCollectUsesAdapterPromptInvocation(t *testing.T) {
+	dir := fakeBin(t)
+	log := filepath.Join(t.TempDir(), "log")
+	script := "#!/bin/sh\n" +
+		"for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> " + quote(log) + "; done\n" +
+		"printf 'title=%s\\n' \"$NOD_PROMPT_TITLE\" >> " + quote(log) + "\n" +
+		"printf 'text=%s\\n' \"$NOD_PROMPT_TEXT\" >> " + quote(log) + "\n" +
+		"printf '%s\\n' adapter-dialog-value\n"
+	writeExec(t, filepath.Join(dir, "pwsh"), script)
+	t.Cleanup(osadapter.SetAdapter(invocationAdapter{}))
+
+	got, err := collect(t, "nod · TOKEN", "Command:\necho hi")
+	if err != nil || got != "adapter-dialog-value" {
+		t.Fatalf("Collect = %q, %v; want adapter-dialog-value", got, err)
+	}
+	l := readLog(t, log)
+	if !strings.Contains(l, "[-NoProfile]") || !strings.Contains(l, "[dialog-script]") {
+		t.Errorf("the adapter invocation was not used, log:\n%s", l)
+	}
+	if !strings.Contains(l, "title=nod · TOKEN") || !strings.Contains(l, "text=Command:") {
+		t.Errorf("the texts did not travel as environment data, log:\n%s", l)
 	}
 }
 

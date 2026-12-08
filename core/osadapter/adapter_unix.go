@@ -42,9 +42,27 @@ func (unixAdapter) ConfigureProcess(cmd *exec.Cmd) error {
 	return nil
 }
 
-// PrepareSudo serves the elevation setup described on the interface.
-func (a unixAdapter) PrepareSudo(ctx context.Context, password string) (func(), []string, error) {
-	return prepareSudo(ctx, password)
+// Elevate serves the unix elevation setup: the password is served through
+// the askpass helper over a private unix socket and the argv stays
+// unchanged. A request without sudo, or without a password, changes
+// nothing and never fails.
+func (unixAdapter) Elevate(ctx context.Context, sudo bool, argv []string, password string) ([]string, func(), []string, error) {
+	noop := func() {}
+	if !sudo || password == "" {
+		return argv, noop, nil, nil
+	}
+	cleanup, env, err := prepareSudo(ctx, password)
+	return argv, cleanup, env, err
+}
+
+// CollectsSudoPassword: unix platforms collect the sudo password through
+// the prompt dialog.
+func (unixAdapter) CollectsSudoPassword() bool { return true }
+
+// PromptArgv: unix prompt programs follow the invocations the prompt
+// package knows; the adapter gives them no platform-specific treatment.
+func (unixAdapter) PromptArgv(string, string, string) ([]string, []string, bool) {
+	return nil, nil, false
 }
 
 // PromptCandidates returns the default native prompt chain of the platform.

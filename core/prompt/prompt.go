@@ -41,9 +41,20 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 	if isPinentry(program) {
 		return collectPinentry(ctx, program, title, prompt)
 	}
-	cmd, err := newCommand(ctx, program, argvFor(program, title, prompt)...)
+	args := argvFor(program, title, prompt)
+	var env []string
+	if argv, extraEnv, ok := osadapter.Current().PromptArgv(program, title, prompt); ok && len(argv) > 0 {
+		// The platform gives the program a native invocation (the Windows
+		// credential dialog): the texts travel as environment data, never
+		// inside a script source.
+		program, args, env = argv[0], argv[1:], extraEnv
+	}
+	cmd, err := newCommand(ctx, program, args...)
 	if err != nil {
 		return "", err
+	}
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
 	}
 	cmd.Stdin = nil // /dev/null: the program never waits on input
 	out := &firstLine{}
