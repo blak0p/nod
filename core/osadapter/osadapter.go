@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
-	"testing"
 )
 
 // Platform names an OS the core runs on.
@@ -114,21 +113,13 @@ func Current() Adapter { return current }
 
 // SetAdapter replaces the adapter the core uses and returns a function
 // restoring the previous one. Production picks the adapter once at startup;
-// tests use this seam to exercise another platform's adapter. The seam takes
-// no *testing.T because production code must not import testing.
+// tests use this seam to exercise another platform's adapter (including
+// AdapterFor of another platform). The seam takes no *testing.T because
+// production code must not import testing.
 func SetAdapter(a Adapter) func() {
 	old := current
 	current = a
 	return func() { current = old }
-}
-
-// PinForTest pins the platform Current() serves for, so tests pass on any
-// host; the previous adapter is restored when t finishes.
-func PinForTest(t testing.TB, p Platform) {
-	t.Helper()
-	old := current
-	current = AdapterFor(p)
-	t.Cleanup(func() { current = old })
 }
 
 // notSupportedAdapter stands in for a platform this build cannot serve:

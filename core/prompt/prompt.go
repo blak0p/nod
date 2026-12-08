@@ -54,7 +54,14 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 		return "", err
 	}
 	if env != nil {
-		cmd.Env = append(os.Environ(), env...)
+		// The adapter's entries extend any Env already set on the command
+		// (R3-prompt-env-override): they never replace it. With no Env set,
+		// the process inherits the environment, so os.Environ() is the base.
+		base := cmd.Env
+		if base == nil {
+			base = os.Environ()
+		}
+		cmd.Env = append(base, env...)
 	}
 	cmd.Stdin = nil // /dev/null: the program never waits on input
 	out := &firstLine{}

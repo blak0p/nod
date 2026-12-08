@@ -2,6 +2,7 @@ package osadapter
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -19,6 +20,14 @@ func windowsShellArgv(lookPath func(string) (string, error), command string) []s
 		program = "pwsh"
 	}
 	return []string{program, "-NoProfile", "-NonInteractive", "-Command", command}
+}
+
+// windowsTaskkillCancelError reports a failed tree kill: an unelevated
+// taskkill can be denied against an elevated command (nod never invents
+// elevation for the kill), so the failure must be visible and must say the
+// command may still be running.
+func windowsTaskkillCancelError(err error) error {
+	return fmt.Errorf("could not stop the elevated command (taskkill: %v); it may still be running", err)
 }
 
 // errNoWindowsElevation fails a sudo request before anything runs when
@@ -55,6 +64,13 @@ func windowsElevateArgv(lookPath func(string) (string, error), argv []string) ([
 // environment data (NOD_PROMPT_TITLE, NOD_PROMPT_TEXT), never inside this
 // source, so no text can add a command. A cancelled dialog (or a failed
 // prompt) exits non-zero; the value is the first line of stdout.
+//
+// The dialog must run through Windows PowerShell powershell.exe (5.1,
+// always present on Windows) WITHOUT -NonInteractive: PowerShell refuses
+// host prompts ($Host.UI.PromptForCredential) in NonInteractive mode, which
+// would turn every dialog into a cancel, and pwsh 7 renders
+// PromptForCredential as a console text prompt, not a GUI. The shell
+// execution path (S4) keeps -NonInteractive.
 const windowsCredentialDialogScript = "$ErrorActionPreference = 'Stop'\n" +
 	"try {\n" +
 	"  $cred = $Host.UI.PromptForCredential($env:NOD_PROMPT_TITLE, $env:NOD_PROMPT_TEXT, '', '')\n" +
@@ -64,14 +80,15 @@ const windowsCredentialDialogScript = "$ErrorActionPreference = 'Stop'\n" +
 	"  exit 1\n" +
 	"}\n"
 
-// windowsPromptArgv adapts the native dialog program: PowerShell programs
-// run the fixed credential-dialog script with the title and the prompt as
-// environment data; every other program keeps the generic contract the
-// prompt package applies.
+// windowsPromptArgv adapts the native dialog program: a PowerShell program
+// runs the fixed credential-dialog script through Windows PowerShell
+// powershell.exe (the CredUI GUI, no -NonInteractive) with the title and the
+// prompt as environment data; every other program keeps the generic contract
+// the prompt package applies.
 func windowsPromptArgv(program, title, prompt string) (argv []string, env []string, ok bool) {
 	switch strings.ToLower(filepath.Base(program)) {
 	case "pwsh", "powershell", "powershell.exe":
-		return []string{program, "-NoProfile", "-NonInteractive", "-Command", windowsCredentialDialogScript},
+		return []string{"powershell.exe", "-NoProfile", "-Command", windowsCredentialDialogScript},
 			[]string{"NOD_PROMPT_TITLE=" + title, "NOD_PROMPT_TEXT=" + prompt},
 			true
 	}

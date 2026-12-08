@@ -68,10 +68,12 @@ func TestWindowsElevationOrderAndError(t *testing.T) {
 	}
 }
 
-// S6: the credential dialog runs through PowerShell with the title and the
-// prompt as environment data. A title or prompt carrying quotes, $(...),
-// backticks, semicolons or newlines never reaches the script source: the
-// source is the fixed constant and the texts travel only in the environment.
+// S6: the credential dialog runs through Windows PowerShell powershell.exe
+// (5.1, always present, CredUI GUI) WITHOUT -NonInteractive — pwsh 7 and
+// -NonInteractive both break the GUI dialog — with the title and the prompt
+// as environment data. A title or prompt carrying quotes, $(...), backticks,
+// semicolons or newlines never reaches the script source: the source is the
+// fixed constant and the texts travel only in the environment.
 func TestWindowsPromptArgv(t *testing.T) {
 	hostile := "Ti\"tl$(whoami)`; rm -rf /\nline2"
 	for _, program := range []string{"pwsh", "powershell", "powershell.exe", "PowerShell.EXE"} {
@@ -79,11 +81,18 @@ func TestWindowsPromptArgv(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: ok = false, want the dialog invocation", program)
 		}
-		if len(argv) != 5 || argv[0] != program ||
-			argv[1] != "-NoProfile" || argv[2] != "-NonInteractive" || argv[3] != "-Command" {
-			t.Errorf("%s: argv = %q, want the program with -NoProfile -NonInteractive -Command", program, argv)
+		// The dialog always runs through powershell.exe, never pwsh, and
+		// never with -NonInteractive (it would turn the dialog into a cancel).
+		if len(argv) != 4 || argv[0] != "powershell.exe" ||
+			argv[1] != "-NoProfile" || argv[2] != "-Command" {
+			t.Errorf("%s: argv = %q, want powershell.exe with -NoProfile -Command (no -NonInteractive)", program, argv)
 		}
-		if argv[4] != windowsCredentialDialogScript {
+		for _, a := range argv {
+			if a == "-NonInteractive" || a == "pwsh" {
+				t.Errorf("%s: the dialog argv must not contain %q: %q", program, a, argv)
+			}
+		}
+		if argv[3] != windowsCredentialDialogScript {
 			t.Errorf("%s: the script source is not the fixed constant", program)
 		}
 		// No hostile text reaches any argv item, the script included.
@@ -102,6 +111,18 @@ func TestWindowsPromptArgv(t *testing.T) {
 	// Every other program keeps the generic contract.
 	if argv, env, ok := windowsPromptArgv("my-askpass.exe", "T", "P"); ok || argv != nil || env != nil {
 		t.Errorf("other programs must keep the generic contract, got %q %q %v", argv, env, ok)
+	}
+}
+
+// R1-001/R4-001/R3-windows-taskkill-elevated: when taskkill fails (an
+// unelevated kill can be denied against an elevated command), the cancel
+// error says clearly that the elevated command may still be running, naming
+// the taskkill reason. Pure function, tested on any host.
+func TestWindowsTaskkillCancelError(t *testing.T) {
+	err := windowsTaskkillCancelError(errors.New("Access is denied."))
+	want := "could not stop the elevated command (taskkill: Access is denied.); it may still be running"
+	if err == nil || err.Error() != want {
+		t.Errorf("windowsTaskkillCancelError = %v, want exactly %q", err, want)
 	}
 }
 

@@ -36,10 +36,16 @@ func (windowsAdapter) ShellArgv(command string) ([]string, error) {
 // ConfigureProcess kills the whole process tree on cancel or timeout. The
 // stdlib cannot create Windows job objects, so cmd.Cancel runs
 // `taskkill /T /F` on the direct child, which takes its whole tree with it;
-// no new module dependency is needed.
+// no new module dependency is needed. nod never invents elevation for the
+// kill, so an unelevated taskkill may be denied against an elevated command:
+// when it fails, the error says clearly that the command may still be
+// running (R1-001/R4-001/R3-windows-taskkill-elevated).
 func (windowsAdapter) ConfigureProcess(cmd *exec.Cmd) error {
 	cmd.Cancel = func() error {
-		return exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+		if err := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run(); err != nil {
+			return windowsTaskkillCancelError(err)
+		}
+		return nil
 	}
 	return nil
 }
@@ -68,9 +74,11 @@ func (windowsAdapter) Elevate(_ context.Context, sudo bool, argv []string, _ str
 func (windowsAdapter) CollectsSudoPassword() bool { return false }
 
 // PromptCandidates returns the PowerShell programs that can show the native
-// credential dialog, in preference order.
+// credential dialog, in preference order. powershell.exe comes first: only
+// Windows PowerShell 5.1 (always present) shows the CredUI GUI; pwsh 7
+// renders PromptForCredential as a console text prompt.
 func (windowsAdapter) PromptCandidates(func(string) string) ([]string, error) {
-	return []string{"pwsh", "powershell.exe"}, nil
+	return []string{"powershell.exe", "pwsh"}, nil
 }
 
 // PromptArgv runs the native masked credential dialog through PowerShell

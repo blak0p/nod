@@ -25,9 +25,12 @@ func fakeBin(t *testing.T) string {
 }
 
 // pinGOOS pins the platform the default chain resolves for, so the tests
-// pass on any host (S12: the seam lives in the OS adapter now).
+// pass on any host (S12: the seam lives in the OS adapter now). It uses the
+// SetAdapter(AdapterFor(...)) seam, the same one production picks through.
 func pinGOOS(t *testing.T, os string) {
-	osadapter.PinForTest(t, osadapter.Platform(os))
+	t.Helper()
+	restore := osadapter.SetAdapter(osadapter.AdapterFor(osadapter.Platform(os)))
+	t.Cleanup(restore)
 }
 
 // installArgvProgram installs a fake program that logs its name and argv (one
@@ -441,6 +444,40 @@ func TestCollectUsesAdapterPromptInvocation(t *testing.T) {
 	}
 	if !strings.Contains(l, "title=nod · TOKEN") || !strings.Contains(l, "text=Command:") {
 		t.Errorf("the texts did not travel as environment data, log:\n%s", l)
+	}
+}
+
+// envProbeAdapter plants a pre-set environment on the prompt command (as a
+// platform preparation step would) before the adapter's extra env applies.
+type envProbeAdapter struct{ invocationAdapter }
+
+func (envProbeAdapter) ConfigureProcess(cmd *exec.Cmd) error {
+	cmd.Env = []string{"NOD_PRESET=keepme"}
+	return nil
+}
+
+// R3-prompt-env-override: when the adapter supplies extra env, an Env set
+// earlier survives: the adapter's entries extend it, they never replace it.
+func TestCollectAdapterEnvExtendsExistingEnv(t *testing.T) {
+	dir := fakeBin(t)
+	log := filepath.Join(t.TempDir(), "log")
+	script := "#!/bin/sh\n" +
+		"printf 'preset=%s\\n' \"$NOD_PRESET\" >> " + quote(log) + "\n" +
+		"printf 'title=%s\\n' \"$NOD_PROMPT_TITLE\" >> " + quote(log) + "\n" +
+		"printf '%s\\n' adapter-dialog-value\n"
+	writeExec(t, filepath.Join(dir, "pwsh"), script)
+	t.Cleanup(osadapter.SetAdapter(envProbeAdapter{}))
+
+	got, err := collect(t, "TOKEN", "text")
+	if err != nil || got != "adapter-dialog-value" {
+		t.Fatalf("Collect = %q, %v; want adapter-dialog-value", got, err)
+	}
+	l := readLog(t, log)
+	if !strings.Contains(l, "preset=keepme") {
+		t.Errorf("the Env set earlier did not survive the adapter's extra env, log:\n%s", l)
+	}
+	if !strings.Contains(l, "title=TOKEN") {
+		t.Errorf("the adapter's extra env is missing, log:\n%s", l)
 	}
 }
 
