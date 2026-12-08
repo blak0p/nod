@@ -54,8 +54,10 @@ jobs:
     timeout-minutes: 15
     container: fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c # fedora:latest as of 2026-12-08
     steps:
-      - name: install prerequisites
-        run: dnf install -y git tar gzip ca-certificates sudo
+      - name: upgrade OS and install prerequisites
+        run: |
+          dnf upgrade -y --refresh
+          dnf install -y git tar gzip ca-certificates sudo
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -78,8 +80,8 @@ jobs:
     timeout-minutes: 15
     container: archlinux@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc # archlinux:latest as of 2026-12-08
     steps:
-      - name: install prerequisites
-        run: pacman -Sy --noconfirm git tar gzip ca-certificates sudo
+      - name: upgrade OS and install prerequisites
+        run: pacman -Syu --noconfirm --needed git tar gzip ca-certificates sudo
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
