@@ -75,6 +75,11 @@ the adapter or the agent, only the redacted output comes back.
     `XDG_CURRENT_DESKTOP` contains `KDE`, otherwise `zenity` then `kdialog` —
     then `systemd-ask-password`.
 
+  A `pinentry` that resolves (symlinks followed) to a terminal-only variant,
+  `pinentry-curses` or `pinentry-tty`, is skipped by this default chain and
+  the next program is used; `NOD_ASKPASS_PROGRAM` set explicitly is never
+  filtered.
+
   The choice is by availability only: cancelling the chosen dialog never
   falls through to the next program. With none available the command is not
   run and the error is `no prompt program available: install pinentry,
@@ -93,6 +98,10 @@ the adapter or the agent, only the redacted output comes back.
   authenticates through polkit but never returns a secret to its caller; it
   can still be used behind `NOD_ASKPASS_PROGRAM` with a wrapper script
   following the generic contract.
+- A failed or cancelled prompt names the program:
+  `prompt was cancelled or failed (<program>: <reason>)`, e.g.
+  `(pinentry: exit status 2)`, `(pinentry: returned an error)` for an Assuan
+  `ERR`, `(zenity: exit status 1)`. The value never appears in an error.
 - The program's stdout is captured in memory and its stderr is discarded; the
   value never reaches stdout, stderr or the response, and it is redacted from
   the command output like an adapter-supplied secret. A collected sudo password

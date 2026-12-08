@@ -18,7 +18,17 @@ func fakeBin(t *testing.T) string {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	t.Setenv(EnvProgram, "")
+	pinGOOS(t, "linux")
 	return dir
+}
+
+// pinGOOS pins the OS the default chain resolves for, so the tests pass on
+// any host.
+func pinGOOS(t *testing.T, os string) {
+	t.Helper()
+	old := goos
+	goos = os
+	t.Cleanup(func() { goos = old })
 }
 
 // installArgvProgram installs a fake program that logs its name and argv (one
@@ -282,8 +292,8 @@ func TestCollectPinentryFailureExit(t *testing.T) {
 	writeExec(t, filepath.Join(dir, "pinentry"), "#!/bin/sh\nexit 2\n")
 
 	_, err := collect(t, "API_KEY", "text")
-	if err == nil || !strings.Contains(err.Error(), "cancelled or failed") {
-		t.Fatalf("error = %v, want cancelled or failed", err)
+	if err == nil || err.Error() != "prompt was cancelled or failed (pinentry: exit status 2)" {
+		t.Fatalf("error = %v, want pinentry: exit status 2", err)
 	}
 }
 
@@ -349,5 +359,69 @@ func TestOsascriptArgvKeepsTextOutOfScript(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(argv, " "), "with hidden answer") {
 		t.Fatalf("osascript dialog must hide the answer: %q", argv)
+	}
+}
+
+// S12: the darwin chain runs osascript with the S9 argv and returns its
+// first stdout line.
+func TestCollectDarwinRunsOsascript(t *testing.T) {
+	dir := fakeBin(t)
+	pinGOOS(t, "darwin")
+	graphical(t, "KDE")
+	log := filepath.Join(t.TempDir(), "log")
+	installArgvProgram(t, dir, "osascript", log, "mac-secret", 0)
+	installArgvProgram(t, dir, "zenity", log, "wrong", 0)
+
+	got, err := collect(t, "API_KEY", "Command:\necho hi")
+	if err != nil || got != "mac-secret" {
+		t.Fatalf("Collect = %q, %v; want mac-secret", got, err)
+	}
+	l := readLog(t, log)
+	if !strings.HasPrefix(l, "osascript\n") || strings.Contains(l, "zenity") {
+		t.Fatalf("only osascript must run, log:\n%s", l)
+	}
+	if !strings.HasSuffix(l, "[API_KEY]\n[Command:\necho hi]\n") {
+		t.Fatalf("title and prompt must be the last two argv items, log:\n%s", l)
+	}
+}
+
+// S13: a pinentry that resolves to a terminal-only variant is skipped by the
+// default chain; an explicit NOD_ASKPASS_PROGRAM is not filtered.
+func TestCollectSkipsTerminalOnlyPinentry(t *testing.T) {
+	for _, variant := range []string{"pinentry-curses", "pinentry-tty"} {
+		dir := fakeBin(t)
+		graphical(t, "GNOME")
+		log := filepath.Join(t.TempDir(), "log")
+		installPinentry(t, dir, variant, log, "D wrong\nOK")
+		if err := os.Symlink(filepath.Join(dir, variant), filepath.Join(dir, "pinentry")); err != nil {
+			t.Fatal(err)
+		}
+		installArgvProgram(t, dir, "zenity", log, "fromzenity", 0)
+
+		got, err := collect(t, "API_KEY", "text")
+		if err != nil || got != "fromzenity" {
+			t.Fatalf("%s: Collect = %q, %v; want fromzenity", variant, got, err)
+		}
+		if l := readLog(t, log); strings.Contains(l, variant) {
+			t.Fatalf("%s must never run, log:\n%s", variant, l)
+		}
+
+		t.Setenv(EnvProgram, filepath.Join(dir, "pinentry"))
+		got, err = collect(t, "API_KEY", "text")
+		if err != nil || got != "wrong" {
+			t.Fatalf("%s explicit: Collect = %q, %v; want the explicit program to run", variant, got, err)
+		}
+	}
+}
+
+// S13: a failed prompt names the program, never the value.
+func TestCollectErrorNamesProgram(t *testing.T) {
+	dir := fakeBin(t)
+	graphical(t, "GNOME")
+	log := filepath.Join(t.TempDir(), "log")
+	installArgvProgram(t, dir, "zenity", log, "topsecret", 1)
+	_, err := collect(t, "API_KEY", "text")
+	if err == nil || err.Error() != "prompt was cancelled or failed (zenity: exit status 1)" {
+		t.Fatalf("error = %v", err)
 	}
 }
