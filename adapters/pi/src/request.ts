@@ -11,6 +11,14 @@ export interface BuildRequestInput {
   /** Secret values keyed by env-var name; injected by the core, never seen by the agent. */
   secrets?: Record<string, string>;
   sudoPassword?: string;
+  /**
+   * Secret env-var NAMES the core collects itself through the configured
+   * prompt program (protocol v1 `collect_secrets`); used by the RPC mode,
+   * where the values must never transit Pi (pi-rpc-mode S3).
+   */
+  collectSecrets?: string[];
+  /** The core collects the sudo password through the prompt program (`collect_sudo_password`). */
+  collectSudoPassword?: boolean;
   timeoutSeconds?: number;
 }
 
@@ -25,6 +33,10 @@ export function buildRequest(input: BuildRequestInput): Record<string, unknown> 
     request.secrets = input.secrets;
   }
   if (input.sudoPassword) request.sudo_password = input.sudoPassword;
+  if (input.collectSecrets && input.collectSecrets.length > 0) {
+    request.collect_secrets = [...input.collectSecrets];
+  }
+  if (input.collectSudoPassword) request.collect_sudo_password = true;
   if (input.timeoutSeconds) request.timeout_seconds = input.timeoutSeconds;
   return request;
 }

@@ -1,6 +1,7 @@
 // Pi extension for nod: registers the `nod_run` tool. Thin glue only — all
-// logic lives in the pure modules ./core.ts, ./request.ts, ./masked-input.ts
-// and ./approval-modal.ts (loaded with jiti, TypeScript without build).
+// logic lives in the pure modules ./core.ts, ./request.ts, ./masked-input.ts,
+// ./approval-modal.ts, ./rpc.ts, ./rpc-approval.ts, ./safety.ts and ./mode.ts
+// (loaded with jiti, TypeScript without build).
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -16,11 +17,14 @@ import { findCore } from "./core.ts";
 import { buildRequest, formatResult, runExecRedacted } from "./request.ts";
 import { ApprovalModal, type ApprovalResult } from "./approval-modal.ts";
 import { modalKeyFromKeyId } from "./keys.ts";
+import { handleRpc } from "./rpc.ts";
+import { DENIED_MESSAGE } from "./rpc-approval.ts";
+import { modeAllowsTool } from "./mode.ts";
 
-// Exact strings required by the spec (broker-v1.md, T4 detail steps 2 and 4).
+// Exact strings required by the spec (broker-v1.md, T4 detail steps 2 and 4;
+// DENIED_MESSAGE is shared with the RPC path in ./rpc-approval.ts).
 const NO_UI_MESSAGE =
   "nod_run needs the interactive Pi UI to ask for approval; it never runs from subagents or print mode.";
-const DENIED_MESSAGE = "Denied by the user: the command was not run.";
 
 export default function (pi: ExtensionAPI) {
   pi.registerTool({
@@ -62,9 +66,29 @@ export default function (pi: ExtensionAPI) {
         timeout_seconds?: number;
       };
 
-      // Without an interactive TUI there is no way to ask for approval: refuse.
-      if (!ctx.hasUI || ctx.mode !== "tui") {
+      // No interactive UI (print/json modes, subagents): refuse (S4). The TUI
+      // and RPC modes (Gentle Shell Desktop runs Pi with --mode rpc) proceed.
+      if (!modeAllowsTool(ctx.hasUI, ctx.mode)) {
         throw new Error(NO_UI_MESSAGE);
+      }
+
+      if (ctx.mode === "rpc") {
+        // RPC mode (pi-rpc-mode S2/S3/S5): approval through ctx.ui.select
+        // (Deny first) and secrets/sudo password collected by the core in the
+        // native masked dialog — ctx.ui.input is not masked, so values never
+        // transit Pi. handleRpc is pure; everything Pi-specific is injected.
+        const text = await handleRpc(
+          {
+            command,
+            cwd: ctx.cwd,
+            secretNames,
+            sudo,
+            timeoutSeconds: timeout_seconds,
+            signal,
+            ui: ctx.ui,
+          },
+        );
+        return { content: [{ type: "text", text }], details: {} };
       }
 
       // Find the core and check protocol v1 before anything else runs.
