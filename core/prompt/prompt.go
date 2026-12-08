@@ -23,6 +23,9 @@ import (
 // of defaultCandidates.
 const EnvProgram = "NOD_ASKPASS_PROGRAM"
 
+// goos is the OS the default chain resolves for; tests pin it.
+var goos = runtime.GOOS
+
 // defaultCandidates is the fallback order when EnvProgram is unset, picked
 // by availability only: a cancel of the chosen program never falls through.
 // macOS uses its native dialog through osascript. Elsewhere pinentry comes
@@ -70,7 +73,7 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 	cmd.Stdin = nil // /dev/null: the program never waits on input
 	out := &firstLine{}
 	cmd.Stdout = out
-	if err := runPrompt(ctx, cmd); err != nil {
+	if err := runPrompt(ctx, program, cmd); err != nil {
 		return "", err
 	}
 	value := strings.TrimSuffix(string(out.buf), "\r")
@@ -94,13 +97,13 @@ func newCommand(ctx context.Context, program string, args ...string) *exec.Cmd {
 
 // runPrompt runs cmd and maps a timeout, a non-zero exit or a signal to an
 // error that never contains the value.
-func runPrompt(ctx context.Context, cmd *exec.Cmd) error {
+func runPrompt(ctx context.Context, program string, cmd *exec.Cmd) error {
 	runErr := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
 		return errors.New("prompt timed out")
 	}
 	if runErr != nil {
-		return fmt.Errorf("prompt was cancelled or failed (%v)", runErr)
+		return fmt.Errorf("prompt was cancelled or failed (%s: %v)", filepath.Base(program), runErr)
 	}
 	return nil
 }
@@ -114,12 +117,29 @@ func resolve() (string, error) {
 		}
 		return p, nil
 	}
-	for _, name := range defaultCandidates(runtime.GOOS, os.Getenv) {
+	for _, name := range defaultCandidates(goos, os.Getenv) {
 		if p, err := exec.LookPath(name); err == nil {
+			if name == "pinentry" && terminalOnlyPinentry(p) {
+				continue
+			}
 			return p, nil
 		}
 	}
 	return "", fmt.Errorf("no prompt program available: install pinentry, zenity, kdialog or systemd-ask-password, or set %s", EnvProgram)
+}
+
+// terminalOnlyPinentry reports whether path resolves (symlinks followed) to a
+// pinentry variant that needs a terminal the core does not have.
+func terminalOnlyPinentry(path string) bool {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	switch filepath.Base(real) {
+	case "pinentry-curses", "pinentry-tty":
+		return true
+	}
+	return false
 }
 
 // argvFor builds the program's arguments. Known programs get their native

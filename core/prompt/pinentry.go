@@ -35,7 +35,7 @@ func collectPinentry(ctx context.Context, program, title, prompt string) (string
 	cmd.Stdin = strings.NewReader(conversation)
 	out := &boundedBuffer{max: 4*maxPromptValueBytes + 4096}
 	cmd.Stdout = out
-	if err := runPrompt(ctx, cmd); err != nil {
+	if err := runPrompt(ctx, program, cmd); err != nil {
 		return "", err
 	}
 	var data strings.Builder
@@ -43,7 +43,7 @@ func collectPinentry(ctx context.Context, program, title, prompt string) (string
 		line = strings.TrimSuffix(line, "\r")
 		switch {
 		case strings.HasPrefix(line, "ERR"):
-			return "", errors.New("prompt was cancelled or failed (pinentry returned an error)")
+			return "", fmt.Errorf("prompt was cancelled or failed (%s: returned an error)", filepath.Base(program))
 		case strings.HasPrefix(line, "D "):
 			data.WriteString(line[2:])
 		}

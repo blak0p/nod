@@ -67,7 +67,7 @@ func TestPinentryLinesStayBoundedForAnyLength(t *testing.T) {
 func TestPinentryReplies(t *testing.T) {
 	cases := []struct{ reply, want, err string }{
 		{"D ab\nD cd\nOK", "abcd", ""},
-		{"D secret\nERR 83886179 Operation cancelled", "", "prompt was cancelled or failed (pinentry returned an error)"},
+		{"D secret\nERR 83886179 Operation cancelled", "", "prompt was cancelled or failed (pinentry: returned an error)"},
 		{"D %0Alater\nOK", "", "prompt returned an empty value"},
 	}
 	for _, c := range cases {
