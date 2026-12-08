@@ -125,6 +125,9 @@ jobs:
           # Git Bash sees the checkout as /d/a/..., WSL as /mnt/d/a/...
           WSL_REPO="/mnt$PWD"
           wsl -d Ubuntu-24.04 -u root -- bash -s -- "$WSL_REPO" <<'WSL_SCRIPT'
+          # One brace group: bash parses it whole before running it, and its
+          # stdin is /dev/null, so no command can swallow the rest of the script.
+          {
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
@@ -147,6 +150,7 @@ jobs:
             go version
             go vet ./...
             go test ./...
+          } </dev/null
           WSL_SCRIPT
 
   pi-adapter:
