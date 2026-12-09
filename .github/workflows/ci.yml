@@ -140,7 +140,8 @@ jobs:
             # /mnt/<drive> files are not owned by root: trust them for go's VCS stamp.
             git config --global --add safe.directory "$REPO"
             cd "$REPO/core"
-            GOVER=$(sed -n "s/^go //p" go.mod)
+            # Windows checkout gives CRLF endings; strip \r so GOVER is a clean version.
+            GOVER=$(sed -n "s/^go //p" go.mod | tr -d '\r')
             if ! command -v go >/dev/null 2>&1 || [ "$(go env GOVERSION)" != "go${GOVER}" ]; then
               curl -fsSL "https://go.dev/dl/?mode=json&include=all" -o /tmp/godl.json
               SHA256=$(jq -r --arg f "go${GOVER}.linux-amd64.tar.gz" "[.[] | .files[] | select(.filename == \$f) | .sha256][0] // empty" /tmp/godl.json)
