@@ -148,6 +148,19 @@ test("S1: setup registers the nod_run tool with the Pi-tool arguments (no permis
   assert.equal(hooks.length, 0);
 });
 
+test("T3-bug: nod_run is registered with Code Mode disabled (direct tool, not only reachable via execute)", () => {
+  // OpenCode v2.5.0: defaultCodeMode(tool) = tool.options?.codemode !== false
+  // (packages/core/src/tool/runtime.ts:384). Without the option a Code Mode
+  // agent reaches nod_run only inside the `execute` tool, and the approval
+  // form never reaches the user (T3 bug report, 2026-12-09). With
+  // options.codemode === false the tool is offered directly (tool.ts:637).
+  const { ctx, registered } = makeCtx();
+  setupPlugin(ctx, makeDeps().deps);
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].name, "nod_run");
+  assert.equal(registered[0].options?.codemode, false, "nod_run must opt out of Code Mode");
+});
+
 test("S2: the core is located BEFORE the form, and the form settles before the core is spawned (shared event log ordering)", async () => {
   const { ctx, registered, log } = makeCtx();
   const { deps, requests } = makeDeps({ log });

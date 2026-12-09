@@ -220,6 +220,15 @@ export function createNodPlugin(deps = {}) {
           name: "nod_run",
           description: TOOL_DESCRIPTION,
           input: TOOL_INPUT_SCHEMA,
+          // T3 bug (2026-12-09): OpenCode v2.5.0 defaults every tool to Code
+          // Mode (defaultCodeMode = tool.options?.codemode !== false,
+          // packages/core/src/tool/runtime.ts:384), so a Code Mode agent
+          // reached nod_run only inside the `execute` tool and the approval
+          // form never surfaced to the user. options.codemode === false
+          // (packages/schema/src/tool.ts:51) offers the tool directly
+          // (packages/core/src/tool.ts:637), so the model calls nod_run and
+          // the form flow runs as designed.
+          options: { codemode: false },
           execute: (params, context) => executeNodRun(ctx, params, context, deps),
         });
       });
