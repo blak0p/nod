@@ -5,6 +5,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createNodPlugin } from "../nod/src/plugin.js";
 import { SpawnAbortedError } from "../nod/src/core.js";
 import {
@@ -82,7 +85,7 @@ function makeDeps(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     runExec?: (bin: string, request: Any, signal?: Any) => Promise<Any>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    findCore?: () => Promise<{ bin: string }>;
+    findCore?: (env: Any, opts: Any) => Promise<{ bin: string }>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     sleep?: (ms: number) => Promise<void>;
     log?: string[];
@@ -93,7 +96,7 @@ function makeDeps(
   const deps = {
     findCore:
       opts.findCore ??
-      (async () => {
+      (async (_env: Any, _opts: Any) => {
         log.push("findCore");
         return { bin: "/fake/nod" };
       }),
@@ -184,16 +187,18 @@ test("S2: a missing core fails BEFORE the form is created and nothing runs", asy
 test("S4: the core lookup is tied to context.signal", async () => {
   const { ctx, registered } = makeCtx();
   const controller = new AbortController();
-  let seenSignal: Any;
+  let seen: Any;
   const { deps } = makeDeps({
-    findCore: async (signal: Any) => {
-      seenSignal = signal;
+    findCore: async (env: Any, opts: Any) => {
+      seen = { env, opts };
       return { bin: "/fake/nod" };
     },
   });
   setupPlugin(ctx, deps);
   await registered[0].execute(TOOL_INPUT, EXEC_CTX(controller.signal));
-  assert.equal(seenSignal, controller.signal);
+  // The real findCore is (env, opts): signal binds to opts.signal, env to process.env.
+  assert.equal(seen.opts.signal, controller.signal);
+  assert.equal(seen.env, process.env);
 });
 
 test("S2: the form shows the rendered details: exact command, secret NAMES, sudo, folder", async () => {
@@ -471,7 +476,7 @@ test("S4: an abort between the Run answer and the spawn reports that NOTHING ran
   // aborted after the Run answer but before anything was spawned).
   const { deps, requests } = makeDeps({
     log,
-    findCore: async (signal: Any) => {
+    findCore: async (_env: Any, _opts: Any) => {
       controller.abort();
       throw new SpawnAbortedError();
     },
@@ -502,6 +507,40 @@ test("S2: invalid input is rejected before any form or core", async () => {
   assert.equal(formCalls.length, 0);
   assert.equal(requests.length, 0);
   assert.ok(!log.includes("findCore"));
+});
+
+test("the real findCore honors NOD_BIN and runs before the form (integration)", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("POSIX-only: the fake nod core is a shell script");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "nod-plugin-findcore-"));
+  const marker = join(dir, "invoked");
+  const fakeNod = join(dir, "nod");
+  writeFileSync(fakeNod, `#!/bin/sh\necho invoked >> "${marker}"\nif [ "$1" = "version" ]; then echo '{"nod":"0.1.0","protocol":1}'; exit 0; fi\nexit 1\n`);
+  chmodSync(fakeNod, 0o755);
+  const saved = process.env.NOD_BIN;
+  process.env.NOD_BIN = fakeNod;
+  t.after(() => {
+    if (saved === undefined) delete process.env.NOD_BIN;
+    else process.env.NOD_BIN = saved;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { ctx, registered, formCalls } = makeCtx({ states: [{ status: "answered", answer: { decide: "deny" } }] });
+  // NO findCore injection: the real one runs; only runExec is stubbed.
+  const deps = { runExec: async () => { throw new Error("must not run for a denied call"); }, sleep: async () => {} };
+  setupPlugin(ctx, deps);
+  await assert.rejects(
+    () => registered[0].execute(TOOL_INPUT, EXEC_CTX(new AbortController().signal)),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, DENIED_MESSAGE);
+      return true;
+    },
+  );
+  // The real findCore invoked the NOD_BIN script (version probe), before the form.
+  assert.ok(existsSync(marker), "the real findCore never invoked NOD_BIN");
+  assert.ok(formCalls.some((c) => c[0] === "create"), "the call proceeded to the form");
 });
 
 test("validateInput: every rejection class fails closed before form and core (R3-findcore-untested)", async () => {

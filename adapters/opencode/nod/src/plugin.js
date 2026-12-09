@@ -137,7 +137,8 @@ export async function executeNodRun(ctx, params, context, deps = {}) {
   const find = deps.findCore ?? findCore;
   let found;
   try {
-    found = await find(context.signal);
+    // findCore(env, opts): env selects NOD_BIN/PATH; the signal binds to opts.
+    found = await find(process.env, { signal: context.signal });
   } catch (err) {
     if (context.signal?.aborted) {
       // Aborted before anything ran: report that nothing ran.
