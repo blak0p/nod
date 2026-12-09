@@ -89,7 +89,7 @@ same contract as the Pi tool. The agent never sees secret values.
   is not displayed; the command runs in the session's project directory.
 - **No live forms.** Forms created during a tool call are not drawn live by
   OpenCode 2.5 (this is why approval uses the permission prompt) —
-  (upstream issue: TBD).
+  (upstream issue: https://github.com/anomalyco/opencode/issues/69457).
 
 ## Layout
 
