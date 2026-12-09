@@ -1,6 +1,7 @@
 // The nod OpenCode plugin: registers the `nod_run` tool (S1) and runs the
-// approval flow: own form (S2) → out-of-band core request (S3) → cancel (S4).
-// Every call opens a new form; nothing is remembered between calls.
+// approval flow: OpenCode permission prompt (S2, L9) → out-of-band core
+// request (S3) → cancel (S4). Every call asks; nothing is remembered
+// between calls.
 // Pure module: no @opencode/plugin import (Plugin.define is the identity,
 // L4.3; index.js exports the definition directly), so node --test needs no
 // dependencies. Core execution and the approval wait are injectable deps for
@@ -9,15 +10,15 @@
 import { findCore, runExec, SpawnAbortedError } from "./core.js";
 import { buildRequest, formatResult } from "./request.js";
 import {
-  approveViaForm,
-  DENIED_MESSAGE,
+  approveViaPermission,
+  registerAlwaysAskHook,
   CANCELLED_WHILE_RUNNING_MESSAGE,
   CANCELLED_NOTHING_RAN_MESSAGE,
 } from "./approval.js";
 
 export const TOOL_DESCRIPTION =
   "Run a shell command with secret environment variables injected or via sudo, " +
-  "after the user approves the exact command in an OpenCode form. The agent only " +
+  "after the user approves the exact command in OpenCode's permission prompt. The agent only " +
   "sees the output with every secret value redacted.";
 
 /** Same arguments as the Pi tool (adapters/pi/src/index.ts): S1. */
@@ -49,7 +50,7 @@ export const TOOL_INPUT_SCHEMA = {
 
 const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** Validate the tool input; fail closed BEFORE any form or core (S2). */
+/** Validate the tool input; fail closed BEFORE any approval or core (S2). */
 function validateInput(e) {
   if (!e || typeof e !== "object") {
     return { ok: false, error: "invalid input: expected an object" };
@@ -119,9 +120,10 @@ function resolveCwd(ctx, context, cwdArg) {
 }
 
 /**
- * Handle one `nod_run` call: validate, approve through the own form (S2),
- * then locate the core and run it out of band (S3). Returns the tool result
- * with only the core's redacted output, exit code and ok flag (S1).
+ * Handle one `nod_run` call: validate, approve through OpenCode's permission
+ * prompt (S2), then locate the core and run it out of band (S3). Returns the
+ * tool result with only the core's redacted output, exit code and ok flag
+ * (S1).
  */
 export async function executeNodRun(ctx, params, context, deps = {}) {
   const parsed = validateInput(params);
@@ -131,9 +133,9 @@ export async function executeNodRun(ctx, params, context, deps = {}) {
 
   // Locate and validate the core BEFORE asking the user (R4-findcore-after-
   // approval-uncached): a missing or protocol-mismatched core fails before
-  // the form is created, not after the user answered. The probe is tied to
+  // the prompt is raised, not after the user answered. The probe is tied to
   // context.signal and capped (core.js findCore). Nothing is spawned for
-  // `nod exec` until the user answered exactly Run.
+  // `nod exec` until the user approved.
   const find = deps.findCore ?? findCore;
   let found;
   try {
@@ -147,36 +149,31 @@ export async function executeNodRun(ctx, params, context, deps = {}) {
     throw err instanceof Error ? err : new Error(String(err));
   }
 
-  // S2: approval on every call through the plugin's own form; nothing is
-  // remembered between calls. The wait races context.signal (S4): abort
-  // while waiting cancels the form and throws the cancellation (nothing runs).
-  const decision = await approveViaForm({
+  // S2: approval on every call through OpenCode's own permission prompt;
+  // nothing is remembered between calls. Permission errors (decline, rejection
+  // with feedback, any error) propagate as-is — never tool output. The wait
+  // races context.signal (S4): abort while pending rejects the lingering
+  // request and throws the cancellation (nothing runs, now or later).
+  await approveViaPermission({
     ctx,
     sessionID: context.sessionID,
+    agent: context.agent,
+    messageID: context.messageID,
+    callID: context.id,
     command,
     secretNames,
     sudo,
     cwd,
     signal: context.signal,
-    sleep: deps.sleep,
   });
-  if (decision === "denied") {
-    // Deny/Escape: the user said no.
-    throw new Error(DENIED_MESSAGE);
-  }
-  if (decision !== "run") {
-    // A broken approval channel (get error or unknown state): the distinct
-    // channel-error message, fail-closed just the same (R3-deny-masks-errors).
-    throw new Error(decision);
-  }
-  // Aborted after the Run answer but before anything was spawned: report
+  // Aborted after the approval but before anything was spawned: report
   // that NOTHING ran (verifier suggestion 6), not "may have partially run".
   if (context.signal?.aborted) {
     throw new Error(CANCELLED_NOTHING_RAN_MESSAGE);
   }
 
-  // Only an explicit Run gets here: exec (S3: the request carries NAMES/flags
-  // only; the core collects values out of band).
+  // Only an explicit approval gets here: exec (S3: the request carries
+  // NAMES/flags only; the core collects values out of band).
   const request = buildRequest({ command, secretNames, sudo, timeoutSeconds, cwd });
   const run = deps.runExec ?? runExec;
   let resp;
@@ -211,10 +208,13 @@ export function createNodPlugin(deps = {}) {
     id: "nod",
     setup(ctx) {
       // S1: register the tool with ctx.tool.transform → editor.add; no
-      // namespace, so the effective name stays `nod_run` (L4.3). No
-      // permission hook: tool calls run through Tool.run with no permission
-      // evaluation (verifier finding 3) — approval is the form itself, and
-      // every call opens a new one (nothing is remembered).
+      // namespace, so the effective name stays `nod_run` (L4.3). Approval is
+      // the explicit ctx.permission.assert in execute (S2) with no `save`, so
+      // "always" never persists a rule (L4.4). The evaluate hook below forces
+      // `ask` for nod_run on every call (L2): an environment whose evaluation
+      // would resolve nod_run to `allow` (observed live 2026-12-09) must still
+      // prompt — the hook runs after saved rules merge (NOTES (d)).
+      registerAlwaysAskHook(ctx);
       ctx.tool.transform((editor) => {
         editor.add({
           name: "nod_run",
@@ -224,10 +224,10 @@ export function createNodPlugin(deps = {}) {
           // Mode (defaultCodeMode = tool.options?.codemode !== false,
           // packages/core/src/tool/runtime.ts:384), so a Code Mode agent
           // reached nod_run only inside the `execute` tool and the approval
-          // form never surfaced to the user. options.codemode === false
+          // never surfaced to the user. options.codemode === false
           // (packages/schema/src/tool.ts:51) offers the tool directly
           // (packages/core/src/tool.ts:637), so the model calls nod_run and
-          // the form flow runs as designed.
+          // the permission flow runs as designed.
           options: { codemode: false },
           execute: (params, context) => executeNodRun(ctx, params, context, deps),
         });

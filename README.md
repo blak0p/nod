@@ -26,7 +26,7 @@ agent ◀── ok / exit code / redacted output
 | `core/` | Go core, binary `nod` |
 | `adapters/pi/` | Pi extension (also covers Gentle Shell) |
 | `adapters/claude-code/` | Claude Code mod (`nod_run` tool, approval in the chat with Deny first; secrets and the sudo password collected by the core in a native dialog) |
-| `adapters/opencode/` | OpenCode 2.x plugin (`nod_run` tool, approval in its own form with Deny first, every call; secrets and the sudo password collected by the core in a native dialog) |
+| `adapters/opencode/` | OpenCode 2.x plugin (`nod_run` tool, approval through OpenCode's permission prompt on every call — "always" saves nothing; secrets and the sudo password collected by the core in a native dialog) |
 | `odd/tasks/` | Feature specifications and task tracking |
 
 ## Supported platforms

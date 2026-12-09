@@ -2,17 +2,15 @@
 
 An OpenCode **2.x** server plugin that registers the `nod_run` tool: it runs a
 shell command with secret environment variables injected or via sudo, after you
-approve the exact command in an OpenCode **form**. The command runs through the
-**nod core** (`core/`), which returns the output with every secret value
-replaced by `[REDACTED]`.
+approve the exact command in **OpenCode's own permission prompt**. The command
+runs through the **nod core** (`core/`), which returns the output with every
+secret value replaced by `[REDACTED]`.
 
 Like the Claude Code adapter (`adapters/claude-code/`), secret values and the
 sudo password **never enter OpenCode at all**: the plugin sends only secret
 NAMES and flags (`collect_secrets` / `collect_sudo_password`, protocol v1); the
 core collects the values itself in a native masked dialog before running the
-command. OpenCode forms have no masked field, so they are only the approval
-channel — they carry the command text, secret names, the sudo flag and the
-folder, never values.
+command.
 
 ## Install the core
 
@@ -43,25 +41,32 @@ server treats them as npm package specs). A plugin directory without a
 
 ## How approval works
 
-- **Every call asks.** Every call opens a new approval form and nothing is
-  remembered between calls.
-- **Own form with all the details.** Before anything runs, OpenCode shows a
-  form with the exact, complete command, the secret NAMES (never values),
-  whether sudo is needed and the folder (cwd). (OpenCode's own permission
-  prompt would show only "Call tool nod_run" for a custom action, so the
-  plugin uses its own form.)
-- **Deny first.** The choice offers `Deny` then `Run` with no default, so a
-  bare Enter picks Deny. Escape cancels the form, which also counts as Deny.
-  Anything but an explicit `Run` means the command is not run at all — not
-  even the core is spawned.
-- **Stopping.** If you stop the session while the form waits, the form is
-  cancelled and nothing runs. If you stop while the command runs, the `nod
-  exec` child is terminated (the core kills the whole process tree) and the
-  command may have partially run — the tool says so.
-- **Not available under `opencode run`.** Non-interactive runs cancel every
-  form immediately, so the command is never run there (the run itself fails
-  with "Cancelled a request that this run cannot answer"). Approval requires
-  an interactive client (TUI, desktop, ACP).
+Approval uses **OpenCode's own permission prompt** (`ctx.permission.assert`),
+asked on every call:
+
+- **The prompt shows "Call tool nod_run".** The exact command, the secret
+  NAMES (never values), the sudo flag and the folder travel in the request
+  (`resources`/`metadata`); the TUI draws them in the `nod_run` tool row right
+  above the prompt (the tool input), so that is where you read the details.
+- **Every call asks; "always" saves nothing.** The request carries no `save`
+  patterns, so answering "always" behaves like "once" — nothing is persisted
+  and the next call asks again. The plugin also registers an OpenCode
+  `permission.evaluate` hook that forces `ask` for `nod_run` on every call,
+  whatever the configured rules or evaluation defaults say — so the prompt is
+  never bypassed.
+- **Deny first in practice.** Reject, dismiss (Escape), cancel, a non-
+  interactive session or any permission error means the command is not run —
+  not even the core is spawned. The permission error propagates; it is never
+  returned to the model as tool output.
+- **Stopping.** If you stop the session while the prompt waits, the pending
+  request is rejected and nothing runs. If you stop while the command runs,
+  the `nod exec` child is terminated (the core kills the whole process tree)
+  and the command may have partially run — the tool says so.
+- **`opencode run` never runs it.** Non-interactive runs auto-reject every
+  ask with feedback, so the command is not run there. `--auto` does not
+  approve it either: the request carries `metadata.required: true`, which
+  `opencode run --auto` respects by auto-rejecting instead of auto-approving.
+  Approval requires an interactive client (TUI, desktop, ACP).
 
 The tool returns only the core's redacted output, exit code and ok flag — the
 same contract as the Pi tool. The agent never sees secret values.
@@ -75,7 +80,7 @@ adapters/opencode/
                               a plugin directory without package.json
                               resolves to index.js)
     src/plugin.js             tool registration and the execute flow
-    src/approval.js           the approval form (create, poll, signal race)
+    src/approval.js           the approval wait (permission.assert + signal race)
     src/core.js               core detection (nod version) and nod exec
     src/request.js            protocol v1 request (names/flags only) + result
   test/                       unit tests with a fake ctx (node --test, no deps)
@@ -90,7 +95,7 @@ cd adapters/opencode && npm test
 ```
 
 The tests run with `node --test` and no package dependencies: the plugin logic
-lives in modules with injected deps (core execution and the form wait), so
+lives in modules with injected deps (core execution and the approval wait), so
 they never import `@opencode/plugin` — the same posture as `adapters/pi`.
 
 Requirements:

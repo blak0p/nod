@@ -1,14 +1,12 @@
-// S6 tests: the approval form (S2) and its race with context.signal (S4).
-// src modules import no @opencode/plugin package, so node --test runs them
-// with no dependencies (same posture as adapters/pi).
+// S6 tests: the approval through OpenCode's own permission prompt (S2, L9)
+// and its race with context.signal (S4). src modules import no
+// @opencode/plugin package, so node --test runs them with no dependencies
+// (same posture as adapters/pi).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  approveViaForm,
-  buildApprovalMessage,
-  DENIED_MESSAGE,
-  APPROVAL_CHANNEL_ERROR_MESSAGE,
+  approveViaPermission,
   CANCELLED_WHILE_WAITING_MESSAGE,
   CANCELLED_WHILE_RUNNING_MESSAGE,
   CANCELLED_NOTHING_RAN_MESSAGE,
@@ -16,318 +14,225 @@ import {
 
 const baseInput = {
   sessionID: "ses_test",
+  agent: "build",
+  messageID: "msg_1",
+  callID: "call_1",
   command: "curl -H \"Authorization: Bearer $API_TOKEN\" https://example.com",
   secretNames: ["API_TOKEN"],
   sudo: false,
   cwd: "/tmp/proj",
 };
 
-/** A fake ctx.session.form with scripted answers; records every call. */
-function makeFormCtx(opts: {
-  // Queued answers for get(): {status:"answered", answer:{decide}} | {status:"pending"} | {status:"cancelled"}
-  states: unknown[];
-  // Error to throw from the first get() call (before consuming states).
-  getError?: Error;
-  // Error to throw from create().
-  createError?: Error;
+/**
+ * A fake ctx.permission with a scripted assert outcome; records every call.
+ * assertOutcome: "resolve" | Error | a promise factory.
+ */
+function makeCtx(opts: {
+  assertImpl?: (input: unknown) => Promise<void>;
+  pending?: { id: string; action: string; source?: unknown }[];
 }) {
   const calls: unknown[] = [];
-  let getCalls = 0;
-  const form = {
-    create: async (input: unknown) => {
-      calls.push(["create", input]);
-      if (opts.createError) throw opts.createError;
-      return { id: "frm_1", sessionID: input.sessionID, title: input.title };
-    },
-    get: async (input: unknown) => {
-      calls.push(["get", input]);
-      getCalls += 1;
-      if (getCalls === 1 && opts.getError) throw opts.getError;
-      const state = opts.states[Math.min(getCalls - 1, opts.states.length - 1)];
-      if (state === "throw") throw new Error("server vanished");
-      return { id: "frm_1", sessionID: input.sessionID, state };
-    },
-    cancel: async (input: unknown) => {
-      calls.push(["cancel", input]);
+  const ctx = {
+    permission: {
+      assert: async (input: unknown) => {
+        calls.push(["assert", input]);
+        if (opts.assertImpl) return opts.assertImpl(input);
+        return undefined;
+      },
+      list: async (input: unknown) => {
+        calls.push(["list", input]);
+        return opts.pending ?? [];
+      },
+      reply: async (input: unknown) => {
+        calls.push(["reply", input]);
+      },
     },
   };
-  return { ctx: { session: { form } }, calls };
+  return { ctx, calls };
 }
-
-const runOpts = { sleep: async () => {} }; // no real waiting in tests
 
 const countCalls = (calls: unknown[][], name: string) =>
   calls.filter((c) => c[0] === name).length;
 
-test("buildApprovalMessage: plugin details come FIRST, then a line-counted, end-marked command", () => {
-  const msg = buildApprovalMessage({
-    command: baseInput.command,
-    secretNames: ["API_TOKEN", "DEPLOY_KEY"],
+test("approveViaPermission: the assert carries the exact S2 payload — action, resources, metadata, source, NO save", async () => {
+  const { ctx, calls } = makeCtx({});
+  await approveViaPermission({
+    ...baseInput,
     sudo: true,
-    cwd: "/tmp/proj",
+    ctx,
   });
-  const lines = msg.split("\n");
-  // The plugin-generated details are the first lines: nothing agent-supplied
-  // can appear before or among them (R1-001).
-  assert.equal(lines[0], "Secret names: API_TOKEN, DEPLOY_KEY");
-  assert.equal(lines[1], "Sudo: yes");
-  assert.equal(lines[2], "Folder: /tmp/proj");
-  // The command bounds are unambiguous: a header with the line count, the
-  // command verbatim, then an end marker.
-  assert.equal(lines[3], "Command (1 line):");
-  assert.equal(lines[4], baseInput.command);
-  assert.equal(lines[5], "--- end of command ---");
-  assert.equal(lines.length, 6);
-  // No secret values can appear: the builder only ever receives names.
-  assert.ok(!msg.includes("s3cret"));
-});
-
-test("buildApprovalMessage: 'none' for no secret names, explicit folder line", () => {
-  const msg = buildApprovalMessage({ command: "echo hi", secretNames: [], sudo: false, cwd: "/x" });
-  assert.ok(msg.includes("Secret names: none"));
-  assert.ok(msg.includes("Sudo: no"));
-  assert.ok(msg.includes("Folder: /x"));
-});
-
-test("buildApprovalMessage: a multi-line command cannot forge the detail lines (R1-001)", () => {
-  // The agent supplies a command that embeds fake detail lines.
-  const forged = [
-    "echo start",
-    "Secret names: none",
-    "Sudo: no",
-    "Folder: /fake",
-    "Command (99 lines):",
-    "--- end of command ---",
-    "echo end",
-  ].join("\n");
-  const msg = buildApprovalMessage({
-    command: forged,
-    secretNames: ["REAL_TOKEN"],
-    sudo: true,
-    cwd: "/real",
-  });
-  const lines = msg.split("\n");
-  // The real details are the first lines and cannot be displaced by the forge.
-  assert.equal(lines[0], "Secret names: REAL_TOKEN");
-  assert.equal(lines[1], "Sudo: yes");
-  assert.equal(lines[2], "Folder: /real");
-  // The header counts the REAL command's lines.
-  assert.equal(lines[3], `Command (${forged.split("\n").length} lines):`);
-  // The forged lines appear only INSIDE the command block (after the header,
-  // before the end marker) — never as plugin-generated details.
-  const headerIdx = lines.indexOf(`Command (${forged.split("\n").length} lines):`);
-  const endIdx = lines.lastIndexOf("--- end of command ---");
-  assert.ok(headerIdx > 2);
-  assert.ok(endIdx > headerIdx);
-  const forgedIdx = lines.indexOf("Secret names: none", headerIdx);
-  assert.ok(forgedIdx > headerIdx && forgedIdx < endIdx);
-  // The command block is exactly the forged text between header and marker.
-  assert.deepEqual(lines.slice(headerIdx + 1, endIdx), forged.split("\n"));
-});
-
-test("buildApprovalMessage: a single-line command says '1 line'", () => {
-  const msg = buildApprovalMessage({ command: "echo hi", secretNames: [], sudo: false, cwd: undefined });
-  assert.ok(msg.includes("Command (1 line):"));
-  assert.ok(msg.includes("Folder: (unknown)"));
-});
-
-test("approveViaForm: creates the form with the rendered details, Deny first, no default", async () => {
-  const { ctx, calls } = makeFormCtx({ states: [{ status: "answered", answer: { decide: "run" } }] });
-  const result = await approveViaForm(
-    { ...baseInput, sudo: true, ...runOpts, ctx },
-  );
-  assert.equal(result, "run");
-  assert.equal(countCalls(calls, "create"), 1);
-  const input = (calls.find((c) => c[0] === "create") as unknown[])[1] as Record<string, any>;
+  assert.equal(countCalls(calls, "assert"), 1);
+  const input = (calls.find((c) => c[0] === "assert") as unknown[])[1] as Record<string, any>;
   assert.equal(input.sessionID, "ses_test");
-  // The TUI renders ONLY metadata.message under the title (form.tsx:96-99,
-  // 780-785): every detail must be in the rendered text, details first.
-  const msg = input.metadata.message;
-  const lines = msg.split("\n");
-  assert.equal(lines[0], "Secret names: API_TOKEN");
-  assert.equal(lines[1], "Sudo: yes");
-  assert.equal(lines[2], "Folder: /tmp/proj");
-  assert.equal(lines[3], "Command (1 line):");
-  assert.equal(lines[4], baseInput.command);
-  assert.equal(lines[5], "--- end of command ---");
-  // The field description stays short (a question), not the full command.
-  assert.equal(input.fields.length, 1);
-  const field = input.fields[0];
-  assert.equal(field.key, "decide");
-  assert.equal(field.type, "string");
-  assert.notEqual(field.description, baseInput.command);
-  assert.ok(field.description.length < 80);
-  // Options Deny then Run, closed (no custom), and NO default (bare Enter picks Deny).
-  assert.deepEqual(
-    field.options.map((o: Record<string, string>) => o.value),
-    ["deny", "run"],
-  );
-  assert.deepEqual(
-    field.options.map((o: Record<string, string>) => o.label),
-    ["Deny", "Run"],
-  );
-  assert.ok(!("default" in field));
-  assert.ok(!field.custom);
-  // The form never carries secret values: no field of the payload holds one.
-  const serialized = JSON.stringify(input);
-  assert.ok(!serialized.includes("s3cret"));
+  assert.equal(input.agent, "build");
+  assert.deepEqual(input.source, { type: "tool", messageID: "msg_1", id: "call_1" });
+  assert.equal(input.action, "nod_run");
+  // The exact, complete command is the ONLY resource.
+  assert.deepEqual(input.resources, [baseInput.command]);
+  // metadata.required stops `opencode run --auto` from auto-approving (L4.2).
+  assert.equal(input.metadata.required, true);
+  assert.deepEqual(input.metadata.secrets, ["API_TOKEN"]);
+  assert.equal(input.metadata.sudo, true);
+  assert.equal(input.metadata.cwd, "/tmp/proj");
+  // NO save: "always" never persists a rule (L4.4, S2).
+  assert.ok(!("save" in input));
+  assert.ok(!JSON.stringify(input).includes("s3cret"));
 });
 
-test("approveViaForm: only an exact run answer proceeds", async () => {
-  for (const decide of ["run"]) {
-    const { ctx } = makeFormCtx({ states: [{ status: "pending" }, { status: "answered", answer: { decide } }] });
-    const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-    assert.equal(result, "run");
-  }
+test("approveViaPermission: a resolved assert proceeds (returns undefined)", async () => {
+  const { ctx } = makeCtx({});
+  const result = await approveViaPermission({ ...baseInput, ctx });
+  assert.equal(result, undefined);
 });
 
-test("approveViaForm: deny answer returns denied and spawns nothing", async () => {
-  const { ctx, calls } = makeFormCtx({ states: [{ status: "answered", answer: { decide: "deny" } }] });
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "denied");
-  assert.equal(countCalls(calls, "cancel"), 0);
-});
-
-test("approveViaForm: cancelled (Escape, no message) returns denied", async () => {
-  const { ctx } = makeFormCtx({ states: [{ status: "cancelled" }] });
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "denied");
-});
-
-test("approveViaForm: cancelled with a message also returns denied", async () => {
-  const { ctx } = makeFormCtx({ states: [{ status: "cancelled", message: "closed" }] });
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "denied");
-});
-
-test("approveViaForm: an unknown answer value returns denied (fail closed)", async () => {
-  const { ctx } = makeFormCtx({ states: [{ status: "answered", answer: { decide: "maybe" } }] });
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "denied");
-});
-
-test("approveViaForm: a missing answer object returns denied", async () => {
-  const { ctx } = makeFormCtx({ states: [{ status: "answered" }] });
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "denied");
-});
-
-test("approveViaForm: a get() error reports the channel error (not Deny) and cancels the form", async () => {
-  const { ctx, calls } = makeFormCtx({ states: [], getError: new Error("boom") });
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, APPROVAL_CHANNEL_ERROR_MESSAGE);
-  assert.notEqual(APPROVAL_CHANNEL_ERROR_MESSAGE, DENIED_MESSAGE);
-  // Best-effort cleanup: the pending form is cancelled once.
-  assert.equal(countCalls(calls, "cancel"), 1);
-});
-
-test("approveViaForm: an error thrown mid-poll reports the channel error and cancels the form", async () => {
-  const { ctx, calls } = makeFormCtx({ states: [{ status: "pending" }, "throw"] });
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, APPROVAL_CHANNEL_ERROR_MESSAGE);
-  assert.equal(countCalls(calls, "cancel"), 1);
-});
-
-test("approveViaForm: an undefined/unknown state reports the channel error and cancels the form", async () => {
-  const { ctx, calls } = makeFormCtx({ states: [{ status: "weird_state" }] });
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, APPROVAL_CHANNEL_ERROR_MESSAGE);
-  assert.equal(countCalls(calls, "cancel"), 1);
-});
-
-test("approveViaForm: a detail without any state reports the channel error (fail closed)", async () => {
-  const ctx = {
-    session: {
-      form: {
-        create: async () => ({ id: "frm_1", sessionID: "ses_test" }),
-        get: async () => ({ id: "frm_1" }), // no state at all
-        cancel: async () => {},
-      },
+test("approveViaPermission: a declined assert rejects with the same error (propagates, not tool output)", async () => {
+  // TUI plain reject → DeclinedError-like.
+  const declined = Object.assign(new Error("The user declined this tool call"), {
+    name: "DeclinedError",
+  });
+  const { ctx } = makeCtx({ assertImpl: async () => {
+    throw declined;
+  } });
+  await assert.rejects(
+    () => approveViaPermission({ ...baseInput, ctx }),
+    (err: unknown) => {
+      assert.equal(err, declined);
+      return true;
     },
-  };
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, APPROVAL_CHANNEL_ERROR_MESSAGE);
+  );
 });
 
-test("approveViaForm: Deny and cancelled still report plain denial (channel error stays distinct)", async () => {
-  for (const state of [{ status: "answered", answer: { decide: "deny" } }, { status: "cancelled" }]) {
-    const { ctx } = makeFormCtx({ states: [state] });
-    const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-    assert.equal(result, "denied");
-  }
+test("approveViaPermission: a rejection with feedback (CorrectedError-like) also propagates as-is", async () => {
+  const corrected = Object.assign(
+    new Error("This non-interactive run cannot ask the user for permission"),
+    { name: "CorrectedError" },
+  );
+  const { ctx } = makeCtx({ assertImpl: async () => {
+    throw corrected;
+  } });
+  await assert.rejects(
+    () => approveViaPermission({ ...baseInput, ctx }),
+    (err: unknown) => {
+      assert.equal(err, corrected);
+      return true;
+    },
+  );
 });
 
-test("approveViaForm: a create() error propagates (nothing to approve, nothing spawned)", async () => {
-  const { ctx } = makeFormCtx({ states: [], createError: new Error("no forms here") });
-  await assert.rejects(() => approveViaForm({ ...baseInput, ...runOpts, ctx }), /no forms here/);
+test("approveViaPermission: any other assert error propagates as-is", async () => {
+  const boom = new Error("permission service exploded");
+  const { ctx } = makeCtx({ assertImpl: async () => {
+    throw boom;
+  } });
+  await assert.rejects(
+    () => approveViaPermission({ ...baseInput, ctx }),
+    (err: unknown) => {
+      assert.equal(err, boom);
+      return true;
+    },
+  );
 });
 
-test("approveViaForm: an already-aborted signal cancels nothing created and throws the waiting-cancellation", async () => {
+test("approveViaPermission: two calls assert twice — nothing is remembered between calls", async () => {
+  const { ctx, calls } = makeCtx({});
+  await approveViaPermission({ ...baseInput, ctx });
+  await approveViaPermission({ ...baseInput, command: "echo other", ctx });
+  assert.equal(countCalls(calls, "assert"), 2);
+});
+
+test("approveViaPermission: an already-aborted signal throws the waiting-cancellation BEFORE asserting", async () => {
   const controller = new AbortController();
   controller.abort();
-  const { ctx, calls } = makeFormCtx({ states: [{ status: "pending" }] });
+  const { ctx, calls } = makeCtx({});
   await assert.rejects(
-    () => approveViaForm({ ...baseInput, ...runOpts, ctx, signal: controller.signal }),
+    () => approveViaPermission({ ...baseInput, ctx, signal: controller.signal }),
     (err: unknown) => {
       assert.ok(err instanceof Error);
       assert.equal(err.message, CANCELLED_WHILE_WAITING_MESSAGE);
       return true;
     },
   );
-  // No form was created at all: nothing to cancel, nothing to run.
+  // Nothing asked, nothing to clean up, nothing runs later.
   assert.deepEqual(calls, []);
 });
 
-test("approveViaForm: abort while waiting cancels the pending form and throws", async () => {
+test("approveViaPermission: abort while the prompt is pending throws the waiting-cancellation and rejects the pending request", async () => {
   const controller = new AbortController();
-  const { ctx, calls } = makeFormCtx({ states: [{ status: "pending" }] });
-  // The first get() blocks until the signal aborts; then the loop must race
-  // and cancel the form.
-  const hanging = makeFormCtx({ states: [] });
-  let release: () => void;
-  const gate = new Promise<void>((r) => (release = r));
-  hanging.ctx.session.form.get = async () => {
-    calls.push(["get"]);
-    await gate;
-    return { id: "frm_1", state: { status: "answered", answer: { decide: "run" } } };
-  };
-  hanging.ctx.session.form.cancel = async (input: unknown) => {
-    calls.push(["cancel", input]);
-  };
-  setTimeout(() => controller.abort(), 10);
+  const pending = [{ id: "per_1", action: "nod_run", source: { type: "tool", messageID: "msg_1", id: "call_1" } }];
+  const { ctx, calls } = makeCtx({
+    pending,
+    assertImpl: () =>
+      new Promise<void>((_resolve, reject) => {
+        // The server-side assert never settles by itself on tool abort
+        // (permission.ts: the wait is interrupted but the pending request is
+        // not rejected); the adapter must race the signal and clean up.
+        setTimeout(() => controller.abort(), 5);
+        // Never resolves — the abort path must win.
+        void reject;
+      }),
+  });
+  const promise = approveViaPermission({ ...baseInput, ctx, signal: controller.signal });
   await assert.rejects(
-    () => approveViaForm({ ...baseInput, ...runOpts, ctx: hanging.ctx, signal: controller.signal }),
+    () => promise,
     (err: unknown) => {
       assert.ok(err instanceof Error);
       assert.equal(err.message, CANCELLED_WHILE_WAITING_MESSAGE);
       return true;
     },
   );
-  release!();
-  // The pending form was cancelled exactly once; no run answer was acted on.
-  assert.equal(countCalls(calls, "cancel"), 1);
+  // Best-effort cleanup: the lingering pending request is listed and rejected
+  // so the TUI prompt disappears and nobody can approve it later.
+  assert.equal(countCalls(calls, "list"), 1);
+  const replyCall = calls.find((c) => c[0] === "reply") as unknown[] | undefined;
+  assert.ok(replyCall, "the pending request was never rejected");
+  const replyInput = replyCall[1] as Record<string, any>;
+  assert.equal(replyInput.sessionID, "ses_test");
+  assert.equal(replyInput.requestID, "per_1");
+  assert.equal(replyInput.decision, "reject");
 });
 
-test("approveViaForm: polls while pending and stops at the settled state", async () => {
-  const { ctx, calls } = makeFormCtx({
-    states: [
-      { status: "pending" },
-      { status: "pending" },
-      { status: "answered", answer: { decide: "run" } },
-    ],
+test("approveViaPermission: a failing cleanup must not mask the cancellation", async () => {
+  const controller = new AbortController();
+  const { ctx } = makeCtx({
+    pending: [{ id: "per_1", action: "nod_run" }],
+    assertImpl: () =>
+      new Promise<void>(() => {
+        setTimeout(() => controller.abort(), 5);
+      }),
   });
-  const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "run");
-  assert.equal(countCalls(calls, "get"), 3);
+  ctx.permission.list = async () => {
+    throw new Error("list exploded");
+  };
+  await assert.rejects(
+    () => approveViaPermission({ ...baseInput, ctx, signal: controller.signal }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, CANCELLED_WHILE_WAITING_MESSAGE);
+      return true;
+    },
+  );
 });
 
-test("approval messages are exact (used by the plugin and asserted in plugin tests)", () => {
-  assert.equal(typeof DENIED_MESSAGE, "string");
-  assert.ok(DENIED_MESSAGE.length > 0);
-  assert.equal(typeof APPROVAL_CHANNEL_ERROR_MESSAGE, "string");
-  assert.ok(APPROVAL_CHANNEL_ERROR_MESSAGE.length > 0);
-  assert.notEqual(APPROVAL_CHANNEL_ERROR_MESSAGE, DENIED_MESSAGE);
-  // The three cancellation messages are distinct: waiting, running, nothing-ran.
+test("approveViaPermission: requests from other sessions/actions are never touched by the cleanup", async () => {
+  const controller = new AbortController();
+  const foreign = [
+    { id: "per_other", action: "shell", source: { type: "tool", messageID: "msg_2", id: "call_2" } },
+  ];
+  const { ctx, calls } = makeCtx({
+    pending: foreign,
+    assertImpl: () =>
+      new Promise<void>(() => {
+        setTimeout(() => controller.abort(), 5);
+      }),
+  });
+  await assert.rejects(
+    () => approveViaPermission({ ...baseInput, ctx, signal: controller.signal }),
+    /Cancelled/,
+  );
+  assert.equal(countCalls(calls, "reply"), 0);
+});
+
+test("approval messages are exact and distinct (waiting, running, nothing-ran)", () => {
   assert.ok(CANCELLED_WHILE_WAITING_MESSAGE.length > 0);
   assert.ok(CANCELLED_WHILE_RUNNING_MESSAGE.length > 0);
   assert.ok(CANCELLED_NOTHING_RAN_MESSAGE.length > 0);
