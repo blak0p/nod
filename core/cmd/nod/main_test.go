@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -16,9 +17,35 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// skipOnWindows skips a test of Unix-only behaviour.
+func skipOnWindows(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix-only: " + reason)
+	}
+}
+
+// echoEnv returns a command, valid in the host's default shell, that prints
+// the environment variable name inside the given template ("%s" is the
+// variable reference).
+func echoEnv(template, name string) string {
+	ref := "$" + name
+	if runtime.GOOS == "windows" {
+		ref = "$env:" + name
+	}
+	return strings.Replace(template, "%s", ref, 1)
+}
+
+// lines normalizes Windows CRLF line ends so outputs compare the same everywhere.
+func lines(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+
 func buildNod(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "nod")
+	name := "nod"
+	if runtime.GOOS == "windows" {
+		name = "nod.exe"
+	}
+	bin := filepath.Join(t.TempDir(), name)
 	out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("build failed: %v\n%s", err, out)
@@ -45,7 +72,7 @@ func TestCLI(t *testing.T) {
 
 	t.Run("exec redacts secrets", func(t *testing.T) {
 		cmd := exec.Command(bin, "exec")
-		cmd.Stdin = strings.NewReader(`{"version":1,"command":"echo $TOKEN","secrets":{"TOKEN":"abc-999"}}`)
+		cmd.Stdin = strings.NewReader(`{"version":1,"command":"` + echoEnv("echo %s", "TOKEN") + `","secrets":{"TOKEN":"abc-999"}}`)
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
@@ -54,7 +81,7 @@ func TestCLI(t *testing.T) {
 		if err := json.Unmarshal(out, &res); err != nil {
 			t.Fatalf("bad json %q: %v", out, err)
 		}
-		if !res.OK || res.Output != "[REDACTED]\n" || strings.Contains(string(out), "abc-999") {
+		if !res.OK || lines(res.Output) != "[REDACTED]\n" || strings.Contains(string(out), "abc-999") {
 			t.Fatalf("unexpected: %s", out)
 		}
 	})
@@ -76,6 +103,7 @@ func TestCLI(t *testing.T) {
 	})
 
 	t.Run("exec sudo uses askpass once and redacts the password", func(t *testing.T) {
+		skipOnWindows(t, "sudo -A with SUDO_ASKPASS over a Unix socket and a /bin/sh fake sudo")
 		fakeDir := t.TempDir()
 		log := filepath.Join(fakeDir, "calls")
 		// Fake sudo: requires -A, asks $SUDO_ASKPASS like the real one,
@@ -129,7 +157,7 @@ exit 1
 
 	t.Run("exec without sudo password leaves sudo untouched", func(t *testing.T) {
 		cmd := exec.Command(bin, "exec")
-		cmd.Stdin = strings.NewReader(`{"version":1,"command":"echo \"[$SUDO_ASKPASS]\""}`)
+		cmd.Stdin = strings.NewReader(`{"version":1,"command":"` + echoEnv(`echo \"[%s]\"`, "SUDO_ASKPASS") + `"}`)
 		cmd.Env = append(os.Environ(), "SUDO_ASKPASS=")
 		out, err := cmd.Output()
 		if err != nil {
@@ -137,12 +165,13 @@ exit 1
 		}
 		var res protocol.Response
 		_ = json.Unmarshal(out, &res)
-		if !res.OK || res.Output != "[]\n" {
+		if !res.OK || lines(res.Output) != "[]\n" {
 			t.Fatalf("unexpected: %s", out)
 		}
 	})
 
 	t.Run("exec collects secrets through the prompt program", func(t *testing.T) {
+		skipOnWindows(t, "the fake prompt program is a /bin/sh script")
 		dir := t.TempDir()
 		log := filepath.Join(dir, "argv.log")
 		prompt := filepath.Join(dir, "fake-prompt")
@@ -171,6 +200,7 @@ exit 1
 	})
 
 	t.Run("exec collects the sudo password and serves it once", func(t *testing.T) {
+		skipOnWindows(t, "sudo -A askpass over a Unix socket and /bin/sh fakes")
 		fakeDir := t.TempDir()
 		sudoLog := filepath.Join(fakeDir, "calls")
 		// Fake sudo: requires -A and asks $SUDO_ASKPASS like the real one,
@@ -223,6 +253,7 @@ exit 1
 	})
 
 	t.Run("exec ignores an askpass program named in the request", func(t *testing.T) {
+		skipOnWindows(t, "the fake prompt programs are /bin/sh scripts")
 		dir := t.TempDir()
 		benignLog := filepath.Join(dir, "benign.log")
 		benign := filepath.Join(dir, "benign-prompt")
@@ -260,6 +291,7 @@ exit 1
 	})
 
 	t.Run("askpass without a reachable socket fails", func(t *testing.T) {
+		skipOnWindows(t, "the askpass helper dials a Unix socket")
 		out, err := exec.Command(bin, "askpass", filepath.Join(t.TempDir(), "missing.sock")).CombinedOutput()
 		ee, ok := err.(*exec.ExitError)
 		if !ok || ee.ExitCode() != 1 || !strings.HasPrefix(string(out), "nod askpass: ") {

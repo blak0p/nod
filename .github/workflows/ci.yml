@@ -14,9 +14,19 @@ concurrency:
 
 jobs:
   core:
-    name: core (go test)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: core (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu
+            os: ubuntu-latest
+          - name: macos
+            os: macos-latest
+          - name: windows
+            os: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,12 +36,127 @@ jobs:
         with:
           go-version-file: core/go.mod
           cache: false
+      - name: gofmt check
+        if: hashFiles('core/go.mod') != '' && matrix.name == 'ubuntu'
+        working-directory: core
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt needed"; exit 1; }
       - if: hashFiles('core/go.mod') != ''
         working-directory: core
+        shell: bash
         run: |
-          test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt needed"; exit 1; }
+          set -euo pipefail
           go vet ./...
           go test ./...
+
+  core-fedora:
+    name: core (fedora)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c # fedora:latest as of 2026-12-08
+    steps:
+      - name: upgrade OS and install prerequisites
+        run: |
+          dnf upgrade -y --refresh
+          dnf install -y git tar gzip ca-certificates sudo
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: trust the checkout (runner owns it, the container runs as root)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - if: hashFiles('core/go.mod') != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - if: hashFiles('core/go.mod') != ''
+        working-directory: core
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test ./...
+
+  core-arch:
+    name: core (arch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: archlinux@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc # archlinux:latest as of 2026-12-08
+    steps:
+      - name: upgrade OS and install prerequisites
+        run: pacman -Syu --noconfirm --needed git tar gzip ca-certificates sudo
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: trust the checkout (runner owns it, the container runs as root)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - if: hashFiles('core/go.mod') != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - if: hashFiles('core/go.mod') != ''
+        working-directory: core
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test ./...
+
+  core-wsl:
+    name: core (wsl)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install WSL Ubuntu
+        if: hashFiles('core/go.mod') != ''
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+      - name: go vet and go test inside WSL
+        if: hashFiles('core/go.mod') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The script goes through stdin: wsl.exe re-parses its arguments,
+          # which breaks quoting inside a bash -c string.
+          # Git Bash sees the checkout as /d/a/..., WSL as /mnt/d/a/...
+          WSL_REPO="/mnt$PWD"
+          # MSYS_NO_PATHCONV/MSYS2_ARG_CONV_EXCL: Git Bash converts POSIX-looking
+          # args (/mnt/...) to Windows paths for native exes like wsl.exe;
+          # keep them as-is so WSL sees the Linux mount path.
+          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+            wsl -d Ubuntu-24.04 -u root -- bash -s -- "$WSL_REPO" <<'WSL_SCRIPT'
+          # One brace group: bash parses it whole before running it, and its
+          # stdin is /dev/null, so no command can swallow the rest of the script.
+          {
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq git tar gzip ca-certificates curl jq sudo >/dev/null
+            REPO="$1"
+            # /mnt/<drive> files are not owned by root: trust them for go's VCS stamp.
+            git config --global --add safe.directory "$REPO"
+            cd "$REPO/core"
+            # Windows checkout gives CRLF endings; strip \r so GOVER is a clean version.
+            GOVER=$(sed -n "s/^go //p" go.mod | tr -d '\r')
+            if ! command -v go >/dev/null 2>&1 || [ "$(go env GOVERSION)" != "go${GOVER}" ]; then
+              curl -fsSL "https://go.dev/dl/?mode=json&include=all" -o /tmp/godl.json
+              SHA256=$(jq -r --arg f "go${GOVER}.linux-amd64.tar.gz" "[.[] | .files[] | select(.filename == \$f) | .sha256][0] // empty" /tmp/godl.json)
+              test -n "$SHA256" || { echo "no published sha256 for go${GOVER}.linux-amd64.tar.gz" >&2; exit 1; }
+              curl -fsSL "https://go.dev/dl/go${GOVER}.linux-amd64.tar.gz" -o /tmp/go.tgz
+              echo "${SHA256}  /tmp/go.tgz" | sha256sum -c -
+              rm -rf /usr/local/go
+              tar -C /usr/local -xzf /tmp/go.tgz
+            fi
+            export PATH=/usr/local/go/bin:$PATH
+            go version
+            go vet ./...
+            go test ./...
+          } </dev/null
+          WSL_SCRIPT
 
   pi-adapter:
     name: pi adapter (node --test)

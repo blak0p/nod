@@ -1,4 +1,6 @@
-package runner
+//go:build !windows
+
+package osadapter
 
 import (
 	"context"

@@ -31,7 +31,10 @@ func collectPinentry(ctx context.Context, program, title, prompt string) (string
 		"SETPROMPT Value:\n" +
 		"GETPIN\n" +
 		"BYE\n"
-	cmd := newCommand(ctx, program)
+	cmd, err := newCommand(ctx, program)
+	if err != nil {
+		return "", err
+	}
 	cmd.Stdin = strings.NewReader(conversation)
 	out := &boundedBuffer{max: 4*maxPromptValueBytes + 4096}
 	cmd.Stdout = out

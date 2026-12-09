@@ -3,18 +3,30 @@ package prompt
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"nod/core/osadapter"
 )
+
+// skipOnWindows skips a test of Unix-only behaviour.
+func skipOnWindows(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix-only: " + reason)
+	}
+}
 
 // fakeBin creates a directory holding fake programs and makes it the whole
 // PATH, so only the programs a test installs are available.
 func fakeBin(t *testing.T) string {
 	t.Helper()
+	skipOnWindows(t, "the fake prompt programs are /bin/sh scripts")
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	t.Setenv(EnvProgram, "")
@@ -22,13 +34,13 @@ func fakeBin(t *testing.T) string {
 	return dir
 }
 
-// pinGOOS pins the OS the default chain resolves for, so the tests pass on
-// any host.
+// pinGOOS pins the platform the default chain resolves for, so the tests
+// pass on any host (S12: the seam lives in the OS adapter now). It uses the
+// SetAdapter(AdapterFor(...)) seam, the same one production picks through.
 func pinGOOS(t *testing.T, os string) {
 	t.Helper()
-	old := goos
-	goos = os
-	t.Cleanup(func() { goos = old })
+	restore := osadapter.SetAdapter(osadapter.AdapterFor(osadapter.Platform(os)))
+	t.Cleanup(restore)
 }
 
 // installArgvProgram installs a fake program that logs its name and argv (one
@@ -69,6 +81,7 @@ func installPinentry(t *testing.T, dir, name, log, getpinReply string) {
 
 func writeExec(t *testing.T, path, script string) {
 	t.Helper()
+	skipOnWindows(t, "the fake prompt programs are /bin/sh scripts")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -323,27 +336,6 @@ func TestCollectPinentryLongDescriptionIsCut(t *testing.T) {
 	}
 }
 
-// S7: macOS uses osascript; the chain elsewhere follows the session.
-func TestDefaultCandidates(t *testing.T) {
-	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
-	cases := []struct {
-		name string
-		goos string
-		env  map[string]string
-		want []string
-	}{
-		{"darwin", "darwin", map[string]string{"DISPLAY": ":0"}, []string{"osascript"}},
-		{"kde", "linux", map[string]string{"WAYLAND_DISPLAY": "w", "XDG_CURRENT_DESKTOP": "KDE"}, []string{"pinentry", "kdialog", "zenity", "systemd-ask-password"}},
-		{"gnome x11", "linux", map[string]string{"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, []string{"pinentry", "zenity", "kdialog", "systemd-ask-password"}},
-		{"headless", "linux", map[string]string{}, []string{"zenity", "kdialog", "systemd-ask-password"}},
-	}
-	for _, c := range cases {
-		if got := defaultCandidates(c.goos, env(c.env)); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: candidates = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
 // S9: osascript gets the title and prompt as argv items, never in the script.
 func TestOsascriptArgvKeepsTextOutOfScript(t *testing.T) {
 	title, text := `T"; do shell script "x`, `P" & (do shell script "y`
@@ -411,6 +403,221 @@ func TestCollectSkipsTerminalOnlyPinentry(t *testing.T) {
 		if err != nil || got != "wrong" {
 			t.Fatalf("%s explicit: Collect = %q, %v; want the explicit program to run", variant, got, err)
 		}
+	}
+}
+
+// invocationAdapter gives its prompt program a platform-specific invocation
+// with the texts as environment data (the Windows credential-dialog shape).
+type invocationAdapter struct{}
+
+func (invocationAdapter) Platform() osadapter.Platform { return osadapter.PlatformLinux }
+
+func (invocationAdapter) ShellArgv(string) ([]string, error) { return nil, nil }
+
+func (invocationAdapter) ConfigureProcess(*exec.Cmd) (func() error, error) { return nil, nil }
+
+func (invocationAdapter) Elevate(context.Context, bool, []string, string) ([]string, func(), []string, error) {
+	return nil, func() {}, nil, nil
+}
+
+func (invocationAdapter) CollectsSudoPassword() bool { return true }
+
+func (invocationAdapter) PromptCandidates(func(string) string) ([]string, error) {
+	return []string{"pwsh"}, nil
+}
+
+func (invocationAdapter) PromptArgv(program, title, prompt string, _ func(string) string) ([]string, []string, bool) {
+	return []string{program, "-NoProfile", "-Command", "dialog-script"},
+		[]string{"NOD_PROMPT_TITLE=" + title, "NOD_PROMPT_TEXT=" + prompt}, true
+}
+
+// S6 wiring: when the adapter gives the prompt program a native invocation,
+// its argv and environment are used instead of the generic contract, and the
+// value is read like from any other program.
+func TestCollectUsesAdapterPromptInvocation(t *testing.T) {
+	dir := fakeBin(t)
+	log := filepath.Join(t.TempDir(), "log")
+	script := "#!/bin/sh\n" +
+		"for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> " + quote(log) + "; done\n" +
+		"printf 'title=%s\\n' \"$NOD_PROMPT_TITLE\" >> " + quote(log) + "\n" +
+		"printf 'text=%s\\n' \"$NOD_PROMPT_TEXT\" >> " + quote(log) + "\n" +
+		"printf '%s\\n' adapter-dialog-value\n"
+	writeExec(t, filepath.Join(dir, "pwsh"), script)
+	t.Cleanup(osadapter.SetAdapter(invocationAdapter{}))
+
+	got, err := collect(t, "nod · TOKEN", "Command:\necho hi")
+	if err != nil || got != "adapter-dialog-value" {
+		t.Fatalf("Collect = %q, %v; want adapter-dialog-value", got, err)
+	}
+	l := readLog(t, log)
+	if !strings.Contains(l, "[-NoProfile]") || !strings.Contains(l, "[dialog-script]") {
+		t.Errorf("the adapter invocation was not used, log:\n%s", l)
+	}
+	if !strings.Contains(l, "title=nod · TOKEN") || !strings.Contains(l, "text=Command:") {
+		t.Errorf("the texts did not travel as environment data, log:\n%s", l)
+	}
+}
+
+// envProbeAdapter plants a pre-set environment on the prompt command (as a
+// platform preparation step would) before the adapter's extra env applies.
+type envProbeAdapter struct{ invocationAdapter }
+
+func (envProbeAdapter) ConfigureProcess(cmd *exec.Cmd) (func() error, error) {
+	cmd.Env = []string{"NOD_PRESET=keepme"}
+	return nil, nil
+}
+
+// R3-prompt-env-override: when the adapter supplies extra env, an Env set
+// earlier survives: the adapter's entries extend it, they never replace it.
+func TestCollectAdapterEnvExtendsExistingEnv(t *testing.T) {
+	dir := fakeBin(t)
+	log := filepath.Join(t.TempDir(), "log")
+	script := "#!/bin/sh\n" +
+		"printf 'preset=%s\\n' \"$NOD_PRESET\" >> " + quote(log) + "\n" +
+		"printf 'title=%s\\n' \"$NOD_PROMPT_TITLE\" >> " + quote(log) + "\n" +
+		"printf '%s\\n' adapter-dialog-value\n"
+	writeExec(t, filepath.Join(dir, "pwsh"), script)
+	t.Cleanup(osadapter.SetAdapter(envProbeAdapter{}))
+
+	got, err := collect(t, "TOKEN", "text")
+	if err != nil || got != "adapter-dialog-value" {
+		t.Fatalf("Collect = %q, %v; want adapter-dialog-value", got, err)
+	}
+	l := readLog(t, log)
+	if !strings.Contains(l, "preset=keepme") {
+		t.Errorf("the Env set earlier did not survive the adapter's extra env, log:\n%s", l)
+	}
+	if !strings.Contains(l, "title=TOKEN") {
+		t.Errorf("the adapter's extra env is missing, log:\n%s", l)
+	}
+}
+
+// windowsDialogAdapter gives the prompt program the real Windows
+// credential-dialog invocation: the osadapter Windows prompt argv builder.
+type windowsDialogAdapter struct{ invocationAdapter }
+
+func (windowsDialogAdapter) PromptArgv(program, title, prompt string, _ func(string) string) ([]string, []string, bool) {
+	return osadapter.WindowsPromptArgv(program, title, prompt)
+}
+
+// S6 hostile input, end to end: a title and prompt carrying single and
+// double quotes, $(...), backticks, an env reference and a newline travel
+// only as environment data. The argv carries the fixed dialog invocation and
+// nothing else, the hostile text appears only in NOD_PROMPT_TITLE /
+// NOD_PROMPT_TEXT, and no file is created by the hostile text.
+func TestCollectWindowsDialogHostileTextStaysInEnv(t *testing.T) {
+	dir := fakeBin(t)
+	log := filepath.Join(t.TempDir(), "log")
+	pwned := filepath.Join(dir, "PWNED")
+	hostile := "Ti\"tle'$(touch " + pwned + ")` $env:PATH\nline2"
+	script := "#!/bin/sh\n" +
+		"printf 'argv0=%s\\n' \"$0\" >> " + quote(log) + "\n" +
+		"for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> " + quote(log) + "; done\n" +
+		"printf 'title=%s\\n' \"$NOD_PROMPT_TITLE\" >> " + quote(log) + "\n" +
+		"printf 'text=%s\\n' \"$NOD_PROMPT_TEXT\" >> " + quote(log) + "\n" +
+		"printf '%s\\n' dialog-value\n"
+	writeExec(t, filepath.Join(dir, "powershell.exe"), script)
+	t.Setenv(EnvProgram, filepath.Join(dir, "powershell.exe"))
+	t.Cleanup(osadapter.SetAdapter(windowsDialogAdapter{}))
+
+	got, err := collect(t, hostile, hostile)
+	if err != nil || got != "dialog-value" {
+		t.Fatalf("Collect = %q, %v; want dialog-value", got, err)
+	}
+	l := readLog(t, log)
+	// The program runs exactly as given, with the fixed invocation.
+	if !strings.Contains(l, "argv0="+filepath.Join(dir, "powershell.exe")) {
+		t.Errorf("the given program must run as-is, log:\n%s", l)
+	}
+	if !strings.Contains(l, "[-NoProfile]\n[-Command]\n[$ErrorActionPreference = 'Stop'") {
+		t.Errorf("the fixed dialog script must be the only script, log:\n%s", l)
+	}
+	// The hostile texts travel only as environment data.
+	if !strings.Contains(l, "title="+hostile) || !strings.Contains(l, "text="+hostile) {
+		t.Errorf("the hostile texts did not travel as environment data, log:\n%s", l)
+	}
+	// No argv item (the script included) carries a hostile fragment.
+	for _, line := range strings.Split(l, "\n") {
+		if !strings.HasPrefix(line, "[") {
+			continue
+		}
+		for _, frag := range []string{"$(touch", "`", "$env:PATH"} {
+			if strings.Contains(line, frag) {
+				t.Errorf("hostile fragment %q reached argv: %q", frag, line)
+			}
+		}
+	}
+	if _, err := os.Stat(pwned); err == nil {
+		t.Fatal("the hostile text created a file: command substitution ran")
+	}
+}
+
+// S7: on wsl the secret dialog opens on the Windows desktop through
+// powershell.exe interop: the fixed S6 invocation runs, the texts travel as
+// environment data, WSLENV carries the names to the Windows process (merged
+// into any existing value, never dropped) and the CRLF value Windows
+// prints is trimmed. The Linux chain stays as a fallback only.
+func TestCollectWSLUsesWindowsDialogViaPowershellInterop(t *testing.T) {
+	dir := fakeBin(t)
+	pinGOOS(t, "wsl")
+	graphical(t, "ubuntu:GNOME") // the Linux chain would be available too
+	log := filepath.Join(t.TempDir(), "log")
+	script := "#!/bin/sh\n" +
+		"for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> " + quote(log) + "; done\n" +
+		"printf 'title=%s\\n' \"$NOD_PROMPT_TITLE\" >> " + quote(log) + "\n" +
+		"printf 'text=%s\\n' \"$NOD_PROMPT_TEXT\" >> " + quote(log) + "\n" +
+		"printf 'wslenv=%s\\n' \"$WSLENV\" >> " + quote(log) + "\n" +
+		"printf 'wsl-secret\\r\\n'\n"
+	writeExec(t, filepath.Join(dir, "powershell.exe"), script)
+	// A Linux-chain program that must stay unused, and an existing WSLENV
+	// value that must survive the merge.
+	installArgvProgram(t, dir, "zenity", log, "fromzenity", 0)
+	t.Setenv("WSLENV", "FOO/u")
+
+	got, err := collect(t, "API_KEY", "Command:\necho hi")
+	if err != nil || got != "wsl-secret" {
+		t.Fatalf("Collect = %q, %v; want the CRLF value trimmed to %q", got, err, "wsl-secret")
+	}
+	l := readLog(t, log)
+	if strings.Contains(l, "fromzenity") {
+		t.Fatalf("the Windows dialog must win over the Linux chain, log:\n%s", l)
+	}
+	if !strings.Contains(l, "[-NoProfile]\n[-Command]\n[$ErrorActionPreference = 'Stop'") {
+		t.Errorf("the fixed S6 dialog script must run, log:\n%s", l)
+	}
+	if !strings.Contains(l, "title=API_KEY") || !strings.Contains(l, "text=Command:\necho hi") {
+		t.Errorf("the texts must travel as environment data, log:\n%s", l)
+	}
+	if !strings.Contains(l, "wslenv=FOO/u:NOD_PROMPT_TITLE:NOD_PROMPT_TEXT") {
+		t.Errorf("WSLENV must carry the prompt texts, keeping the existing entry, log:\n%s", l)
+	}
+}
+
+// S7: an explicit NOD_ASKPASS_PROGRAM still overrides the wsl chain, and it
+// keeps the generic contract (no Windows interop treatment).
+func TestCollectWSLExplicitProgramOverrides(t *testing.T) {
+	dir := fakeBin(t)
+	pinGOOS(t, "wsl")
+	graphical(t, "ubuntu:GNOME")
+	log := filepath.Join(t.TempDir(), "log")
+	installArgvProgram(t, dir, "powershell.exe", log, "frompowershell", 0)
+	custom := filepath.Join(dir, "custom-askpass")
+	writeExec(t, custom, "#!/bin/sh\n"+
+		"printf 'custom\\n' >> "+quote(log)+"\n"+
+		"for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> "+quote(log)+"; done\n"+
+		"printf 'custom-secret\\n'\n")
+	t.Setenv(EnvProgram, custom)
+
+	got, err := collect(t, "API_KEY", "text")
+	if err != nil || got != "custom-secret" {
+		t.Fatalf("Collect = %q, %v; want the explicit program's value", got, err)
+	}
+	l := readLog(t, log)
+	if strings.Contains(l, "frompowershell") {
+		t.Fatalf("the explicit program must override the wsl chain, log:\n%s", l)
+	}
+	if !strings.HasSuffix(l, "[API_KEY]\n[text]\n") {
+		t.Errorf("the explicit program keeps the generic argv contract, log:\n%s", l)
 	}
 }
 

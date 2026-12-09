@@ -8,9 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 
+	"nod/core/osadapter"
 	"nod/core/prompt"
 	"nod/core/protocol"
 	"nod/core/redact"
@@ -25,9 +25,9 @@ const MaxOutputBytes = 64 * 1024
 const maxCaptureBytes = 4 * 1024 * 1024
 
 // Run validates req, collects any values the request asked the core to
-// obtain through the prompt program, runs the command through /bin/sh and
-// returns the outcome with every secret value redacted. Invalid requests
-// never run; a cancelled, empty or failed prompt also never runs.
+// obtain through the prompt program, runs the command through the platform's
+// shell and returns the outcome with every secret value redacted. Invalid
+// requests never run; a cancelled, empty or failed prompt also never runs.
 func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	// values are everything that must never reach the agent: the
 	// adapter-supplied ones first, the collected ones as they arrive. fail
@@ -53,7 +53,8 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 
-	collected, sudoPassword, err := collectRequested(ctx, req)
+	adapter := osadapter.Current()
+	collected, sudoPassword, err := collectRequested(ctx, req, adapter)
 	if err != nil {
 		return fail(err.Error(), "", false)
 	}
@@ -75,7 +76,14 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 		env = append(env, name+"="+value)
 	}
 
-	cleanup, extraEnv, err := prepareSudo(ctx, sudoPassword)
+	// sudoRequested covers both ways a request can ask for elevation: a
+	// password provided by the adapter or collected through the prompt.
+	sudoRequested := req.SudoPassword != "" || req.CollectSudoPassword
+	argv, err := adapter.ShellArgv(req.Command)
+	if err != nil {
+		return fail(err.Error(), "", false)
+	}
+	runArgv, cleanup, extraEnv, err := adapter.Elevate(ctx, sudoRequested, argv, sudoPassword)
 	if err != nil {
 		return fail("could not prepare sudo: "+err.Error(), "", false)
 	}
@@ -83,21 +91,34 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	env = append(env, extraEnv...)
 
 	out := &tailBuffer{limit: maxCaptureBytes}
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", req.Command)
+	cmd := exec.CommandContext(ctx, runArgv[0], runArgv[1:]...)
 	cmd.Dir = req.Cwd
 	cmd.Env = env
 	cmd.Stdin = nil // /dev/null: secrets never travel on the command's stdin
 	cmd.Stdout = out
 	cmd.Stderr = out
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	killReported, err := adapter.ConfigureProcess(cmd)
+	if err != nil {
+		return fail(err.Error(), "", false)
+	}
 	cmd.WaitDelay = 2 * time.Second
 
 	runErr := cmd.Run()
 	output, truncated := finish(out.String(), out.dropped, values)
 
+	// A failed tree kill (L7) must never hide behind the timeout or cancel
+	// outcome: the command may still be running, so the failure is appended.
+	var killErr error
+	if killReported != nil {
+		killErr = killReported()
+	}
+
 	if ctx.Err() == context.DeadlineExceeded {
-		return fail(fmt.Sprintf("command timed out after %ds", timeout), output, truncated)
+		msg := fmt.Sprintf("command timed out after %ds", timeout)
+		if killErr != nil {
+			msg += killFailureNote(killErr, sudoRequested)
+		}
+		return fail(msg, output, truncated)
 	}
 	var exitErr *exec.ExitError
 	switch {
@@ -108,15 +129,34 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	case cmd.Process == nil:
 		return fail("could not start command: "+runErr.Error(), output, truncated)
 	default:
-		return fail("command failed: "+runErr.Error(), output, truncated)
+		msg := "command failed: " + runErr.Error()
+		if killErr != nil {
+			msg += killFailureNote(killErr, sudoRequested)
+		}
+		return fail(msg, output, truncated)
 	}
+}
+
+// killFailureNote extends a timeout or cancel message with a failed tree
+// kill: the command may still be running, so the failure has to be visible
+// instead of hidden behind the timeout/cancel outcome. It names the request
+// elevated only when elevation was requested; otherwise it says "command".
+func killFailureNote(killErr error, sudoRequested bool) string {
+	kind := "command"
+	if sudoRequested {
+		kind = "elevated command"
+	}
+	return fmt.Sprintf("; could not stop the %s (%s); it may still be running", kind, killErr)
 }
 
 // collectRequested collects the values the request asked the core to obtain
 // through the configured prompt program (a native masked dialog). It returns
 // the collected secret values by name and the sudo password (empty when none
 // was requested). Requests without collect fields never launch a prompt.
-func collectRequested(ctx context.Context, req protocol.Request) (secrets map[string]string, sudoPassword string, err error) {
+// A platform that confirms the elevation through the OS (Windows UAC) never
+// opens a sudo password dialog: Elevate wraps the command with the
+// platform's elevation tool instead.
+func collectRequested(ctx context.Context, req protocol.Request, adapter osadapter.Adapter) (secrets map[string]string, sudoPassword string, err error) {
 	if len(req.CollectSecrets) == 0 && !req.CollectSudoPassword {
 		return nil, "", nil
 	}
@@ -132,7 +172,7 @@ func collectRequested(ctx context.Context, req protocol.Request) (secrets map[st
 		}
 		secrets[name] = value
 	}
-	if req.CollectSudoPassword {
+	if req.CollectSudoPassword && adapter.CollectsSudoPassword() {
 		title := "nod · sudo password"
 		text := fmt.Sprintf("nod: enter the sudo password\n\nCommand:\n%s", req.Command)
 		sudoPassword, err = prompt.Collect(ctx, title, text)
