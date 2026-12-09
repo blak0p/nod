@@ -26,6 +26,7 @@ agent ◀── ok / exit code / redacted output
 | `core/` | Go core, binary `nod` |
 | `adapters/pi/` | Pi extension (also covers Gentle Shell) |
 | `adapters/claude-code/` | Claude Code mod (`nod_run` tool, approval in the chat with Deny first; secrets and the sudo password collected by the core in a native dialog) |
+| `adapters/opencode/` | OpenCode 2.x plugin (`nod_run` tool, approval in its own form with Deny first, every call; secrets and the sudo password collected by the core in a native dialog) |
 | `odd/tasks/` | Feature specifications and task tracking |
 
 ## Supported platforms
@@ -71,6 +72,8 @@ CI (`.github/workflows/ci.yml`) runs six `core (<platform>)` jobs — ubuntu,
 macos, windows, fedora, arch and wsl — on every PR and every push to main.
 
 See [core/README.md](core/README.md) for the protocol,
-[adapters/pi/README.md](adapters/pi/README.md) for the Pi adapter and
+[adapters/pi/README.md](adapters/pi/README.md) for the Pi adapter,
 [adapters/claude-code/README.md](adapters/claude-code/README.md) for the
-Claude Code adapter.
+Claude Code adapter and
+[adapters/opencode/README.md](adapters/opencode/README.md) for the OpenCode
+adapter.
