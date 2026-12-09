@@ -67,9 +67,29 @@ asked on every call:
   approve it either: the request carries `metadata.required: true`, which
   `opencode run --auto` respects by auto-rejecting instead of auto-approving.
   Approval requires an interactive client (TUI, desktop, ACP).
+- **`sudo: true` does not add `sudo`.** The command itself must contain
+  `sudo` (e.g. `sudo whoami`); `sudo: true` only makes the core collect the
+  sudo password in its native masked dialog before running the command.
 
 The tool returns only the core's redacted output, exit code and ok flag — the
 same contract as the Pi tool. The agent never sees secret values.
+
+## Known limitations (OpenCode 2.5)
+
+- **Enter approves immediately.** OpenCode's permission prompt preselects
+  "Allow once", so a bare Enter approves the call. Read the tool row before
+  pressing Enter.
+- **The prompt hides the command.** The prompt shows only "Call tool
+  nod_run"; the exact command is in the `nod_run` tool row above it, and that
+  row shows a multi-line command flattened onto one line (e.g. a command with
+  `echo uno` / `echo dos` on separate lines appears as `echo uno echo dos`).
+  Expand the tool row (or press ctrl+f for fullscreen, if available in your
+  client) to read it exactly.
+- **The folder is not shown.** Unless the tool call passes `cwd`, the folder
+  is not displayed; the command runs in the session's project directory.
+- **No live forms.** Forms created during a tool call are not drawn live by
+  OpenCode 2.5 (this is why approval uses the permission prompt) —
+  (upstream issue: TBD).
 
 ## Layout
 
