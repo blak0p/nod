@@ -21,6 +21,10 @@ export const CANCELLED_WHILE_RUNNING_MESSAGE =
   "Cancelled: the command was stopped while running and may have partially run.";
 export const CANCELLED_NOTHING_RAN_MESSAGE =
   "Cancelled: the session was stopped after the approval but before the command started; nothing was run.";
+// Distinct from Deny (R3-deny-masks-errors): a broken approval channel is an
+// error, not the user saying no. Still fail closed — the command is not run.
+export const APPROVAL_CHANNEL_ERROR_MESSAGE =
+  "nod could not read the approval form; the command was not run.";
 
 const POLL_INTERVAL_MS = 250;
 const FIELD_KEY = "decide";
@@ -41,10 +45,17 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * metadata.message under the title (packages/tui/src/routes/session/form.tsx:
  * 96-99,780-785) and the field description (:884-886) — no other metadata
  * key is shown — so everything the user must see travels in this text: the
- * exact, complete command, the secret NAMES (never values), sudo and folder.
+ * secret NAMES (never values), sudo, folder and the exact, complete command.
+ *
+ * Unforgeable layout (R1-001): the plugin-generated details come FIRST, then
+ * a header stating the command's line count, then the command verbatim, then
+ * an end marker. A multi-line agent-supplied command can therefore embed fake
+ * detail lines only INSIDE the command block, where they cannot be mistaken
+ * for the real details above.
  */
 export function buildApprovalMessage({ command, secretNames = [], sudo = false, cwd }) {
-  const lines = ["Command:", command, ""];
+  const commandLines = command.split("\n");
+  const lines = [];
   lines.push(
     secretNames.length > 0
       ? `Secret names: ${secretNames.join(", ")}`
@@ -52,15 +63,22 @@ export function buildApprovalMessage({ command, secretNames = [], sudo = false, 
   );
   lines.push(`Sudo: ${sudo === true ? "yes" : "no"}`);
   lines.push(`Folder: ${cwd ?? "(unknown)"}`);
+  lines.push(
+    `Command (${commandLines.length} ${commandLines.length === 1 ? "line" : "lines"}):`,
+  );
+  lines.push(...commandLines);
+  lines.push("--- end of command ---");
   return lines.join("\n");
 }
 
 /**
  * Create the approval form and await its answer, racing `signal`.
- * Resolves "run" only for an answer of exactly `run`; "denied" for Deny,
- * Escape (cancelled), any other state or a get() error. Throws
- * ApprovalAbortError-derived cancellation when `signal` aborts while waiting
- * (the pending form is cancelled first); throws when create() itself fails.
+ * Resolves "run" only for an answer of exactly `run`; "denied" for Deny or
+ * Escape (cancelled); APPROVAL_CHANNEL_ERROR_MESSAGE for a get() error or
+ * any other/unknown state (fail closed, but distinct from a denial —
+ * R3-deny-masks-errors). Throws ApprovalAbortError-derived cancellation when
+ * `signal` aborts while waiting (the pending form is cancelled first);
+ * throws when create() itself fails.
  */
 export async function approveViaForm({
   ctx,
@@ -118,10 +136,11 @@ export async function approveViaForm({
         await cancelQuietly(ctx, sessionID, form.id);
         throw err;
       }
-      // Any other get() error: fail closed — the command is not run. Clean
-      // up the pending form first (best effort), then deny.
+      // Any other get() error: fail closed — the command is not run — but
+      // report the approval-channel error, not a denial (R3-deny-masks-errors).
+      // Clean up the pending form first (best effort).
       await cancelQuietly(ctx, sessionID, form.id);
-      return "denied";
+      return APPROVAL_CHANNEL_ERROR_MESSAGE;
     }
     // Form.Detail is { ...info, state }; tolerate a flattened state object.
     const state = detail?.state ?? detail;
@@ -138,10 +157,10 @@ export async function approveViaForm({
       await sleep(POLL_INTERVAL_MS);
       continue;
     }
-    // Any other state: fail closed — the command is not run. Clean up the
-    // pending form first (best effort), then deny.
+    // Any other state: fail closed — the command is not run — reported as an
+    // approval-channel error, not a denial (R3-deny-masks-errors).
     await cancelQuietly(ctx, sessionID, form.id);
-    return "denied";
+    return APPROVAL_CHANNEL_ERROR_MESSAGE;
   }
 }
 

@@ -17,6 +17,7 @@ Approval lives in OpenCode's own permission prompt, asked on every call; secret 
 
 - T1 [S5] spike in real OpenCode v2.5.0: resolve (a)–(f) with a throwaway plugin, plus forms follow-up (g)–(k), record evidence in `adapters/opencode/spike/NOTES.md` and the Log — subagent — done — commit: (this commit)
 - T2 [S1-S4,S6,S7] OpenCode plugin `adapters/opencode/` (tool, approval + evaluate hook, out-of-band request, cancel), unit tests with a fake ctx, adapter README and root README layout (Risk item 2: approval gate) — subagent — done — commit: (this commit)
+- T4 [S2,S4,S6] review advisories of ce519be: unforgeable approval text (R1-001), stdin EPIPE (R3-stdin-epipe/R4-stdin-error-unhandled), core lookup before the form with timeout and abort (R4-findcore-after-approval-uncached), distinguish approval-channel errors from Deny (R3-deny-masks-errors), findCore/validateInput tests (R3-findcore-untested), POSIX-only test guard (R3-posix-only-test) — subagent — done — commit: (this commit)
 - T3 [S2,S3,S4] manual end-to-end test in real OpenCode (user): Run, Deny, bare Enter = Deny, Escape = deny, a long multi-line command is shown complete in the form, sudo whoami via native dialog → root, a secret injected and redacted — user — pending — commit:
 
 ## Log

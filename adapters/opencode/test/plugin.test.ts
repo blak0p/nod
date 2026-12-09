@@ -9,10 +9,12 @@ import { createNodPlugin } from "../nod/src/plugin.js";
 import { SpawnAbortedError } from "../nod/src/core.js";
 import {
   DENIED_MESSAGE,
+  APPROVAL_CHANNEL_ERROR_MESSAGE,
   CANCELLED_WHILE_WAITING_MESSAGE,
   CANCELLED_WHILE_RUNNING_MESSAGE,
   CANCELLED_NOTHING_RAN_MESSAGE,
 } from "../nod/src/approval.js";
+import { CoreNotFoundError } from "../nod/src/core.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -143,7 +145,7 @@ test("S1: setup registers the nod_run tool with the Pi-tool arguments (no permis
   assert.equal(hooks.length, 0);
 });
 
-test("S2: the form is created before the core is located or spawned (shared event log ordering)", async () => {
+test("S2: the core is located BEFORE the form, and the form settles before the core is spawned (shared event log ordering)", async () => {
   const { ctx, registered, log } = makeCtx();
   const { deps, requests } = makeDeps({ log });
   setupPlugin(ctx, deps);
@@ -153,8 +155,45 @@ test("S2: the form is created before the core is located or spawned (shared even
   );
   assert.ok(result);
   assert.equal(requests.length, 1);
-  // One shared log: the form settles completely before the core is touched.
-  assert.deepEqual(log, ["form.create", "form.get", "findCore", "runExec"]);
+  // One shared log: core lookup first (a missing core fails before the user
+  // is asked), then the form settles completely, then nod exec.
+  assert.deepEqual(log, ["findCore", "form.create", "form.get", "runExec"]);
+});
+
+test("S2: a missing core fails BEFORE the form is created and nothing runs", async () => {
+  const { ctx, registered, log } = makeCtx();
+  const { deps, requests } = makeDeps({
+    log,
+    findCore: async () => {
+      log.push("findCore");
+      throw new CoreNotFoundError();
+    },
+  });
+  setupPlugin(ctx, deps);
+  await assert.rejects(
+    () => registered[0].execute(TOOL_INPUT, EXEC_CTX(new AbortController().signal)),
+    (err: unknown) => {
+      assert.ok(err instanceof CoreNotFoundError);
+      return true;
+    },
+  );
+  assert.deepEqual(log, ["findCore"]);
+  assert.equal(requests.length, 0);
+});
+
+test("S4: the core lookup is tied to context.signal", async () => {
+  const { ctx, registered } = makeCtx();
+  const controller = new AbortController();
+  let seenSignal: Any;
+  const { deps } = makeDeps({
+    findCore: async (signal: Any) => {
+      seenSignal = signal;
+      return { bin: "/fake/nod" };
+    },
+  });
+  setupPlugin(ctx, deps);
+  await registered[0].execute(TOOL_INPUT, EXEC_CTX(controller.signal));
+  assert.equal(seenSignal, controller.signal);
 });
 
 test("S2: the form shows the rendered details: exact command, secret NAMES, sudo, folder", async () => {
@@ -167,14 +206,16 @@ test("S2: the form shows the rendered details: exact command, secret NAMES, sudo
   );
   const createInput = formCalls[0][1];
   assert.equal(createInput.sessionID, "ses_1");
-  // The TUI renders only metadata.message under the title: everything must be there.
+  // The TUI renders only metadata.message under the title: everything must be there,
+  // plugin-generated details first (R1-001), command line-counted and end-marked.
   const msg = createInput.metadata.message;
   const lines = msg.split("\n");
-  assert.equal(lines[0], "Command:");
-  assert.equal(lines[1], "sudo rm -rf /x");
-  assert.ok(msg.includes("Secret names: API_TOKEN"));
-  assert.ok(msg.includes("Sudo: yes"));
-  assert.ok(msg.includes(`Folder: ${LOCATION_DIR}`));
+  assert.equal(lines[0], "Secret names: API_TOKEN");
+  assert.equal(lines[1], "Sudo: yes");
+  assert.equal(lines[2], `Folder: ${LOCATION_DIR}`);
+  assert.equal(lines[3], "Command (1 line):");
+  assert.equal(lines[4], "sudo rm -rf /x");
+  assert.equal(lines[5], "--- end of command ---");
 });
 
 test("S2: Deny spawns nothing, never locates the core, and reports the denial", async () => {
@@ -190,7 +231,9 @@ test("S2: Deny spawns nothing, never locates the core, and reports the denial", 
     },
   );
   assert.equal(requests.length, 0);
-  assert.ok(!log.includes("findCore"));
+  // The core lookup happens before the form (verifier T4 item 3) and once;
+  // a denial spawns nothing, not even `nod exec`.
+  assert.equal(log.filter((e) => e === "findCore").length, 1);
   assert.ok(!log.includes("runExec"));
 });
 
@@ -207,11 +250,11 @@ test("S2: Escape (cancelled form) spawns nothing, never locates the core, and re
     },
   );
   assert.equal(requests.length, 0);
-  assert.ok(!log.includes("findCore"));
+  assert.equal(log.filter((e) => e === "findCore").length, 1);
   assert.ok(!log.includes("runExec"));
 });
 
-test("S2: an unknown form state spawns nothing, never locates the core, reports denial, cancels the form", async () => {
+test("S2: an unknown form state spawns nothing, never locates the core past the lookup, reports the channel error, cancels the form", async () => {
   const { ctx, registered, log } = makeCtx({ states: [{ status: "weird" }] });
   const { deps, requests } = makeDeps({ log });
   setupPlugin(ctx, deps);
@@ -219,16 +262,16 @@ test("S2: an unknown form state spawns nothing, never locates the core, reports 
     () => registered[0].execute(TOOL_INPUT, EXEC_CTX(new AbortController().signal)),
     (err: unknown) => {
       assert.ok(err instanceof Error);
-      assert.equal(err.message, DENIED_MESSAGE);
+      assert.equal(err.message, APPROVAL_CHANNEL_ERROR_MESSAGE);
       return true;
     },
   );
   assert.equal(requests.length, 0);
-  assert.ok(!log.includes("findCore"));
+  assert.ok(!log.includes("runExec"));
   assert.ok(log.includes("form.cancel"));
 });
 
-test("S2: a get() error spawns nothing, never locates the core, reports denial, cancels the form", async () => {
+test("S2: a get() error spawns nothing, reports the channel error (not Deny), cancels the form", async () => {
   const { ctx, registered, log } = makeCtx({ states: [new Error("server vanished")] });
   const { deps, requests } = makeDeps({ log });
   setupPlugin(ctx, deps);
@@ -236,12 +279,12 @@ test("S2: a get() error spawns nothing, never locates the core, reports denial, 
     () => registered[0].execute(TOOL_INPUT, EXEC_CTX(new AbortController().signal)),
     (err: unknown) => {
       assert.ok(err instanceof Error);
-      assert.equal(err.message, DENIED_MESSAGE);
+      assert.equal(err.message, APPROVAL_CHANNEL_ERROR_MESSAGE);
       return true;
     },
   );
   assert.equal(requests.length, 0);
-  assert.ok(!log.includes("findCore"));
+  assert.ok(!log.includes("runExec"));
   assert.ok(log.includes("form.cancel"));
 });
 
@@ -417,7 +460,7 @@ test("S4: abort while waiting cancels the form once, spawns nothing, reports the
   release!();
   assert.equal(formCalls.filter((c) => c[0] === "cancel").length, 1);
   assert.equal(requests.length, 0);
-  assert.ok(!log.includes("findCore"));
+  assert.equal(log.filter((e) => e === "findCore").length, 1);
   assert.ok(!log.includes("runExec"));
 });
 
@@ -428,7 +471,7 @@ test("S4: an abort between the Run answer and the spawn reports that NOTHING ran
   // aborted after the Run answer but before anything was spawned).
   const { deps, requests } = makeDeps({
     log,
-    findCore: async () => {
+    findCore: async (signal: Any) => {
       controller.abort();
       throw new SpawnAbortedError();
     },
@@ -459,4 +502,36 @@ test("S2: invalid input is rejected before any form or core", async () => {
   assert.equal(formCalls.length, 0);
   assert.equal(requests.length, 0);
   assert.ok(!log.includes("findCore"));
+});
+
+test("validateInput: every rejection class fails closed before form and core (R3-findcore-untested)", async () => {
+  const cases: [Any, RegExp][] = [
+    [{ command: "echo hi", secrets: ["NOD_TOKEN"] }, /reserved/],
+    [{ command: "echo hi", secrets: ["bad-name"] }, /invalid secret name/],
+    [{ command: "echo hi", secrets: "API_TOKEN" }, /array of names/],
+    [{ command: "echo hi", sudo: "yes" }, /boolean/],
+    [{ command: "echo hi", timeout_seconds: 0 }, /at least 1/],
+    [{ command: "echo hi", timeout_seconds: "5" }, /at least 1/],
+    [{ command: "echo hi", cwd: 5 }, /cwd must be a string/],
+    [{ secrets: ["API_TOKEN"] }, /non-empty string/],
+    [{ command: "   " }, /non-empty string/],
+  ];
+  for (const [input, pattern] of cases) {
+    const { ctx, registered, formCalls, log } = makeCtx();
+    const { deps, requests } = makeDeps({ log });
+    setupPlugin(ctx, deps);
+    await assert.rejects(
+      () => registered[0].execute(input, EXEC_CTX(new AbortController().signal)),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.ok(pattern.test(err.message), `expected ${pattern} in: ${err.message}`);
+        return true;
+      },
+      `input ${JSON.stringify(input)}`,
+    );
+    // Fail closed: no form, no core lookup, no spawn.
+    assert.equal(formCalls.length, 0);
+    assert.equal(requests.length, 0);
+    assert.deepEqual(log, []);
+  }
 });

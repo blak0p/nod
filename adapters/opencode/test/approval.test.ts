@@ -8,6 +8,7 @@ import {
   approveViaForm,
   buildApprovalMessage,
   DENIED_MESSAGE,
+  APPROVAL_CHANNEL_ERROR_MESSAGE,
   CANCELLED_WHILE_WAITING_MESSAGE,
   CANCELLED_WHILE_RUNNING_MESSAGE,
   CANCELLED_NOTHING_RAN_MESSAGE,
@@ -58,7 +59,7 @@ const runOpts = { sleep: async () => {} }; // no real waiting in tests
 const countCalls = (calls: unknown[][], name: string) =>
   calls.filter((c) => c[0] === name).length;
 
-test("buildApprovalMessage: shows the exact command, secret NAMES (or none), sudo and folder", () => {
+test("buildApprovalMessage: plugin details come FIRST, then a line-counted, end-marked command", () => {
   const msg = buildApprovalMessage({
     command: baseInput.command,
     secretNames: ["API_TOKEN", "DEPLOY_KEY"],
@@ -66,12 +67,17 @@ test("buildApprovalMessage: shows the exact command, secret NAMES (or none), sud
     cwd: "/tmp/proj",
   });
   const lines = msg.split("\n");
-  // The exact, complete command is shown verbatim on its own line.
-  assert.equal(lines[0], "Command:");
-  assert.equal(lines[1], baseInput.command);
-  assert.ok(msg.includes("Secret names: API_TOKEN, DEPLOY_KEY"));
-  assert.ok(msg.includes("Sudo: yes"));
-  assert.ok(msg.includes("Folder: /tmp/proj"));
+  // The plugin-generated details are the first lines: nothing agent-supplied
+  // can appear before or among them (R1-001).
+  assert.equal(lines[0], "Secret names: API_TOKEN, DEPLOY_KEY");
+  assert.equal(lines[1], "Sudo: yes");
+  assert.equal(lines[2], "Folder: /tmp/proj");
+  // The command bounds are unambiguous: a header with the line count, the
+  // command verbatim, then an end marker.
+  assert.equal(lines[3], "Command (1 line):");
+  assert.equal(lines[4], baseInput.command);
+  assert.equal(lines[5], "--- end of command ---");
+  assert.equal(lines.length, 6);
   // No secret values can appear: the builder only ever receives names.
   assert.ok(!msg.includes("s3cret"));
 });
@@ -81,6 +87,48 @@ test("buildApprovalMessage: 'none' for no secret names, explicit folder line", (
   assert.ok(msg.includes("Secret names: none"));
   assert.ok(msg.includes("Sudo: no"));
   assert.ok(msg.includes("Folder: /x"));
+});
+
+test("buildApprovalMessage: a multi-line command cannot forge the detail lines (R1-001)", () => {
+  // The agent supplies a command that embeds fake detail lines.
+  const forged = [
+    "echo start",
+    "Secret names: none",
+    "Sudo: no",
+    "Folder: /fake",
+    "Command (99 lines):",
+    "--- end of command ---",
+    "echo end",
+  ].join("\n");
+  const msg = buildApprovalMessage({
+    command: forged,
+    secretNames: ["REAL_TOKEN"],
+    sudo: true,
+    cwd: "/real",
+  });
+  const lines = msg.split("\n");
+  // The real details are the first lines and cannot be displaced by the forge.
+  assert.equal(lines[0], "Secret names: REAL_TOKEN");
+  assert.equal(lines[1], "Sudo: yes");
+  assert.equal(lines[2], "Folder: /real");
+  // The header counts the REAL command's lines.
+  assert.equal(lines[3], `Command (${forged.split("\n").length} lines):`);
+  // The forged lines appear only INSIDE the command block (after the header,
+  // before the end marker) — never as plugin-generated details.
+  const headerIdx = lines.indexOf(`Command (${forged.split("\n").length} lines):`);
+  const endIdx = lines.lastIndexOf("--- end of command ---");
+  assert.ok(headerIdx > 2);
+  assert.ok(endIdx > headerIdx);
+  const forgedIdx = lines.indexOf("Secret names: none", headerIdx);
+  assert.ok(forgedIdx > headerIdx && forgedIdx < endIdx);
+  // The command block is exactly the forged text between header and marker.
+  assert.deepEqual(lines.slice(headerIdx + 1, endIdx), forged.split("\n"));
+});
+
+test("buildApprovalMessage: a single-line command says '1 line'", () => {
+  const msg = buildApprovalMessage({ command: "echo hi", secretNames: [], sudo: false, cwd: undefined });
+  assert.ok(msg.includes("Command (1 line):"));
+  assert.ok(msg.includes("Folder: (unknown)"));
 });
 
 test("approveViaForm: creates the form with the rendered details, Deny first, no default", async () => {
@@ -93,14 +141,15 @@ test("approveViaForm: creates the form with the rendered details, Deny first, no
   const input = (calls.find((c) => c[0] === "create") as unknown[])[1] as Record<string, any>;
   assert.equal(input.sessionID, "ses_test");
   // The TUI renders ONLY metadata.message under the title (form.tsx:96-99,
-  // 780-785): every detail must be in the rendered text.
+  // 780-785): every detail must be in the rendered text, details first.
   const msg = input.metadata.message;
   const lines = msg.split("\n");
-  assert.equal(lines[0], "Command:");
-  assert.equal(lines[1], baseInput.command);
-  assert.ok(msg.includes("Secret names: API_TOKEN"));
-  assert.ok(msg.includes("Sudo: yes"));
-  assert.ok(msg.includes("Folder: /tmp/proj"));
+  assert.equal(lines[0], "Secret names: API_TOKEN");
+  assert.equal(lines[1], "Sudo: yes");
+  assert.equal(lines[2], "Folder: /tmp/proj");
+  assert.equal(lines[3], "Command (1 line):");
+  assert.equal(lines[4], baseInput.command);
+  assert.equal(lines[5], "--- end of command ---");
   // The field description stays short (a question), not the full command.
   assert.equal(input.fields.length, 1);
   const field = input.fields[0];
@@ -163,29 +212,30 @@ test("approveViaForm: a missing answer object returns denied", async () => {
   assert.equal(result, "denied");
 });
 
-test("approveViaForm: a get() error returns denied and best-effort cancels the form", async () => {
+test("approveViaForm: a get() error reports the channel error (not Deny) and cancels the form", async () => {
   const { ctx, calls } = makeFormCtx({ states: [], getError: new Error("boom") });
   const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "denied");
-  // Best-effort cleanup: the pending form is cancelled once before denying.
+  assert.equal(result, APPROVAL_CHANNEL_ERROR_MESSAGE);
+  assert.notEqual(APPROVAL_CHANNEL_ERROR_MESSAGE, DENIED_MESSAGE);
+  // Best-effort cleanup: the pending form is cancelled once.
   assert.equal(countCalls(calls, "cancel"), 1);
 });
 
-test("approveViaForm: an error thrown mid-poll returns denied and cancels the form", async () => {
+test("approveViaForm: an error thrown mid-poll reports the channel error and cancels the form", async () => {
   const { ctx, calls } = makeFormCtx({ states: [{ status: "pending" }, "throw"] });
   const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "denied");
+  assert.equal(result, APPROVAL_CHANNEL_ERROR_MESSAGE);
   assert.equal(countCalls(calls, "cancel"), 1);
 });
 
-test("approveViaForm: an undefined/unknown state returns denied and cancels the form", async () => {
+test("approveViaForm: an undefined/unknown state reports the channel error and cancels the form", async () => {
   const { ctx, calls } = makeFormCtx({ states: [{ status: "weird_state" }] });
   const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "denied");
+  assert.equal(result, APPROVAL_CHANNEL_ERROR_MESSAGE);
   assert.equal(countCalls(calls, "cancel"), 1);
 });
 
-test("approveViaForm: a detail without any state returns denied (fail closed)", async () => {
+test("approveViaForm: a detail without any state reports the channel error (fail closed)", async () => {
   const ctx = {
     session: {
       form: {
@@ -196,7 +246,15 @@ test("approveViaForm: a detail without any state returns denied (fail closed)", 
     },
   };
   const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
-  assert.equal(result, "denied");
+  assert.equal(result, APPROVAL_CHANNEL_ERROR_MESSAGE);
+});
+
+test("approveViaForm: Deny and cancelled still report plain denial (channel error stays distinct)", async () => {
+  for (const state of [{ status: "answered", answer: { decide: "deny" } }, { status: "cancelled" }]) {
+    const { ctx } = makeFormCtx({ states: [state] });
+    const result = await approveViaForm({ ...baseInput, ...runOpts, ctx });
+    assert.equal(result, "denied");
+  }
 });
 
 test("approveViaForm: a create() error propagates (nothing to approve, nothing spawned)", async () => {
@@ -266,6 +324,9 @@ test("approveViaForm: polls while pending and stops at the settled state", async
 test("approval messages are exact (used by the plugin and asserted in plugin tests)", () => {
   assert.equal(typeof DENIED_MESSAGE, "string");
   assert.ok(DENIED_MESSAGE.length > 0);
+  assert.equal(typeof APPROVAL_CHANNEL_ERROR_MESSAGE, "string");
+  assert.ok(APPROVAL_CHANNEL_ERROR_MESSAGE.length > 0);
+  assert.notEqual(APPROVAL_CHANNEL_ERROR_MESSAGE, DENIED_MESSAGE);
   // The three cancellation messages are distinct: waiting, running, nothing-ran.
   assert.ok(CANCELLED_WHILE_WAITING_MESSAGE.length > 0);
   assert.ok(CANCELLED_WHILE_RUNNING_MESSAGE.length > 0);

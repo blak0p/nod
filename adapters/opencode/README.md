@@ -92,3 +92,11 @@ cd adapters/opencode && npm test
 The tests run with `node --test` and no package dependencies: the plugin logic
 lives in modules with injected deps (core execution and the form wait), so
 they never import `@opencode/plugin` — the same posture as `adapters/pi`.
+
+Requirements:
+
+- **Node with TypeScript type stripping** (Node ≥ 22.6; developed on Node 26):
+  the test files are `.ts` and import the `.js` sources directly.
+- **POSIX (Linux/macOS/WSL)** for the abort, EPIPE and fake-`nod` probe tests:
+  they rely on POSIX signals, process groups and shell scripts. On Windows
+  those tests skip with a clear reason; the rest of the suite still runs.

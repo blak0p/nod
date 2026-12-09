@@ -129,6 +129,23 @@ export async function executeNodRun(ctx, params, context, deps = {}) {
   const { command, secretNames, sudo, timeoutSeconds, cwdArg } = parsed;
   const cwd = resolveCwd(ctx, context, cwdArg);
 
+  // Locate and validate the core BEFORE asking the user (R4-findcore-after-
+  // approval-uncached): a missing or protocol-mismatched core fails before
+  // the form is created, not after the user answered. The probe is tied to
+  // context.signal and capped (core.js findCore). Nothing is spawned for
+  // `nod exec` until the user answered exactly Run.
+  const find = deps.findCore ?? findCore;
+  let found;
+  try {
+    found = await find(context.signal);
+  } catch (err) {
+    if (context.signal?.aborted) {
+      // Aborted before anything ran: report that nothing ran.
+      throw new Error(CANCELLED_NOTHING_RAN_MESSAGE);
+    }
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+
   // S2: approval on every call through the plugin's own form; nothing is
   // remembered between calls. The wait races context.signal (S4): abort
   // while waiting cancels the form and throws the cancellation (nothing runs).
@@ -142,8 +159,14 @@ export async function executeNodRun(ctx, params, context, deps = {}) {
     signal: context.signal,
     sleep: deps.sleep,
   });
-  if (decision !== "run") {
+  if (decision === "denied") {
+    // Deny/Escape: the user said no.
     throw new Error(DENIED_MESSAGE);
+  }
+  if (decision !== "run") {
+    // A broken approval channel (get error or unknown state): the distinct
+    // channel-error message, fail-closed just the same (R3-deny-masks-errors).
+    throw new Error(decision);
   }
   // Aborted after the Run answer but before anything was spawned: report
   // that NOTHING ran (verifier suggestion 6), not "may have partially run".
@@ -151,14 +174,12 @@ export async function executeNodRun(ctx, params, context, deps = {}) {
     throw new Error(CANCELLED_NOTHING_RAN_MESSAGE);
   }
 
-  // Only an explicit Run gets here: locate the core, then exec (S3: the
-  // request carries NAMES/flags only; the core collects values out of band).
-  const find = deps.findCore ?? findCore;
+  // Only an explicit Run gets here: exec (S3: the request carries NAMES/flags
+  // only; the core collects values out of band).
   const request = buildRequest({ command, secretNames, sudo, timeoutSeconds, cwd });
   const run = deps.runExec ?? runExec;
   let resp;
   try {
-    const found = await find();
     resp = await run(found.bin, request, context.signal);
   } catch (err) {
     if (context.signal?.aborted) {
