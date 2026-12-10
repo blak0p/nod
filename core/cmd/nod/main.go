@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 
 	"nod/core/protocol"
 	"nod/core/runner"
@@ -42,6 +43,15 @@ func main() {
 }
 
 func execRequest(r io.Reader) protocol.Response {
+	// The core is signal-aware: when an adapter cancels a call it signals
+	// this process, and the context must be cancelled so the runner's
+	// existing cancel path kills the whole process tree (no orphans) and the
+	// protocol cancel response is still printed. The askpass socket and any
+	// temp state are cleaned up by runner.Run's deferred cleanup on that
+	// path too.
+	ctx, stop := signal.NotifyContext(context.Background(), cancelSignals()...)
+	defer stop()
+
 	var req protocol.Request
 	data, err := io.ReadAll(io.LimitReader(r, maxRequestBytes+1))
 	if err == nil && len(data) > maxRequestBytes {
@@ -54,7 +64,7 @@ func execRequest(r io.Reader) protocol.Response {
 		// Never echo the raw request: it carries secret values.
 		return protocol.Response{Version: protocol.Version, ExitCode: -1, Error: "invalid request: " + safeError(err)}
 	}
-	return runner.Run(context.Background(), req)
+	return runner.Run(ctx, req)
 }
 
 // safeError describes a decode failure without quoting request bytes.

@@ -53,6 +53,10 @@ Response (stdout):
 - `error` explains failures that are not a plain non-zero exit: invalid request,
   cancelled/failed/empty prompt, timeout, or a command that could not start.
   `exit_code` is then `-1`.
+- Cancelling an in-flight call — the adapter signals the `nod exec` process
+  (`SIGTERM`, `SIGINT` or `SIGHUP`; on Windows the process is killed and the
+  tree kill takes the command down with it) — cancels the command: the whole
+  process tree is killed and the response reports `command cancelled`.
 - The command's stdin is the null device (`/dev/null`).
 
 ## Platforms
