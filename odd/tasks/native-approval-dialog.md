@@ -1,0 +1,34 @@
+# native-approval-dialog — full-detail approval in the core's native system dialogs
+
+When a request carries secrets or sudo, the user must see the exact full command before approving — but
+except for Pi, no harness lets a tool draw its own UI (L1, L2, L4.1/L8 of opencode-adapter, Codex's
+60-grapheme prompt truncation), and the user's decision (L5) is the OS-native system dialogs the core
+already uses (zenity/kdialog/pinentry/systemd-ask-password/osascript/Windows CredUI), not a custom GUI.
+Today those dialogs collect masked values only; this feature makes the first dialog of a request show
+the full approval detail (command, cwd, secret names, sudo) followed by the masked fields.
+
+## Specs
+
+- S1 Approval content: when a request has `collect_secrets` or `collect_sudo_password`, the core's native dialog shows, in ONE window, the same information as the Pi in-TUI dialog (L1): the exact full command (multi-line preserved where the backend allows, never silently truncated — if a backend has a length limit, say so in the dialog text and in the docs), the cwd, the secret NAMES, sudo yes/no, and a "runs as root" warning when sudo; followed by the masked field(s) for the sudo password and each secret; Run/Deny. Cancel/deny = nothing runs. Secret/password VALUES are never shown in the dialog text.
+- S2 Per-backend shape: zenity (`--forms` with a text display + `--add-password` fields), kdialog (`--msgbox`-style detail + `--password` fields), pinentry (`SETDESC` multi-line detail, one `GETPIN` per value, or the documented sequence), systemd-ask-password (terminal fallback: print the details in the prompt text), osascript (`display dialog` with detail text + hidden-answer fields), Windows (CredUI / `Get-Credential`). The spike (S5) decides the exact shape per backend; any backend that cannot show all fields must show at least the command and must state what it omits (in the dialog text and the docs).
+- S3 Protocol: protocol v1 already carries `command` (required) and `cwd` (optional) at prompt time (`core/README.md` Protocol v1), and the adapters already send secret names and the sudo flag (`collect_secrets`/`collect_sudo_password`); confirm nothing else is missing and, if a field must be added, it is optional and backward compatible. The Pi adapter keeps its own UI and must not get a second dialog: in UI mode Pi collects the values itself in its own masked modal (`adapters/pi/src/masked-input.ts`, `approval-modal.ts` — the L1 dialog) and sends them as `secrets`/`sudo_password` (`adapters/pi/src/request.ts`), so the core opens no dialog for it; in RPC mode Pi sends `collect_*` and the core dialog is the only dialog (Pi draws no window of its own there). The opt-in/opt-out mechanism is therefore already structural — the core dialog fires only on `collect_secrets`/`collect_sudo_password` — document it rather than inventing a new flag (confirmed against `adapters/pi`).
+- S4 Escaping: the command text is shown literally — no Pango/HTML markup injection in zenity/kdialog, no Assuan injection in pinentry (reuse the existing percent-encoding of `core/prompt/pinentry.go`), no AppleScript injection in osascript (texts stay argv items), no script injection on Windows (texts travel as environment data). Control and bidi characters in the command are made visible (reuse the approval-guard ideas from the Claude Code adapter T7: `adapters/claude-code/test/register.test.mjs`, `odd/tasks/claude-code-adapter.md` L15-L17).
+- S5 Spike first, on the user's machine (Arch, Hyprland; zenity present, pinentry-gnome3 via the `/usr/bin/pinentry` wrapper; check whether kdialog is present): prototype each backend shape with throwaway scripts under `/tmp` and record screenshots-free evidence in the Log BEFORE implementation — commands run, exit codes, which fields render, any length limit.
+- S6 Tests per backend through the prompt package's public seams (fake executables on PATH, as `core/prompt/prompt_test.go` does), asserting the dialog text carries the command/cwd/names/sudo and that values are never in it, plus escaping tests (S4) and a Pi-style request (`secrets`/`sudo_password` set, no `collect_*`) opening no dialog.
+- S7 Docs: `core/README.md` ("Collecting values through a native prompt" section) and each adapter README (Codex, OpenCode, Claude Code) describe the full-detail dialog: what it shows, per-backend limits, and that cancel = deny = nothing runs.
+
+## Tasks
+
+- T1 [S5] spike: prototype each backend shape with throwaway scripts, record evidence in the Log — subagent — pending
+- T2 [S1-S4,S6] Linux backends: zenity `--forms`, kdialog, pinentry, systemd-ask-password (Risk item 2: this dialog is the only approval gate for secrets/sudo) — subagent — pending
+- T3 [S1-S4,S6] macOS osascript and Windows CredUI — subagent — pending
+- T4 [S7] docs: core/README.md and the Codex, OpenCode and Claude Code adapter READMEs — subagent — pending
+- T5 manual e2e (user) in Codex, OpenCode and Claude Code: full command visible with secrets/sudo, Run/Deny, cancel runs nothing — user — pending
+
+## Log
+
+- L1 (user, verbatim): «es que mira [screenshot of Pi's in-TUI nod dialog: title "nod · approve command", "Command / sudo whoami", "cwd: /home/alejandro/dev/dotfiles", "secrets: none", "sudo: yes", "⚠ runs as root", "› sudo password", footer "tab next • enter run • esc deny"] eso es pi no se puede hacer igual en otro sitio no?»
+- L2 (user, verbatim): «no es solo en codex es en opencode en claude y todo menos pi proqeu ninguno deja dibujar ui» — except Pi, no harness draws a custom tool UI: Codex truncates to 60 graphemes on one line (codex-adapter L2/S2 caveat), OpenCode shows only "Call tool nod_run" in the prompt (opencode-adapter L4.1) and does not draw forms created mid-session (L8), Claude Code uses its own permission prompt.
+- L3 (user decision, 2026-12-10): question «Entendido: excepto Pi, ningún harness deja dibujar una interfaz propia, así que la ventana nativa del core es la única interfaz real. Pasaría a ser una función del core para Codex, OpenCode y Claude Code. ¿Cuándo debe mostrar el comando completo con Ejecutar/Denegar?» → «Solo cuando hay secretos o sudo». The full-detail dialog is gated on `collect_secrets`/`collect_sudo_password`; plain commands keep the harness's own prompt only.
+- L4 (user, verbatim): «y es que es lo unico para que quiero que se use sabes y no se si opencode era solo por el bug o no» — nod is meant only for secrets and sudo; the dialog is not a general approval UI.
+- L5 (user decision, 2026-12-10): «mejor lo que pensamos al principio no?? y ya estaria que todo pase por dialogo de sistema» — the user chose the OS-native system dialogs the core already uses (zenity/kdialog/pinentry/osascript/systemd-ask-password/Windows CredUI), not a custom nod GUI window.
