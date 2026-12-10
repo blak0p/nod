@@ -52,11 +52,12 @@ every OS-specific step to that platform's adapter.
 
 ### Testing status
 
-CI runs the test suite on Linux (Ubuntu, Fedora, Arch), macOS, Windows and
-WSL. The native dialogs, UAC elevation and killing elevated commands on
-Windows, WSL and macOS have **not** been tested on real machines yet. If
-something fails for you, please open an issue with your OS version and the
-error.
+CI runs the test suite on Linux (Ubuntu, Fedora, Arch), Windows and
+WSL. macOS is covered by the darwin cross-build (`GOOS=darwin go build ./...`)
+until a macOS runner is available. The native dialogs, UAC elevation and killing
+elevated commands on Windows, WSL and macOS have **not** been tested on real
+machines yet. If something fails for you, please open an issue with your OS
+version and the error.
 
 ## Build and install the core
 
@@ -69,8 +70,8 @@ nod version
 
 Adapters look for `nod` on `PATH`, or at the path in `NOD_BIN`.
 
-CI (`.github/workflows/ci.yml`) runs six `core (<platform>)` jobs — ubuntu,
-macos, windows, fedora, arch and wsl — on every PR and every push to main.
+CI (`.github/workflows/ci.yml`) runs five `core (<platform>)` jobs — ubuntu,
+windows, fedora, arch and wsl — on every PR and every push to main.
 
 See [core/README.md](core/README.md) for the protocol,
 [adapters/pi/README.md](adapters/pi/README.md) for the Pi adapter,
