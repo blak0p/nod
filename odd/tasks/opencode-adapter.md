@@ -19,7 +19,7 @@ Approval lives in OpenCode's own permission prompt, asked on every call; secret 
 - T2 [S1-S4,S6,S7] OpenCode plugin `adapters/opencode/` (tool, approval + evaluate hook, out-of-band request, cancel), unit tests with a fake ctx, adapter README and root README layout (Risk item 2: approval gate) — subagent — done — commit: (this commit)
 - T4 [S2,S4,S6] review advisories of ce519be: unforgeable approval text (R1-001), stdin EPIPE (R3-stdin-epipe/R4-stdin-error-unhandled), core lookup before the form with timeout and abort (R4-findcore-after-approval-uncached), distinguish approval-channel errors from Deny (R3-deny-masks-errors), findCore/validateInput tests (R3-findcore-untested), POSIX-only test guard (R3-posix-only-test) — subagent — done — commit: (this commit)
 - T5 [S2,S4,S6,S7] switch approval from the own form to `ctx.permission.assert` (L9), verify live in a real TUI PTY that the prompt is drawn — subagent — done — commit: (this commit)
-- T3 [S2,S3,S4] manual end-to-end test in real OpenCode (user): approve once, reject, "always" still asks next time, Escape = reject, a long multi-line command is visible in the tool row, sudo whoami via native dialog → root, a secret injected and redacted — user — pending — commit:
+- T3 [S2,S3,S4] manual end-to-end test in real OpenCode (user): approve once, reject, "always" still asks next time, Escape = reject, a long multi-line command is visible in the tool row, sudo whoami via native dialog → root, a secret injected and redacted — user — done — commit: (doc only)
 
 ## Log
 

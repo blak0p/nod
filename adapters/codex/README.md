@@ -27,14 +27,25 @@ tool_timeout_sec = 900
 env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"]
 ```
 
-Or register it with the CLI and then add the settings above by hand:
+Or register it with the CLI — a complete sequence, because `codex mcp add`
+writes only the command line and leaves out the settings (R1-001):
 
 ```sh
+# 1. Register the server (writes the command line only).
 codex mcp add nod -- node /abs/path/to/nod/adapters/codex/src/server.js
+# 2. Add the settings to the [mcp_servers.nod] table in ~/.codex/config.toml
+#    (the same table shown above):
+#    default_tools_approval_mode = "prompt"
+#    tool_timeout_sec = 900
+#    env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"]
 ```
 
-`default_tools_approval_mode = "prompt"` is required: it makes every call ask
-and removes the "allow for this session" / "always allow" choices.
+**Risk of skipping step 2:** without
+`default_tools_approval_mode = "prompt"` in the server's table, Codex may run
+`nod_run` without asking — the ask-every-time approval guarantee holds only in
+`prompt` mode. `default_tools_approval_mode = "prompt"` is required: it makes
+every call ask and removes the "allow for this session" / "always allow"
+choices.
 `tool_timeout_sec` caps a call (the core's own default is 600 s, so keep it
 above that; the approval wait does not count).
 
@@ -71,7 +82,10 @@ that matters.
   approver defeats the point of this tool. Do not use them with nod.
 - When Codex cancels a running call (interrupt/stop), the adapter sends the
   `nod exec` child SIGTERM and the core cancels and kills the command's
-  process tree on SIGTERM.
+  process tree on SIGTERM. On Windows the adapter instead kills the whole
+  tree with `taskkill /T /F /PID`: there `child.kill()` is TerminateProcess,
+  which would kill the core before its own tree kill and orphan the command
+  tree (R3-001).
 
 ## Out-of-band values
 

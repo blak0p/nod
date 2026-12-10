@@ -36,6 +36,41 @@ export class SpawnAbortedError extends Error {
 
 export const VERSION_TIMEOUT_MS = 5000;
 
+/**
+ * Windows tree-kill arguments for a child pid, or null when the platform
+ * does not need them. Node's child.kill() on Windows is TerminateProcess: it
+ * kills the core immediately, before the core can run its own taskkill /T /F
+ * tree kill, so the command's process tree is orphaned (R3-001 /
+ * R4-win-cancel-orphans). taskkill /T /F /PID takes the core and its whole
+ * tree down in one step — the same tool the core's own Windows adapter uses
+ * for its cancel path. Everywhere else the answer is null: child.kill()
+ * sends SIGTERM and the core cancels and kills the command's tree itself
+ * (T5), a path that stays unchanged.
+ */
+export function treeKillArgs(platform, pid) {
+  if (platform === "win32" && pid) {
+    return { program: "taskkill", args: ["/T", "/F", "/PID", String(pid)] };
+  }
+  return null;
+}
+
+/**
+ * Kill a spawned core child on cancel. win32 kills the whole process tree
+ * with taskkill (see treeKillArgs); every other platform keeps child.kill()
+ * (SIGTERM). spawnFn is injectable for tests; production passes spawn.
+ * When the tree kill cannot be spawned (no pid, spawn error), child.kill()
+ * still takes the core down — better than leaving it running.
+ */
+export function killCoreChild(child, platform = process.platform, spawnFn = spawn) {
+  const kill = treeKillArgs(platform, child.pid);
+  if (!kill) {
+    child.kill();
+    return;
+  }
+  const proc = spawnFn(kill.program, kill.args, { stdio: "ignore" });
+  proc.on("error", () => child.kill());
+}
+
 function runCapture(bin, args, stdinData, signal, opts = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -60,9 +95,12 @@ function runCapture(bin, args, stdinData, signal, opts = {}) {
       if (settled) return;
       settled = true;
       cleanup();
-      // SIGTERM (child.kill()'s default): the core cancels and kills the
-      // command's process tree on SIGTERM (core fix, T5).
-      child.kill();
+      // Unix: SIGTERM (child.kill()'s default) — the core cancels and kills
+      // the command's process tree on SIGTERM (core fix, T5). Windows:
+      // child.kill() would be a TerminateProcess that orphans the tree
+      // before the core's own tree kill runs, so killCoreChild takes the
+      // whole tree down with taskkill /T /F instead (R3-001).
+      killCoreChild(child);
       reject(new Error("nod core run aborted"));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
