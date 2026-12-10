@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -32,8 +33,24 @@ func waitForPIDFile(t *testing.T, path string) int {
 	return 0
 }
 
-// processAlive reports whether pid exists (signal 0 probes without delivering).
+// processAlive reports whether pid is a running process. A zombie (killed but
+// not yet reaped, e.g. reparented to a container PID 1 that never reaps) is
+// dead: on Linux /proc/<pid>/stat state Z, or a missing entry, means dead.
+// Elsewhere signal 0 decides.
 func processAlive(pid int) bool {
+	if runtime.GOOS == "linux" {
+		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			return false
+		}
+		// Format: pid (comm) S ...; comm may hold spaces and parens, so the
+		// state is the first field after the last ')'.
+		i := strings.LastIndexByte(string(b), ')')
+		if i < 0 || i+2 >= len(b) {
+			return false
+		}
+		return b[i+2] != 'Z'
+	}
 	p, err := os.FindProcess(pid)
 	if err != nil {
 		return false
