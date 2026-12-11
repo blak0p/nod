@@ -120,6 +120,19 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 		}
 		return fail(msg, output, truncated)
 	}
+	// Only a cancel that actually interrupted the command reports a cancel:
+	// a command that finished on its own keeps its normal result even when
+	// the context was cancelled around its finish (R3-002 race).
+	if ctx.Err() == context.Canceled && runErr != nil {
+		// The caller cancelled (an adapter cancelling a call signals the
+		// core, which cancels its context): the tree kill already ran via
+		// cmd.Cancel, so report a plain protocol cancel result.
+		msg := "command cancelled"
+		if killErr != nil {
+			msg += killFailureNote(killErr, sudoRequested)
+		}
+		return fail(msg, output, truncated)
+	}
 	var exitErr *exec.ExitError
 	switch {
 	case runErr == nil:

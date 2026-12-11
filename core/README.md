@@ -53,6 +53,10 @@ Response (stdout):
 - `error` explains failures that are not a plain non-zero exit: invalid request,
   cancelled/failed/empty prompt, timeout, or a command that could not start.
   `exit_code` is then `-1`.
+- Cancelling an in-flight call — the adapter signals the `nod exec` process
+  (`SIGTERM`, `SIGINT` or `SIGHUP`; on Windows the process is killed and the
+  tree kill takes the command down with it) — cancels the command: the whole
+  process tree is killed and the response reports `command cancelled`.
 - The command's stdin is the null device (`/dev/null`).
 
 ## Platforms
@@ -74,10 +78,12 @@ Known limitation: on Windows an unelevated `taskkill` may be denied against an
 elevated command. nod reports it in the timeout/cancel error (`could not stop
 the elevated command (taskkill: …); it may still be running`).
 
-Testing status: CI runs the test suite on Linux (Ubuntu, Fedora, Arch), macOS,
-Windows and WSL. The native dialogs, UAC elevation and killing elevated
-commands on Windows, WSL and macOS have **not** been tested on real machines
-yet. Please open an issue with your OS version and the error.
+Testing status: CI runs the test suite on Linux (Ubuntu, Fedora, Arch),
+Windows and WSL. macOS is covered by the darwin cross-build
+(`GOOS=darwin go build ./...`) until a macOS runner is available. The native
+dialogs, UAC elevation and killing elevated commands on Windows, WSL and macOS
+have **not** been tested on real machines yet. Please open an issue with your
+OS version and the error.
 
 ## Adding an OS adapter
 
@@ -109,7 +115,7 @@ The core never branches on the OS; everything OS-specific lives in
 5. Add a `core (<platform>)` job to `.github/workflows/ci.yml` that runs
    `go vet ./...` and `go test ./...` on that system.
 
-CI runs six `core (<platform>)` jobs — ubuntu, macos, windows, fedora, arch
+CI runs five `core (<platform>)` jobs — ubuntu, windows, fedora, arch
 and wsl — on every PR and every push to main.
 
 ## Collecting values through a native prompt
