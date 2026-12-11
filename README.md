@@ -26,6 +26,8 @@ agent ◀── ok / exit code / redacted output
 | `core/` | Go core, binary `nod` |
 | `adapters/pi/` | Pi extension (also covers Gentle Shell) |
 | `adapters/claude-code/` | Claude Code mod (`nod_run` tool, approval in the chat with Deny first; secrets and the sudo password collected by the core in a native dialog) |
+| `adapters/opencode/` | OpenCode 2.x plugin (`nod_run` tool, approval through OpenCode's permission prompt on every call — "always" saves nothing; secrets and the sudo password collected by the core in a native dialog) |
+| `adapters/codex/` | Codex CLI MCP server (`nod_run` tool, approval through Codex's own tool prompt on every call in `prompt` mode, Allow/Cancel only, nothing remembered; values and the sudo password collected by the core in a native dialog) |
 | `odd/tasks/` | Feature specifications and task tracking |
 
 ## Supported platforms
@@ -50,11 +52,12 @@ every OS-specific step to that platform's adapter.
 
 ### Testing status
 
-CI runs the test suite on Linux (Ubuntu, Fedora, Arch), macOS, Windows and
-WSL. The native dialogs, UAC elevation and killing elevated commands on
-Windows, WSL and macOS have **not** been tested on real machines yet. If
-something fails for you, please open an issue with your OS version and the
-error.
+CI runs the test suite on Linux (Ubuntu, Fedora, Arch), Windows and
+WSL. macOS is covered by the darwin cross-build (`GOOS=darwin go build ./...`)
+until a macOS runner is available. The native dialogs, UAC elevation and killing
+elevated commands on Windows, WSL and macOS have **not** been tested on real
+machines yet. If something fails for you, please open an issue with your OS
+version and the error.
 
 ## Build and install the core
 
@@ -67,10 +70,13 @@ nod version
 
 Adapters look for `nod` on `PATH`, or at the path in `NOD_BIN`.
 
-CI (`.github/workflows/ci.yml`) runs six `core (<platform>)` jobs — ubuntu,
-macos, windows, fedora, arch and wsl — on every PR and every push to main.
+CI (`.github/workflows/ci.yml`) runs five `core (<platform>)` jobs — ubuntu,
+windows, fedora, arch and wsl — on every PR and every push to main.
 
 See [core/README.md](core/README.md) for the protocol,
-[adapters/pi/README.md](adapters/pi/README.md) for the Pi adapter and
+[adapters/pi/README.md](adapters/pi/README.md) for the Pi adapter,
 [adapters/claude-code/README.md](adapters/claude-code/README.md) for the
-Claude Code adapter.
+Claude Code adapter and
+[adapters/opencode/README.md](adapters/opencode/README.md) for the OpenCode
+adapter and [adapters/codex/README.md](adapters/codex/README.md) for the Codex
+adapter.
