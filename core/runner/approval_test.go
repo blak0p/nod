@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"nod/core/osadapter"
 	"nod/core/protocol"
 )
 
@@ -91,6 +92,57 @@ func TestRunApprovalDialogShowsDetailOnce(t *testing.T) {
 	}
 	if strings.Contains(l, "tok-value") || strings.Contains(l, "sudo-pw") {
 		t.Errorf("a value leaked into the dialog log:\n%s", l)
+	}
+}
+
+// R1-001: on a platform that confirms the elevation through the OS instead of
+// collecting a password (CollectsSudoPassword false, Windows UAC), a request
+// with collect_secrets plus collect_sudo_password still shows the elevation in
+// the dialog: sudo yes and the runs-as-root warning — while no sudo password
+// field is added (the platform elevates by itself).
+func TestRunApprovalShowsSudoWhenOSConfirmsElevation(t *testing.T) {
+	skipOnWindows(t, "the fake dialog program is a /bin/sh script")
+	dir := t.TempDir()
+	log := filepath.Join(dir, "dialog.log")
+	installApprovalZenity(t, log, []string{"tok-value"}, 0)
+	tool := installElevationTool(t, dir, filepath.Join(dir, "unused.env"))
+	a := &nonCollectingAdapter{tool: tool}
+	t.Cleanup(osadapter.SetAdapter(a))
+
+	res := run(t, protocol.Request{
+		Command:             `test -n "$TOKEN" && echo approved`,
+		CollectSecrets:      []string{"TOKEN"},
+		CollectSudoPassword: true,
+	})
+	if !res.OK || res.ExitCode != 0 || res.Error != "" || res.Output != "approved\n" {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the dialog never opened: %v", err)
+	}
+	l := string(data)
+	// The detail shows the elevation: sudo yes + the runs-as-root warning.
+	i := strings.Index(l, "TEXT<<")
+	if i < 0 {
+		t.Fatalf("no detail logged:\n%s", l)
+	}
+	detail := l[i+len("TEXT<<") : strings.Index(l[i:], ">>")+i]
+	for _, want := range []string{"sudo: yes", "runs as root"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("detail misses %q:\n%s", want, detail)
+		}
+	}
+	// The platform elevates by itself: no sudo password field is collected.
+	if strings.Contains(l, "[sudo password]") {
+		t.Errorf("a sudo password field was added although the OS confirms the elevation:\n%s", l)
+	}
+	if strings.Count(l, "[--add-password]") != 1 {
+		t.Errorf("exactly one masked field (the secret) must be added:\n%s", l)
+	}
+	// The command still runs elevated through the platform's tool.
+	if len(a.calls) != 1 || !a.calls[0].sudo {
+		t.Fatalf("elevation calls = %+v, want one sudo call", a.calls)
 	}
 }
 

@@ -51,6 +51,85 @@ func installPinentryReplies(t *testing.T, dir, log string, replies []string, exi
 	writeExec(t, filepath.Join(dir, "pinentry"), script)
 }
 
+// installDenyingPinentry installs a fake pinentry that answers every SET*
+// command with OK and the first denyAt-1 GETPINs with a value, but the
+// denyAt-th GETPIN with an ERR (cancel) — and, like a real pinentry, keeps
+// reading its stdin afterwards, so a core that queued the whole conversation
+// up front would see further dialogs. It logs every command line it receives;
+// BYE ends the session. The read loop exits when stdin closes, so a core that
+// stops sending can never deadlock the fake.
+func installDenyingPinentry(t *testing.T, dir, log string, denyAt int) {
+	t.Helper()
+	script := "#!/bin/sh\n" +
+		"printf 'pinentry\\n' >> " + quote(log) + "\n" +
+		"echo 'OK Pleased to meet you'\n" +
+		"n=0\n" +
+		"while IFS= read -r line; do\n" +
+		"  printf '%s\\n' \"$line\" >> " + quote(log) + "\n" +
+		"  case \"$line\" in\n" +
+		"    GETPIN)\n" +
+		"      n=$((n+1))\n" +
+		"      if [ $n -ge " + itoa(denyAt) + " ]; then\n" +
+		"        echo 'ERR 83886179 Operation cancelled <Pinentry>'\n" +
+		"      else\n" +
+		"        printf 'D v%d\\n' $n\n" +
+		"        echo OK\n" +
+		"      fi\n" +
+		"      ;;\n" +
+		"    BYE) echo 'OK closing connection'; exit 0 ;;\n" +
+		"    *) echo OK ;;\n" +
+		"  esac\n" +
+		"done\n"
+	writeExec(t, filepath.Join(dir, "pinentry"), script)
+}
+
+// R3/R4: pinentry drives its session interactively. A Deny (ERR) on a GETPIN
+// ends the session at once: the core sends BYE, no further GETPIN/SETPROMPT
+// is ever sent (the user must not see — or type secrets into — more dialogs
+// after denying), and no value is returned.
+func TestApprovalPinentryStopsAtFirstDeny(t *testing.T) {
+	ap := Approval{
+		Command: "deploy.sh",
+		Secrets: []string{"TOKEN", "API_KEY"},
+		Sudo:    true,
+	}
+	cases := []struct {
+		name   string
+		denyAt int
+		want   string // the exact conversation the core must send
+	}{
+		{
+			name:   "deny-on-first-getpin",
+			denyAt: 1,
+			want:   "SETTITLE,SETDESC,SETOK,SETCANCEL,SETPROMPT,GETPIN,BYE",
+		},
+		{
+			name:   "deny-on-second-getpin",
+			denyAt: 2,
+			want:   "SETTITLE,SETDESC,SETOK,SETCANCEL,SETPROMPT,GETPIN,SETPROMPT,GETPIN,BYE",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := fakeBin(t)
+			graphical(t, "KDE")
+			log := filepath.Join(t.TempDir(), "log")
+			installDenyingPinentry(t, dir, log, tc.denyAt)
+
+			secrets, sudo, err := collectApproval(t, ap)
+			if err == nil || len(secrets) != 0 || sudo != "" {
+				t.Fatalf("got secrets=%q sudo=%q err=%v; want no values and a deny", secrets, sudo, err)
+			}
+			if !strings.Contains(err.Error(), "denied") {
+				t.Fatalf("error = %v, want a deny", err)
+			}
+			if got := strings.Join(conversationCommands(t, log), ","); got != tc.want {
+				t.Fatalf("conversation = %q, want %q (no command may run after the ERR; BYE ends the session)\nfull log:\n%s", got, tc.want, readLog(t, log))
+			}
+		})
+	}
+}
+
 // Zenity gate: every failure mode returns no values and an error.
 func TestApprovalZenityGate(t *testing.T) {
 	cases := []struct {

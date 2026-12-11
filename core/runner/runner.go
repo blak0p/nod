@@ -179,16 +179,20 @@ func collectRequested(ctx context.Context, req protocol.Request, adapter osadapt
 		return nil, "", nil
 	}
 	// The sudo password is collected only on platforms whose elevation needs
-	// it; elsewhere the OS confirms (UAC) and no dialog opens for it.
+	// it; elsewhere the OS confirms (UAC) and no dialog opens for it. The
+	// requested elevation travels separately (Elevated), so the dialog still
+	// shows sudo yes and the runs-as-root warning on those platforms even
+	// though no password field is added (R1-001).
 	sudo := req.CollectSudoPassword && adapter.CollectsSudoPassword()
 	if len(req.CollectSecrets) == 0 && !sudo {
 		return nil, "", nil
 	}
 	return prompt.CollectApproval(ctx, prompt.Approval{
-		Command: req.Command,
-		Cwd:     req.Cwd,
-		Secrets: req.CollectSecrets,
-		Sudo:    sudo,
+		Command:  req.Command,
+		Cwd:      req.Cwd,
+		Secrets:  req.CollectSecrets,
+		Sudo:     sudo,
+		Elevated: req.CollectSudoPassword,
 	})
 }
 

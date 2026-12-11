@@ -56,6 +56,11 @@ type Approval struct {
 	Cwd     string
 	Secrets []string // secret NAMES, in request order
 	Sudo    bool     // also collect the sudo password
+	// Elevated reports the command runs elevated even when no sudo password
+	// field is collected (the platform confirms the elevation through the OS,
+	// R1-001): the detail then still shows sudo yes and the runs-as-root
+	// warning, while no password field is added.
+	Elevated bool
 }
 
 // fields names the masked fields in dialog order: one per secret name, then
@@ -171,7 +176,9 @@ func approvalDetail(ap Approval) string {
 	} else {
 		b.WriteString("\nsecrets: none")
 	}
-	if ap.Sudo {
+	// The warning follows the requested elevation, not the password field:
+	// a platform that confirms the elevation itself (UAC) still runs as root.
+	if ap.Sudo || ap.Elevated {
 		b.WriteString("\nsudo: yes\n⚠ runs as root")
 	} else {
 		b.WriteString("\nsudo: no")
