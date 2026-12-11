@@ -112,8 +112,53 @@ func TestApprovalPinentryHangReadingNeverAnswers(t *testing.T) {
 // exits: the reader must not block forever — the timeout still fires.
 func TestApprovalPinentryGrandchildHoldingStdoutTimesOut(t *testing.T) {
 	elapsed, _, _, err := reapProbe(t, "#!/bin/sh\necho 'OK hi'\n(/bin/sleep 60) &\nwait\n", time.Second)
-	if err == nil || elapsed > 3*time.Second {
+	if err == nil || err.Error() != "prompt timed out" || elapsed > 3*time.Second {
 		t.Fatalf("elapsed=%v err=%v; want the timeout", elapsed, err)
+	}
+}
+
+// A pinentry that completes the session but stays alive after BYE: the values
+// are never accepted, the deadline is the outcome.
+func TestApprovalPinentryAliveAfterByeTimesOut(t *testing.T) {
+	s := strings.Replace(reapSuccessScript, "echo OK; exit 0 ;;", "echo OK; /bin/sleep 60 ;;", 1)
+	elapsed, secrets, sudo, err := reapProbe(t, s, time.Second)
+	if err == nil || err.Error() != "prompt timed out" || len(secrets) != 0 || sudo != "" || elapsed > 3*time.Second {
+		t.Fatalf("elapsed=%v secrets=%q sudo=%q err=%v; want the timeout and no values", elapsed, secrets, sudo, err)
+	}
+}
+
+// A pinentry killed by a signal after a complete session: a failure, no values.
+func TestApprovalPinentryKilledAfterCompleteSessionFails(t *testing.T) {
+	s := strings.Replace(reapSuccessScript, "echo OK; exit 0 ;;", "echo OK; kill -9 $$ ;;", 1)
+	_, secrets, sudo, err := reapProbe(t, s, 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "cancelled or failed") || len(secrets) != 0 || sudo != "" {
+		t.Fatalf("secrets=%q sudo=%q err=%v; want a failure with no values", secrets, sudo, err)
+	}
+}
+
+// Every session ending (success, deny-like death, hang, non-zero exit) closes
+// all the pipe descriptors it opened.
+func TestApprovalPinentryLeaksNoDescriptors(t *testing.T) {
+	fdCount := func() int {
+		e, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skipf("no /proc/self/fd: %v", err)
+		}
+		return len(e)
+	}
+	scripts := []string{
+		reapSuccessScript,
+		"#!/bin/sh\necho 'OK hi'\nread l\necho OK\nread l\nexit 1\n",
+		"#!/bin/sh\necho 'OK hi'\n/bin/sleep 60\n",
+		strings.Replace(reapSuccessScript, "exit 0 ;;", "exit 3 ;;", 1),
+	}
+	before := fdCount()
+	for _, s := range scripts {
+		reapProbe(t, s, time.Second)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if after := fdCount(); after != before {
+		t.Fatalf("descriptors grew from %d to %d across sessions", before, after)
 	}
 }
 
