@@ -160,6 +160,9 @@ func collectApprovalPinentry(ctx context.Context, program string, ap Approval, f
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
+		// R1-002: the first pipe's fds must not leak when the second fails.
+		stdinR.Close()
+		stdinW.Close()
 		return nil, "", err
 	}
 	cmd.Stdin = stdinR
@@ -178,11 +181,29 @@ func collectApprovalPinentry(ctx context.Context, program string, ap Approval, f
 	s := newAssuanDriver(stdinW, stdoutR)
 	defer s.close()
 	values, err := s.runApprovalSession(ap, fields)
-	if err != nil && ctx.Err() == context.DeadlineExceeded {
+	// The session always ends with BYE and a closed stdin (runApprovalSession
+	// sends it on every path); cmd.Wait then lets pinentry process the BYE
+	// and exit, and REAPS it: without the Wait a zombie and the exec
+	// watchCtx goroutine lingered on every path, the caller's context cancel
+	// could SIGKILL pinentry while it was still reading BYE, and its exit
+	// status never gated the outcome (the baseline runPrompt failed closed
+	// on a non-zero exit). The Wait is bounded by the context (CommandContext
+	// kills a hung pinentry) and by the command's WaitDelay.
+	waitErr := cmd.Wait()
+	if ctx.Err() == context.DeadlineExceeded {
+		// The context killed a pinentry that never answered (or answered too
+		// late): the timeout is the outcome, whatever the kill reported.
 		return nil, "", errors.New("prompt timed out")
 	}
 	if err != nil {
+		// The session already failed (deny, stopped stream, ...); the process
+		// death adds nothing, but it is still reaped by the Wait above.
 		return nil, "", err
+	}
+	if waitErr != nil {
+		// A complete session whose process then exited non-zero or died is a
+		// failure: its values are never accepted.
+		return nil, "", fmt.Errorf("prompt was cancelled or failed (%s: %v)", filepath.Base(program), waitErr)
 	}
 	return splitApprovalValues(ap, values)
 }
