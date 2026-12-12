@@ -165,3 +165,35 @@ func TestDefaultCandidates(t *testing.T) {
 		}
 	}
 }
+
+// T7 (split-nod-tools): an elevated command shares sudo's process group but
+// runs as root, so nod cannot signal it and sudo does not relay a group
+// signal. A cancel kills the group as root through the same sudo -A.
+func TestUnixConfigureProcessKillsElevatedGroupAsRoot(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "kill.log")
+	fake := filepath.Join(dir, "sudo")
+	script := "#!/bin/sh\nshift\nif [ \"$1\" = kill ]; then printf '%s ' \"$@\" > " + shellQuote(log) + "; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, fake, "-A", "/bin/sh", "-c", "sleep 30")
+	if _, err := AdapterFor(PlatformLinux).ConfigureProcess(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	_ = cmd.Wait()
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the cancel did not kill the group through sudo -A: %v", err)
+	}
+	if want := "kill -KILL -- -" + strconv.Itoa(cmd.Process.Pid) + " "; string(b) != want {
+		t.Fatalf("root kill argv = %q, want %q", b, want)
+	}
+}

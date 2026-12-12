@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // wslLookPath and wslFileExists locate the Windows powershell.exe for the
@@ -49,10 +51,37 @@ func (unixAdapter) ShellArgv(command string) ([]string, error) {
 // whole group on cancel, so a timeout leaves nothing behind. A failed group
 // kill surfaces through the command's own error (Cancel returns it and exec
 // wraps it), so there is no kill failure left to report: the reporter is nil.
+//
+// An elevated command (Elevate's `sudo -A ...`) shares sudo's process group
+// but runs as root: nod cannot signal it and sudo does not relay a signal sent
+// to its whole group, so a plain group kill would orphan it (T7). Its group is
+// killed as root through the same sudo -A; the askpass helper still answers,
+// so no dialog opens. Only if that fails does the plain group kill run.
 func (unixAdapter) ConfigureProcess(cmd *exec.Cmd) (func() error, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Cancel = func() error {
+		group := cmd.Process.Pid
+		if isElevated(cmd) && killGroupAsRoot(cmd, group) == nil {
+			return nil
+		}
+		return syscall.Kill(-group, syscall.SIGKILL)
+	}
 	return nil, nil
+}
+
+// isElevated reports whether cmd is the `sudo -A ...` argv Elevate built.
+func isElevated(cmd *exec.Cmd) bool {
+	return filepath.Base(cmd.Path) == "sudo" && len(cmd.Args) > 1 && cmd.Args[1] == "-A"
+}
+
+// killGroupAsRoot SIGKILLs the process group as root. The bound keeps a
+// stuck sudo from hanging the cancel.
+func killGroupAsRoot(cmd *exec.Cmd, group int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	kill := exec.CommandContext(ctx, cmd.Path, "-A", "kill", "-KILL", "--", "-"+strconv.Itoa(group))
+	kill.Env = cmd.Env
+	return kill.Run()
 }
 
 // Elevate serves the unix elevation setup: the password is served through
