@@ -54,8 +54,27 @@ export const SECRETS_TOOL = {
 
 export const TOOLS = [SUDO_TOOL, SECRETS_TOOL];
 
+/**
+ * T8: reject every argument key the tool's own inputSchema does not declare.
+ * A parser that ignores undeclared keys would silently drop them — a stray
+ * `secrets` on the sudo tool would run the command as root without the named
+ * secret, a stray `sudo` on the secrets tool would run it unelevated. The
+ * keys are named, sorted; nothing runs for an unexpected argument (the caller
+ * gets the error before any core probe or spawn).
+ */
+function unexpectedArgumentError(name, e) {
+  const tool = TOOLS.find((x) => x.name === name);
+  const declared = Object.keys(tool.inputSchema.properties);
+  const unexpected = Object.keys(e).filter((k) => !declared.includes(k)).sort();
+  if (unexpected.length === 0) return null;
+  const word = unexpected.length === 1 ? "argument" : "arguments";
+  return `invalid input: unexpected ${word}: ${unexpected.join(", ")}`;
+}
+
 function parseArgs(name, a) {
   const e = a && typeof a === "object" && !Array.isArray(a) ? a : {};
+  const unexpected = unexpectedArgumentError(name, e);
+  if (unexpected) return { error: unexpected };
   if (typeof e.command !== "string" || e.command.trim() === "") {
     return { error: "invalid input: command must be a non-empty string" };
   }

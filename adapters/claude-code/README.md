@@ -116,6 +116,11 @@ persisted in the session transcript and model-visible.
 - **nod's native window is the only approval (S4).** The mod registers no
   `tool.check` hook and never shows a chat dialog; whether to run is decided only
   by Run/Deny in nod's own window. A call denied there runs nothing.
+- **Undeclared arguments are rejected.** Each tool accepts exactly the
+  arguments listed above; any other key is refused before any core probe or
+  spawn (`invalid input: unexpected argument: <name>`), so a stray `secrets`
+  on `nod_sudo` or a stray `sudo` on `nod_secrets` can never be silently
+  dropped.
 - **The command is screened before anything is spawned, and nothing runs for a
   bad one.** A command is rejected when it contains:
   - terminal control characters (C0 except newline and tab — so ESC, CR,

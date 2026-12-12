@@ -14,8 +14,11 @@ sees the redacted output, the exit code and the ok flag.
 
 Arguments: `sudo` takes `command` and optional `timeout_seconds`; `secrets`
 takes `command`, `secrets` (names only, at least one) and optional
-`timeout_seconds`. A plain command belongs in Codex's normal shell tool: nod
-refuses a request that needs neither sudo nor a secret.
+`timeout_seconds`. Any other argument key is rejected before anything runs
+(`invalid input: unexpected argument: <name>`), so a stray `secrets` on `sudo`
+or a stray `sudo` on `secrets` can never be silently dropped. A plain command
+belongs in Codex's normal shell tool: nod refuses a request that needs neither
+sudo nor a secret.
 
 ## Install
 

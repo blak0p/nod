@@ -72,9 +72,23 @@ const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const COMMAND_ERROR = "invalid input: command must be a non-empty string";
 const TIMEOUT_ERROR = "invalid input: timeout_seconds must be at least 1 second";
-const CWD_ERROR = "invalid input: cwd must be a string";
 
-/** The optional arguments shared by both tools (timeout, explicit cwd). */
+/**
+ * T8: reject every argument key the tool's own inputSchema does not declare.
+ * A parser that ignores undeclared keys would silently drop them — a stray
+ * `secrets` on the sudo tool would run the command as root without the named
+ * secret, a stray `sudo` on the secrets tool would run it unelevated. The
+ * keys are named, sorted; nothing runs for an unexpected argument.
+ */
+function unexpectedArgumentError(schema, e) {
+  const declared = Object.keys(schema.properties);
+  const unexpected = Object.keys(e).filter((k) => !declared.includes(k)).sort();
+  if (unexpected.length === 0) return null;
+  const word = unexpected.length === 1 ? "argument" : "arguments";
+  return `invalid input: unexpected ${word}: ${unexpected.join(", ")}`;
+}
+
+/** The optional arguments shared by both tools (timeout). */
 function parseOptional(e) {
   let timeoutSeconds;
   if (e.timeout_seconds !== undefined) {
@@ -84,16 +98,7 @@ function parseOptional(e) {
     }
     timeoutSeconds = Math.floor(t);
   }
-  // Optional explicit cwd (fallback source only; the tool schema keeps the
-  // exact two-tool arguments — S1).
-  let cwdArg;
-  if (e.cwd !== undefined) {
-    if (typeof e.cwd !== "string") {
-      return { ok: false, error: CWD_ERROR };
-    }
-    cwdArg = e.cwd;
-  }
-  return { ok: true, timeoutSeconds, cwdArg };
+  return { ok: true, timeoutSeconds };
 }
 
 function parseCommand(e) {
@@ -111,6 +116,8 @@ function parseCommand(e) {
 function parseSudoInput(e) {
   const base = parseCommand(e);
   if (!base.ok) return base;
+  const unexpected = unexpectedArgumentError(SUDO_TOOL_INPUT_SCHEMA, e);
+  if (unexpected) return { ok: false, error: unexpected };
   const rest = parseOptional(e);
   if (!rest.ok) return rest;
   return { ok: true, command: base.command, ...rest };
@@ -123,6 +130,8 @@ function parseSudoInput(e) {
 function parseSecretsInput(e) {
   const base = parseCommand(e);
   if (!base.ok) return base;
+  const unexpected = unexpectedArgumentError(SECRETS_TOOL_INPUT_SCHEMA, e);
+  if (unexpected) return { ok: false, error: unexpected };
   if (e.secrets === undefined) {
     return { ok: false, error: "invalid input: secrets must list at least one secret name" };
   }
@@ -150,16 +159,16 @@ function parseSecretsInput(e) {
  * v2.5.0 execute context has NO directory field (spike NOTES (b)) and there
  * is no ctx.cwd in the plugin context (verifier finding 2), so: an execute
  * context directory field if a future version provides one, else the
- * session's location directory (ctx.location.directory), else an explicit
- * cwd tool argument, else undefined (the request then carries no cwd —
- * never the OpenCode server's own process.cwd()).
+ * session's location directory (ctx.location.directory), else undefined (the
+ * request then carries no cwd — never the OpenCode server's own
+ * process.cwd()). `cwd` is NOT a tool argument (T8): the schema keeps the
+ * exact two-tool arguments (S1) and no caller supplies it as a tool input.
  */
-function resolveCwd(ctx, context, cwdArg) {
+function resolveCwd(ctx, context) {
   const fromContext = context?.directory;
   if (typeof fromContext === "string" && fromContext !== "") return fromContext;
   const fromLocation = ctx?.location?.directory;
   if (typeof fromLocation === "string" && fromLocation !== "") return fromLocation;
-  if (typeof cwdArg === "string" && cwdArg !== "") return cwdArg;
   return undefined;
 }
 
@@ -171,7 +180,7 @@ function resolveCwd(ctx, context, cwdArg) {
  * (S1).
  */
 async function runTool(ctx, context, deps, parsed, buildCoreRequest) {
-  const cwd = resolveCwd(ctx, context, parsed.cwdArg);
+  const cwd = resolveCwd(ctx, context);
 
   // Locate and validate the core before anything else so a missing or
   // protocol-mismatched core fails fast. The probe is tied to context.signal

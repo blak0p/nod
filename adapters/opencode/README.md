@@ -53,7 +53,10 @@ server treats them as npm package specs). A plugin directory without a
 | `nod_secrets` | `command`, `secrets` (NAMES, at least one), `timeout_seconds` (optional) | `collect_secrets: [names]` |
 
 The tools expose no `sudo` flag and no plain-command tool: if you need neither
-root nor secrets, use your normal shell tool.
+root nor secrets, use your normal shell tool. Each tool accepts exactly the
+arguments in the table — any other argument key is rejected before anything
+runs (`invalid input: unexpected argument: <name>`), so a stray `secrets` on
+`nod_sudo` or a stray `sudo` on `nod_secrets` can never be silently dropped.
 
 ## How approval works
 

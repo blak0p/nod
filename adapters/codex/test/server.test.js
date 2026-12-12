@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -222,6 +222,28 @@ test("each tool sends the right core request and no values", T, async (t) => {
   assert.ok(!("secrets" in req));
 });
 
+test("a stray argument the tool does not declare is rejected and nothing runs (T8)", T, async (t) => {
+  const { c, e } = await start(t);
+  await c.init();
+  // sudo declares command + timeout_seconds: a stray `secrets` list must be
+  // rejected, not silently dropped (the command would otherwise run as root
+  // without the named secret).
+  const r1 = await c.response(c.call({ command: "echo hi", secrets: ["API_TOKEN"] }));
+  assert.equal(r1.result.isError, true);
+  assert.equal(r1.result.content[0].text, "invalid input: unexpected argument: secrets");
+  // secrets declares command + secrets + timeout_seconds: a stray `sudo` flag
+  // must be rejected, not silently dropped (the command would otherwise run
+  // unelevated).
+  const r2 = await c.response(c.call({ command: "echo hi", secrets: ["API_TOKEN"], sudo: true }, undefined, "secrets"));
+  assert.equal(r2.result.isError, true);
+  assert.equal(r2.result.content[0].text, "invalid input: unexpected argument: sudo");
+  // Several stray keys are all named, sorted.
+  const r3 = await c.response(c.call({ command: "echo hi", secrets: ["A"], sudo: true, cwd: "/tmp" }));
+  assert.equal(r3.result.isError, true);
+  assert.equal(r3.result.content[0].text, "invalid input: unexpected arguments: cwd, secrets, sudo");
+  assert.equal(e.spawned(), false, "an unexpected argument must not start nod exec");
+});
+
 test("a failing command sets isError and keeps exit code and redacted output", T, async (t) => {
   const { c } = await start(t);
   await c.init();
@@ -244,17 +266,28 @@ test("core error field and truncation are reported", T, async (t) => {
 test("any error spawns nothing or reports isError: invalid input, bad core response, missing core, wrong protocol", T, async (t) => {
   const a = await start(t);
   await a.c.init();
-  for (const bad of [{}, { command: "" }, { command: 5 }, { command: "x", timeout_seconds: 0 }]) {
-    for (const name of ["sudo", "secrets"]) {
-      const r = await a.c.response(a.c.call({ secrets: ["A"], ...bad, ...(name === "secrets" && !("secrets" in bad) ? {} : {}) }, undefined, name));
+  // Explicit per-tool argument sets (T8, R2-001: the previous loop spread a
+  // dead `...(cond ? {} : {})` no-op instead of the tool's own arguments).
+  const badInputs = {
+    sudo: [{}, { command: "" }, { command: 5 }, { command: "x", timeout_seconds: 0 }],
+    secrets: [
+      {},
+      { command: "" },
+      { command: 5 },
+      { command: "x", timeout_seconds: 0 },
+      { command: "x" },
+      { command: "x", secrets: [] },
+      { command: "x", secrets: "A" },
+      { command: "x", secrets: [1] },
+      { command: "x", secrets: [""] },
+    ],
+  };
+  for (const [name, bads] of Object.entries(badInputs)) {
+    for (const bad of bads) {
+      const r = await a.c.response(a.c.call(bad, undefined, name));
       assert.equal(r.result.isError, true, name + JSON.stringify(bad));
       assert.match(r.result.content[0].text, /^invalid input:/);
     }
-  }
-  for (const bad of [{ command: "x" }, { command: "x", secrets: [] }, { command: "x", secrets: "A" }, { command: "x", secrets: [1] }, { command: "x", secrets: [""] }]) {
-    const r = await a.c.response(a.c.call(bad, undefined, "secrets"));
-    assert.equal(r.result.isError, true, JSON.stringify(bad));
-    assert.match(r.result.content[0].text, /^invalid input:/);
   }
   assert.equal(a.e.spawned(), false, "invalid input must not start nod exec");
 
@@ -344,26 +377,51 @@ test("the server writes nothing to stderr and ignores malformed lines", T, async
 });
 
 // Real-core integration test (needs a real `nod` on PATH; skipped otherwise).
-// EXPECTED TO FAIL until the core fix lands (T5: nod exec cancels and kills
-// the command's process tree on SIGTERM) — verifier finding 4. The adapter
-// keeps child.kill() (SIGTERM); the core must do the tree kill.
-test("real nod: cancel kills the command's process tree (grandchild dies)", { timeout: 15000 }, async (t) => {
+// SAFETY (T8 follow-up): this test must never reach /usr/bin/sudo. A fake
+// `sudo` stub sits first on the PATH of the spawned server, so every `sudo`
+// the core resolves (Elevate and prepareSudo both exec.LookPath("sudo") on
+// the inherited PATH) is the stub: it drops `-A` and execs the command as the
+// test user. The stub logs its argv — the log is the proof the real sudo was
+// never reached. The command itself needs no password through the stub, but
+// nod's own Run/Deny window still appears (the only approval) and needs the
+// user within the wait windows below.
+const FAKE_SUDO_STUB = "#!/bin/sh\nif [ \"$1\" = -A ]; then shift; fi\nprintf '%s\\n' \"$*\" >> \"$SUDO_LOG\"\nexec \"$@\"\n";
+
+test("real nod: cancel kills the command's process tree (grandchild dies)", { timeout: 30000 }, async (t) => {
   const found = spawnSync("sh", ["-c", "command -v nod"], { encoding: "utf8" });
   if (found.status !== 0 || !found.stdout.trim()) {
     t.skip("no real nod on PATH");
     return;
   }
   const dir = mkdtempSync(join(tmpdir(), "nod-codex-real-"));
+  const fakeBin = join(dir, "fakebin");
+  mkdirSync(fakeBin);
+  writeFileSync(join(fakeBin, "sudo"), FAKE_SUDO_STUB);
+  chmodSync(join(fakeBin, "sudo"), 0o755);
+  const sudoLog = join(dir, "sudo.log");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // The request carries no cwd, so the core runs the command in the MCP
   // server's working directory; spawn the server with cwd = dir so the
-  // grandchild's pidfile lands there.
-  const c = new Client(process.env, { cwd: dir });
+  // grandchild's pidfile lands there. PATH: the fake sudo stub first (the
+  // core's LookPath("sudo") must find it), then the ambient PATH (real nod).
+  const c = new Client(
+    { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, SUDO_LOG: sudoLog },
+    { cwd: dir },
+  );
   t.after(() => c.proc.kill("SIGKILL"));
   await c.init();
   const id = c.call({ command: "sleep 300 & echo $! > pidfile; wait" });
-  const pid = Number(await waitFor(() => existsSync(join(dir, "pidfile")) && readFileSync(join(dir, "pidfile"), "utf8").trim(), 8000));
+  // Generous window: the Run/Deny approval and the password field are answered
+  // by a human in nod's native window (the only approval, S4).
+  const pid = Number(await waitFor(() => existsSync(join(dir, "pidfile")) && readFileSync(join(dir, "pidfile"), "utf8").trim(), 20000));
   assert.ok(pid > 0, "grandchild never started");
+  // Proof the core went through the stub, never /usr/bin/sudo: the stub logged
+  // the elevated argv (sudo -A dropped, the shell command as-is).
+  const stubLog = readFileSync(sudoLog, "utf8");
+  assert.ok(
+    stubLog.includes("/bin/sh -c sleep 300 & echo $! > pidfile; wait"),
+    `the fake sudo stub never received the elevated argv; log: ${stubLog}`,
+  );
   t.after(() => {
     try {
       process.kill(pid, "SIGKILL");

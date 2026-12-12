@@ -246,8 +246,6 @@ test("register wires session.start (BOTH tools) and tool.call for each, and no t
 nodBinIsolated("nod_sudo builds a sudo request: command + collect_sudo_password only", async () => {
   const { calls, request } = await expectRuns(handleNodSudo, {
     command: "curl -H 'Authorization: Bearer $API_TOKEN' https://example.com",
-    // a stray secrets field must not leak into the sudo request
-    secrets: ["API_TOKEN"],
   });
   assert.deepEqual(calls.run[1].argv, ["nod", "exec"]);
   assert.deepEqual(request, {
@@ -266,7 +264,6 @@ test("nod_secrets builds a secrets request: command + collect_secrets, never col
   const { request } = await expectRuns(handleNodSecrets, {
     command: "curl -H 'Authorization: Bearer $API_TOKEN' https://example.com",
     secrets: ["API_TOKEN"],
-    sudo: true, // stray field, must be ignored by the secrets tool
     timeout_seconds: 30,
   });
   assert.deepEqual(request, {
@@ -712,17 +709,22 @@ test("NOD_BIN selects the core binary for both the version probe and exec", asyn
   }
 });
 
-nodBinIsolated("tool input cannot choose the core binary", async () => {
-  const { calls, request } = await expectRuns(handleNodSudo, {
+nodBinIsolated("tool input cannot choose the core binary: stray keys are rejected and nothing runs", async () => {
+  // T8: bin/core/exec/binary are not declared arguments — they are rejected
+  // before any probe or spawn (they could never have chosen the binary, and
+  // the rejection is now explicit instead of a silent drop).
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodSudo($, {
     ...SUDO_INPUT,
     bin: "/tmp/evil",
     core: "/tmp/evil",
     exec: "/tmp/evil",
     binary: "/tmp/evil",
-  });
-  assert.deepEqual(calls.run[0].argv, ["nod", "version"], "version probe uses PATH nod");
-  assert.deepEqual(calls.run[1].argv, ["nod", "exec"], "exec uses PATH nod");
-  assert.ok(!("bin" in request) && !("core" in request) && !("exec" in request) && !("binary" in request));
+  }));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /^invalid input: unexpected arguments: bin, binary, core, exec$/);
+  assert.deepEqual(calls.ask, [], "nothing is asked");
+  assert.deepEqual(calls.run, [], "nothing is spawned");
 });
 
 // ---------------------------------------------------------------------------
@@ -741,6 +743,31 @@ test("nod_secrets rejects an invalid or empty secrets list before spawning", asy
   for (const input of bad) {
     await assertRejectedInput(handleNodSecrets, input, /invalid input/i);
   }
+});
+
+test("T8: a stray argument the tool does not declare is rejected and nothing runs", async () => {
+  // sudo declares command + timeout_seconds: a stray `secrets` list must be
+  // rejected, not silently dropped (the command would otherwise run as root
+  // without the named secret).
+  await assertRejectedInput(
+    handleNodSudo,
+    { ...SUDO_INPUT, secrets: ["API_TOKEN"] },
+    /^invalid input: unexpected argument: secrets$/,
+  );
+  // secrets declares command + secrets + timeout_seconds: a stray `sudo` flag
+  // must be rejected, not silently dropped (the command would otherwise run
+  // unelevated).
+  await assertRejectedInput(
+    handleNodSecrets,
+    { ...SECRETS_INPUT, sudo: true },
+    /^invalid input: unexpected argument: sudo$/,
+  );
+  // Several stray keys: all named, sorted.
+  await assertRejectedInput(
+    handleNodSudo,
+    { command: "echo hi", secrets: ["A"], sudo: true, cwd: "/tmp" },
+    /^invalid input: unexpected arguments: cwd, secrets, sudo$/,
+  );
 });
 
 test("nod_sudo rejects a bad command or timeout before spawning", async () => {

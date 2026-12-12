@@ -223,13 +223,51 @@ test("cwd: the session directory is sent; a context directory wins; with none th
   assert.equal(da.requests[0].cwd, LOCATION_DIR);
   await a.sudo().execute(SUDO_INPUT, EXEC_CTX(new AbortController().signal, { directory: "/from-context" }));
   assert.equal(da.requests[1].cwd, "/from-context");
+  // T8: `cwd` is NOT a tool argument — the schema keeps the exact two-tool
+  // arguments (S1) and no caller supplies it (OpenCode passes the directory
+  // through the context/session, never as a tool input). With no directory
+  // source the request simply carries no cwd.
   const b = makeCtx({ location: null });
   const db = makeDeps();
   setupPlugin(b.ctx, db.deps);
-  await b.sudo().execute({ ...SUDO_INPUT, cwd: "/from-input" }, run());
   await b.sudo().execute(SUDO_INPUT, run());
-  assert.equal(db.requests[0].cwd, "/from-input");
-  assert.ok(!("cwd" in db.requests[1]));
+  assert.ok(!("cwd" in db.requests[0]));
+});
+
+test("T8: a stray argument the tool does not declare is rejected and nothing runs", async () => {
+  // sudo declares command + timeout_seconds: a stray `secrets` list must be
+  // rejected, not silently dropped (the command would otherwise run as root
+  // without the named secret).
+  const a = makeCtx();
+  const da = makeDeps({ log: a.log });
+  setupPlugin(a.ctx, da.deps);
+  await assert.rejects(
+    () => a.sudo().execute({ ...SUDO_INPUT, secrets: ["API_TOKEN"] }, run()),
+    (err: unknown) => err instanceof Error && err.message === "invalid input: unexpected argument: secrets",
+  );
+  // secrets declares command + secrets + timeout_seconds: a stray `sudo` flag
+  // must be rejected, not silently dropped (the command would otherwise run
+  // unelevated).
+  const b = makeCtx();
+  const db = makeDeps({ log: b.log });
+  setupPlugin(b.ctx, db.deps);
+  await assert.rejects(
+    () => b.secrets().execute({ ...SECRETS_INPUT, sudo: true }, run()),
+    (err: unknown) => err instanceof Error && err.message === "invalid input: unexpected argument: sudo",
+  );
+  // Several stray keys: all named, sorted.
+  const c = makeCtx();
+  const dc = makeDeps({ log: c.log });
+  setupPlugin(c.ctx, dc.deps);
+  await assert.rejects(
+    () => c.sudo().execute({ command: "echo hi", secrets: ["A"], sudo: true, cwd: "/tmp" }, run()),
+    (err: unknown) => err instanceof Error && err.message === "invalid input: unexpected arguments: cwd, secrets, sudo",
+  );
+  for (const [h, d] of [[a, da], [b, db], [c, dc]] as const) {
+    assert.equal(d.requests.length, 0, "no core request for an unexpected argument");
+    assert.deepEqual(h.log, [], "no core probe either");
+    assert.equal(h.assertCalls.length, 0, "no permission request either");
+  }
 });
 
 test("the tool returns only the redacted output, exit code and ok flag (echo probe)", async () => {
@@ -326,7 +364,7 @@ test("invalid input is rejected before any core lookup or spawn, with no permiss
   const sudoCases: [Any, RegExp][] = [
     [{ command: "echo hi", timeout_seconds: 0 }, /at least 1/],
     [{ command: "echo hi", timeout_seconds: "5" }, /at least 1/],
-    [{ command: "echo hi", cwd: 5 }, /cwd must be a string/],
+    [{ command: "echo hi", cwd: 5 }, /unexpected argument: cwd/],
     [{}, /non-empty string/],
     [{ command: "   " }, /non-empty string/],
     [null, /expected an object/],

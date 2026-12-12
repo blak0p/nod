@@ -452,12 +452,30 @@ function validateTimeout(e) {
 }
 
 /**
+ * T8: reject every argument key the tool's own inputSchema does not declare.
+ * A parser that ignores undeclared keys would silently drop them — a stray
+ * `secrets` on nod_sudo would run the command as root without the named
+ * secret, a stray `sudo` on nod_secrets would run it unelevated. The keys are
+ * named, sorted; nothing runs for an unexpected argument (the validators run
+ * before any core probe or spawn).
+ */
+function unexpectedArgumentError(schema, e) {
+  const declared = Object.keys(schema.properties);
+  const unexpected = Object.keys(e).filter((k) => !declared.includes(k)).sort();
+  if (unexpected.length === 0) return null;
+  const word = unexpected.length === 1 ? "argument" : "arguments";
+  return `invalid input: unexpected ${word}: ${unexpected.join(", ")}`;
+}
+
+/**
  * Validate `nod_sudo` input: the command and an optional timeout. The request
  * always asks the core to collect the sudo password (S2).
  */
 export function validateSudoInput(e) {
   const base = validateCommand(e);
   if (!base.ok) return base;
+  const unexpected = unexpectedArgumentError(SUDO_INPUT_SCHEMA, e);
+  if (unexpected) return { ok: false, error: unexpected };
   const timeout = validateTimeout(e);
   if (!timeout.ok) return timeout;
   return {
@@ -477,6 +495,8 @@ export function validateSudoInput(e) {
 export function validateSecretsInput(e) {
   const base = validateCommand(e);
   if (!base.ok) return base;
+  const unexpected = unexpectedArgumentError(SECRETS_INPUT_SCHEMA, e);
+  if (unexpected) return { ok: false, error: unexpected };
   if (e.secrets === undefined || (Array.isArray(e.secrets) && e.secrets.length === 0)) {
     return { ok: false, error: "invalid input: secrets must list at least one secret name" };
   }
