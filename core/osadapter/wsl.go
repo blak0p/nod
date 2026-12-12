@@ -37,11 +37,27 @@ func wslDialogEnv(getenv func(string) string) []string {
 	return []string{"WSLENV=" + wslMergeWSLENV(getenv("WSLENV"))}
 }
 
+// WSLApprovalDialogEnv returns the environment the WSL approval dialog
+// command must carry on top of the fixed full-detail approval invocation
+// (T3): WSLENV merged with the approval-text names, because Linux
+// environment variables do not reach Windows processes unless WSLENV lists
+// them (the same mechanism the credential dialog uses, S7).
+func WSLApprovalDialogEnv(getenv func(string) string) []string {
+	return []string{"WSLENV=" + wslMergeNames(getenv("WSLENV"), windowsApprovalEnvNames())}
+}
+
 // wslMergeWSLENV appends the prompt-text names to an existing WSLENV value,
 // never dropping its entries and never duplicating a name already listed
 // (with or without its flags): WSLENV entries are colon-separated and may
 // carry /flags such as FOO/u.
 func wslMergeWSLENV(existing string) string {
+	return wslMergeNames(existing, wslPromptEnvNames)
+}
+
+// wslMergeNames appends the given names to an existing WSLENV value, never
+// dropping its entries and never duplicating a name already listed (with or
+// without its flags).
+func wslMergeNames(existing string, names []string) string {
 	merged := existing
 	have := map[string]bool{}
 	for _, entry := range strings.Split(existing, ":") {
@@ -50,7 +66,7 @@ func wslMergeWSLENV(existing string) string {
 			have[name] = true
 		}
 	}
-	for _, name := range wslPromptEnvNames {
+	for _, name := range names {
 		if have[name] {
 			continue
 		}

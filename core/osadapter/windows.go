@@ -149,3 +149,197 @@ func windowsBaseName(path string) string {
 func WindowsPromptArgv(program, title, prompt string) ([]string, []string, bool) {
 	return windowsPromptArgv(program, title, prompt)
 }
+
+// windowsApprovalEnvNames are the environment entries the full-detail
+// approval dialog reads: the rendered detail (command, cwd, secret names,
+// sudo, warning) and the JSON array of the field labels. They are the only
+// carriers of request text: the script source never interpolates them (S4).
+func windowsApprovalEnvNames() []string {
+	return []string{windowsApprovalDetailEnv, windowsApprovalFieldsEnv}
+}
+
+// The environment entries the approval dialog reads.
+const (
+	windowsApprovalDetailEnv = "NOD_APPROVAL_DETAIL"
+	windowsApprovalFieldsEnv = "NOD_APPROVAL_FIELDS"
+)
+
+// windowsApprovalDialogScript is the fixed PowerShell source of the ONE
+// full-detail approval window (T3, L20: «one PowerShell WinForms form with
+// the command read-only and PasswordChar fields»): a Form (TopMost,
+// CenterScreen, FixedDialog) with the full detail in a read-only multiline
+// Consolas TextBox with scrollbars, one labelled UseSystemPasswordChar
+// TextBox per value, a Run button (DialogResult OK, AcceptButton) and a Deny
+// button (DialogResult Cancel, CancelButton); ShowDialog. On OK the values
+// go to stdout as UTF-8 JSON and the process exits 0; on Deny/cancel or any
+// failure it exits non-zero with no output. The request texts are read from
+// the environment (NOD_APPROVAL_DETAIL, NOD_APPROVAL_FIELDS), never inside
+// this source, so no text can add a command (S4).
+//
+// The dialog runs with -NoProfile -NonInteractive and, for Windows
+// PowerShell, -STA (WinForms needs a single-apartment thread; pwsh 7 starts
+// STA already). Unlike the CredUI credential dialog, ShowDialog is a direct
+// WinForms call, not a host prompt, so -NonInteractive does not turn it
+// into a cancel.
+//
+// Built from the Microsoft docs: TextBox.UseSystemPasswordChar
+// (https://learn.microsoft.com/dotnet/api/system.windows.forms.textbox.usesystempasswordchar).
+// NOT verified on a real Windows desktop from the spike machine (L20: no
+// hardware); the Windows CI job parses the script and runs the Go tests.
+// windowsApprovalFieldsLine reads the field labels. The [string[]] cast
+// (not `@(... | ConvertFrom-Json)`) is required: Windows PowerShell 5.1 emits
+// a parsed JSON array as ONE pipeline object, which @() would wrap into a
+// single element holding every label.
+const windowsApprovalFieldsLine = "  $fields = [string[]](ConvertFrom-Json -InputObject $env:NOD_APPROVAL_FIELDS)\n"
+
+// windowsApprovalDetailLine reads the detail and turns its LF line breaks
+// into CRLF ([Environment]::NewLine on Windows): the multiline WinForms
+// TextBox breaks lines only on CRLF.
+const windowsApprovalDetailLine = "  $detail = $env:NOD_APPROVAL_DETAIL -replace '\\r?\\n', [Environment]::NewLine\n"
+
+const windowsApprovalDialogScript = "$ErrorActionPreference = 'Stop'\n" +
+	"try {\n" +
+	"  Add-Type -AssemblyName System.Windows.Forms\n" +
+	"  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)\n" +
+	windowsApprovalDetailLine +
+	windowsApprovalFieldsLine +
+	"  $form = New-Object System.Windows.Forms.Form\n" +
+	"  $form.Text = 'nod · approve command'\n" +
+	"  $form.TopMost = $true\n" +
+	"  $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen\n" +
+	"  $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog\n" +
+	"  $form.MaximizeBox = $false\n" +
+	"  $form.MinimizeBox = $false\n" +
+	"  $width = 640\n" +
+	"  $y = 12\n" +
+	"  $detailBox = New-Object System.Windows.Forms.TextBox\n" +
+	"  $detailBox.Multiline = $true\n" +
+	"  $detailBox.ReadOnly = $true\n" +
+	"  $detailBox.ScrollBars = [System.Windows.Forms.ScrollBars]::Both\n" +
+	"  $detailBox.Font = New-Object System.Drawing.Font('Consolas', 9)\n" +
+	"  $detailBox.Text = $detail\n" +
+	"  $detailBox.SetBounds(12, $y, $width - 24, 220)\n" +
+	"  $form.Controls.Add($detailBox)\n" +
+	"  $y += 232\n" +
+	"  $inputs = @()\n" +
+	"  foreach ($label in $fields) {\n" +
+	"    $lbl = New-Object System.Windows.Forms.Label\n" +
+	"    $lbl.Text = [string]$label\n" +
+	"    $lbl.SetBounds(12, $y, $width - 24, 18)\n" +
+	"    $form.Controls.Add($lbl)\n" +
+	"    $y += 20\n" +
+	"    $box = New-Object System.Windows.Forms.TextBox\n" +
+	"    $box.UseSystemPasswordChar = $true\n" +
+	"    $box.SetBounds(12, $y, $width - 24, 24)\n" +
+	"    $form.Controls.Add($box)\n" +
+	"    $inputs += $box\n" +
+	"    $y += 34\n" +
+	"  }\n" +
+	"  $okButton = New-Object System.Windows.Forms.Button\n" +
+	"  $okButton.Text = 'Run'\n" +
+	"  $okButton.DialogResult = [System.Windows.Forms.DialogResult]::OK\n" +
+	"  $okButton.SetBounds($width - 200, $y + 8, 90, 28)\n" +
+	"  $form.Controls.Add($okButton)\n" +
+	"  $cancelButton = New-Object System.Windows.Forms.Button\n" +
+	"  $cancelButton.Text = 'Deny'\n" +
+	"  $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel\n" +
+	"  $cancelButton.SetBounds($width - 102, $y + 8, 90, 28)\n" +
+	"  $form.Controls.Add($cancelButton)\n" +
+	"  $form.AcceptButton = $okButton\n" +
+	"  $form.CancelButton = $cancelButton\n" +
+	"  $form.ClientSize = New-Object System.Drawing.Size($width, $y + 48)\n" +
+	"  if ($inputs.Count -gt 0) { $inputs[0].Focus() }\n" +
+	"  if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {\n" +
+	"    exit 1\n" +
+	"  }\n" +
+	"  $values = @()\n" +
+	"  foreach ($box in $inputs) {\n" +
+	"    $values += $box.Text\n" +
+	"  }\n" +
+	"  if ($values.Count -eq 1) {\n" +
+	"    [Console]::Out.WriteLine((ConvertTo-Json @($values[0]) -Compress))\n" +
+	"  } else {\n" +
+	"    [Console]::Out.WriteLine((ConvertTo-Json $values -Compress))\n" +
+	"  }\n" +
+	"  exit 0\n" +
+	"} catch {\n" +
+	"  exit 1\n" +
+	"}\n"
+
+// windowsApprovalArgv adapts a PowerShell program to the ONE full-detail
+// approval window: the fixed script runs with -NoProfile -NonInteractive
+// (-STA added for Windows PowerShell, whose WinForms needs an STA thread),
+// and the detail and the JSON field labels travel as environment data,
+// never inside the script source (S4). ok is false for every other program,
+// which keep the generic contract.
+func windowsApprovalArgv(program, detail string, fields []string) (argv []string, env []string, ok bool) {
+	switch strings.ToLower(windowsBaseName(program)) {
+	case "pwsh", "pwsh.exe", "powershell", "powershell.exe":
+		args := []string{program, "-NoProfile", "-NonInteractive"}
+		if base := windowsBaseName(program); strings.EqualFold(base, "powershell") || strings.EqualFold(base, "powershell.exe") {
+			args = append(args, "-STA")
+		}
+		args = append(args, "-Command", windowsApprovalDialogScript)
+		return args,
+			[]string{
+				windowsApprovalDetailEnv + "=" + detail,
+				windowsApprovalFieldsEnv + "=" + approvalFieldsJSON(fields),
+			},
+			true
+	}
+	return nil, nil, false
+}
+
+// approvalFieldsJSON renders the field labels as a JSON array, so any label
+// (spaces, quotes, unicode) reaches the script verbatim and the script can
+// parse it with ConvertFrom-Json. The labels are names, never values.
+func approvalFieldsJSON(fields []string) string {
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, f := range fields {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(jsonQuote(f))
+	}
+	b.WriteByte(']')
+	return b.String()
+}
+
+// jsonQuote renders s as a JSON string: the escapes JSON requires, plus the
+// ones PowerShell's ConvertFrom-Json also accepts. It never escapes the
+// content beyond what JSON needs, so the labels arrive literal.
+func jsonQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"':
+			b.WriteString("\\\"")
+		case c == '\\':
+			b.WriteString("\\\\")
+		case c == '\n':
+			b.WriteString("\\n")
+		case c == '\r':
+			b.WriteString("\\r")
+		case c == '\t':
+			b.WriteString("\\t")
+		case c < 0x20:
+			fmt.Fprintf(&b, "\\u%04x", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// WindowsApprovalArgv is the ONE full-detail approval window invocation for
+// a PowerShell program: it runs exactly the given program (absolute paths
+// kept) with the fixed WinForms script, and the detail and the field labels
+// travel as environment data, never inside the script source. ok is false
+// for every other program. It exposes the decision on every build so tests
+// and other packages can reach it without a Windows host.
+func WindowsApprovalArgv(program, detail string, fields []string) ([]string, []string, bool) {
+	return windowsApprovalArgv(program, detail, fields)
+}

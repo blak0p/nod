@@ -87,6 +87,15 @@ that matters.
   which would kill the core before its own tree kill and orphan the command
   tree (R3-001).
 
+## Approval window
+
+When a request carries `secrets` or `sudo`, the nod core opens its OS-native
+approval window — because Codex's own prompt truncates the command — showing the exact full command, the cwd, the secret
+names, `sudo` yes/no with a "runs as root" warning, then the masked fields and
+Run/Deny. Cancel, Deny or any failure runs nothing, and a command over the
+fixed limit (800 bytes / 20 lines) is refused before any dialog. Per-backend
+shape and limits: [core/README.md](../../core/README.md#the-approval-dialog).
+
 ## Out-of-band values
 
 `secrets: ["API_TOKEN"]` and `sudo: true` only send names and flags

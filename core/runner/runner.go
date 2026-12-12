@@ -163,37 +163,37 @@ func killFailureNote(killErr error, sudoRequested bool) string {
 }
 
 // collectRequested collects the values the request asked the core to obtain
-// through the configured prompt program (a native masked dialog). It returns
-// the collected secret values by name and the sudo password (empty when none
-// was requested). Requests without collect fields never launch a prompt.
-// A platform that confirms the elevation through the OS (Windows UAC) never
-// opens a sudo password dialog: Elevate wraps the command with the
-// platform's elevation tool instead.
+// through ONE full-detail native approval dialog: the dialog shows the exact
+// command, the cwd, the secret NAMES, sudo yes/no and the runs-as-root
+// warning, then one masked field per value, with Run/Deny. Deny, cancel, any
+// dialog failure, an empty value or a command over the fixed limit (checked
+// inside CollectApproval before any dialog opens) means nothing is collected
+// and nothing runs. It returns the collected secret values by name and the
+// sudo password (empty when none was requested). Requests without collect
+// fields never launch a prompt — a Pi-style request with values in
+// secrets/sudo_password opens no dialog. A platform that confirms the
+// elevation through the OS (Windows UAC) never opens a sudo password dialog:
+// Elevate wraps the command with the platform's elevation tool instead.
 func collectRequested(ctx context.Context, req protocol.Request, adapter osadapter.Adapter) (secrets map[string]string, sudoPassword string, err error) {
 	if len(req.CollectSecrets) == 0 && !req.CollectSudoPassword {
 		return nil, "", nil
 	}
-	for _, name := range req.CollectSecrets {
-		title := "nod · " + name
-		text := fmt.Sprintf("nod: enter the secret %s\n\nCommand:\n%s", name, req.Command)
-		value, err := prompt.Collect(ctx, title, text)
-		if err != nil {
-			return nil, "", fmt.Errorf("secret %s: %w", name, err)
-		}
-		if secrets == nil {
-			secrets = map[string]string{}
-		}
-		secrets[name] = value
+	// The sudo password is collected only on platforms whose elevation needs
+	// it; elsewhere the OS confirms (UAC) and no dialog opens for it. The
+	// requested elevation travels separately (Elevated), so the dialog still
+	// shows sudo yes and the runs-as-root warning on those platforms even
+	// though no password field is added (R1-001).
+	sudo := req.CollectSudoPassword && adapter.CollectsSudoPassword()
+	if len(req.CollectSecrets) == 0 && !sudo {
+		return nil, "", nil
 	}
-	if req.CollectSudoPassword && adapter.CollectsSudoPassword() {
-		title := "nod · sudo password"
-		text := fmt.Sprintf("nod: enter the sudo password\n\nCommand:\n%s", req.Command)
-		sudoPassword, err = prompt.Collect(ctx, title, text)
-		if err != nil {
-			return nil, "", fmt.Errorf("sudo password: %w", err)
-		}
-	}
-	return secrets, sudoPassword, nil
+	return prompt.CollectApproval(ctx, prompt.Approval{
+		Command:  req.Command,
+		Cwd:      req.Cwd,
+		Secrets:  req.CollectSecrets,
+		Sudo:     sudo,
+		Elevated: req.CollectSudoPassword,
+	})
 }
 
 // finish redacts the captured output, then keeps at most MaxOutputBytes of it.

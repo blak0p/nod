@@ -55,17 +55,8 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 	}
 	if env != nil {
 		// The adapter's entries extend any Env already set on the command
-		// (R3-prompt-env-override): they never replace it. With no Env set,
-		// the process inherits the environment, so os.Environ() is the base.
-		// An adapter entry whose name the base already carries replaces that
-		// entry: the merged environment list the adapter supplies for its
-		// native dialog must win over the inherited value, or the dialog
-		// process would never see the texts.
-		base := cmd.Env
-		if base == nil {
-			base = os.Environ()
-		}
-		cmd.Env = mergeEnv(base, env)
+		// (R3-prompt-env-override): they never replace it.
+		setExtraEnv(cmd, env)
 	}
 	cmd.Stdin = nil // /dev/null: the program never waits on input
 	out := &firstLine{}
@@ -78,6 +69,23 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 		return "", errors.New("prompt returned an empty value")
 	}
 	return value, nil
+}
+
+// setExtraEnv extends the command's environment with extra, which may be
+// nil: with no Env set on the command the process inherits the environment,
+// so os.Environ() is the base. An entry whose name the base already carries
+// replaces that entry: the merged environment list a native dialog supplies
+// must win over the inherited value, or the dialog process would never see
+// the texts.
+func setExtraEnv(cmd *exec.Cmd, extra []string) {
+	if extra == nil {
+		return
+	}
+	base := cmd.Env
+	if base == nil {
+		base = os.Environ()
+	}
+	cmd.Env = mergeEnv(base, extra)
 }
 
 // mergeEnv appends extra to base, replacing any base entry whose name extra

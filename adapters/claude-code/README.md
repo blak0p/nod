@@ -189,6 +189,15 @@ persisted in the session transcript and model-visible.
   else): if `tool.check` ever errors it still returns `ask`, and if `tool.call`
   ever errors it returns a deny result — nothing is spawned and nothing is asked.
 
+## Approval window
+
+When a request carries `secrets` or `sudo`, the nod core opens its OS-native
+approval window — so the full command is shown together with the values, in addition to Claude Code's own prompt — showing the exact full command, the cwd, the secret
+names, `sudo` yes/no with a "runs as root" warning, then the masked fields and
+Run/Deny. Cancel, Deny or any failure runs nothing, and a command over the
+fixed limit (800 bytes / 20 lines) is refused before any dialog. Per-backend
+shape and limits: [core/README.md](../../core/README.md#the-approval-dialog).
+
 ## What the model sees
 
 The tool result contains only the core's response fields: `ok`, `exit_code`,

@@ -122,8 +122,9 @@ and wsl — on every PR and every push to main.
 
 With `collect_secrets` / `collect_sudo_password`, the core asks for the values
 itself through a configured prompt program — a native masked dialog such as
-`zenity` — instead of receiving them from the adapter. The prompt shows which
-secret NAME (or `sudo password`) is asked and for which command. This is for
+`zenity` — instead of receiving them from the adapter. The request opens ONE
+approval window with the full detail (see below), then one masked field per
+value. This is for
 adapters whose UI cannot mask input (Claude Code): the value never transits
 the adapter or the agent, only the redacted output comes back.
 
@@ -131,8 +132,8 @@ the adapter or the agent, only the redacted output comes back.
   `NOD_ASKPASS_PROGRAM`, never by the request: an agent cannot choose an
   arbitrary program. When unset, the core uses the system's default dialog,
   the first available on `PATH` of:
-  - macOS: `osascript` (the native hidden-answer dialog);
-  - Windows: `powershell.exe` (credential dialog);
+  - macOS: `osascript` (one NSAlert window through JXA);
+  - Windows: `powershell.exe` (one WinForms window);
   - WSL: the Windows `powershell.exe` through interop, else the Linux chain;
   - Linux: `pinentry` (only in a graphical session, `WAYLAND_DISPLAY` or
     `DISPLAY` set, since its terminal variants need a tty the core does not
@@ -149,20 +150,13 @@ the adapter or the agent, only the redacted output comes back.
   falls through to the next program. With none available the command is not
   run and the error is `no prompt program available: install pinentry,
   zenity, kdialog or systemd-ask-password, or set NOD_ASKPASS_PROGRAM`.
-- Known programs get their native invocation (`zenity --password --title …
-  --text …`, `kdialog --title … --password …`, `systemd-ask-password …`,
-  `osascript` with the title and prompt passed as argv items, never inside the
-  script). Any program whose name starts with `pinentry` (default or set in
-  `NOD_ASKPASS_PROGRAM`) is driven through its Assuan protocol: `SETTITLE`,
-  `SETDESC` (the prompt, cut with `… (truncated)` past the protocol's
-  1000-byte line limit), `SETPROMPT`, `GETPIN`, `BYE`, with `%` and every
-  control character percent-encoded so no text can add a command; an `ERR`
-  reply is a cancel. Any other program follows the
-  generic contract: `program <title> <prompt>`, and it prints the value as the
-  first line of stdout. `pkexec` is deliberately not a default: it
-  authenticates through polkit but never returns a secret to its caller; it
-  can still be used behind `NOD_ASKPASS_PROGRAM` with a wrapper script
-  following the generic contract.
+- Known programs get their native invocation, described per backend under
+  [The approval dialog](#the-approval-dialog). Any other program (the generic
+  contract, `NOD_ASKPASS_PROGRAM`) keeps the per-value collection: `program
+  <title> <prompt>`, and it prints the value as the first line of stdout.
+  `pkexec` is deliberately not a default: it authenticates through polkit but
+  never returns a secret to its caller; it can still be used behind
+  `NOD_ASKPASS_PROGRAM` with a wrapper script following the generic contract.
 - A failed or cancelled prompt names the program:
   `prompt was cancelled or failed (<program>: <reason>)`, e.g.
   `(pinentry: exit status 2)`, `(pinentry: returned an error)` for an Assuan
@@ -174,6 +168,54 @@ the adapter or the agent, only the redacted output comes back.
 - Cancel (non-zero exit), an empty value or a prompt failure means the command
   is NOT run: the response has `ok: false`, `exit_code: -1` and an error that
   says so without leaking anything.
+
+### The approval dialog
+
+The first (and only) window of a request shows the full detail before any
+value is typed, so you approve exactly what runs, in one window:
+
+- the exact, full command (multi-line kept where the backend allows);
+- the cwd and the secret NAMES (never values);
+- `sudo: yes` or `no`, and a `⚠ runs as root` warning when sudo;
+- then one masked field per secret and, last, the sudo password;
+- **Run** and **Deny**.
+
+It fires only for `collect_secrets` / `collect_sudo_password`. The Pi adapter
+in UI mode collects the values itself in its own modal and sends them in
+`secrets` / `sudo_password`, so the core opens no dialog for it (in RPC mode
+Pi sends `collect_*` and this is the only dialog).
+
+**Fixed limit.** The command is always shown in full or not at all: at most
+800 bytes (`MaxCommandBytes`) and 20 lines (`MaxCommandLines`), and the whole
+rendered detail (command, cwd, names, sudo, warning) at most 900 bytes. A
+command over the limit is refused before any dialog with an error naming its
+length and the limit (`command is N bytes, over the 800-byte limit: split the
+command …`); nothing runs. Split it into shorter commands.
+
+**Characters.** The command is shown literally: markup is escaped, and control,
+bidi and invisible characters are shown visibly (`\x1b`, `<U+202E>`) in the
+shown text only — the executed command is unchanged.
+
+**Cancel = Deny = nothing runs.** Deny, cancel, an empty value, any dialog
+failure or an over-limit command runs nothing.
+
+Per backend:
+
+| Backend | Shape and limits |
+| --- | --- |
+| `zenity` | one `--forms` window: detail text, one password field per value, Run/Deny; any exit other than 0 (Run) is a deny |
+| `pinentry` | one Assuan session: `SETDESC` carries the detail (percent-encoded), one `GETPIN` per value; the first `ERR` (deny) stops the session |
+| `kdialog` | the detail with ONE masked field: a request with more than one value is refused before any dialog (use pinentry, zenity or systemd-ask-password) |
+| `systemd-ask-password` | terminal fallback: the detail printed in the prompt text, one prompt per value |
+| `osascript` (macOS) | one NSAlert window via JXA: read-only detail plus one secure field per value |
+| `powershell.exe` (Windows, WSL) | one WinForms form: read-only detail plus one masked box per value |
+
+On Windows there is no sudo password field: UAC confirms the elevation, but
+the dialog still shows `sudo: yes` and the warning.
+
+The kdialog, macOS and Windows/WSL windows are built from the platform
+documentation and tested through fake programs; their real rendering is
+unverified on real hardware (no real KDE, macOS or Windows run yet).
 
 Old-style requests (values in `secrets` / `sudo_password`) behave exactly as
 before and never launch a prompt.
