@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "nod": {
+      "command": "node",
+      "args": ["__NOD_CODEX_SERVER__"]
+    }
+  }
+}

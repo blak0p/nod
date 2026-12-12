@@ -1,0 +1,16 @@
+{
+  "nod-approval": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pretooluse.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
