@@ -289,3 +289,17 @@ func TestApprovalOsaScriptSudoOnly(t *testing.T) {
 		t.Errorf("the value must not appear in the argv, log:\n%s", l)
 	}
 }
+
+// R3-001/R4-001: under `osascript -l JavaScript`, console.log writes to
+// stderr and only the value returned by run() reaches stdout — the stream the
+// collector parses. The script must return the JSON array of values and never
+// print them with console.log (that would make every approved macOS request
+// fail as malformed output, and could leak values to stderr).
+func TestApprovalOsaScriptReturnsValuesFromRun(t *testing.T) {
+	if strings.Contains(jxaApprovalScript, "console.log") {
+		t.Errorf("the JXA script must not print with console.log (stderr under osascript)")
+	}
+	if !strings.Contains(jxaApprovalScript, "return JSON.stringify(values);") {
+		t.Errorf("run() must return JSON.stringify(values) so osascript prints it on stdout")
+	}
+}

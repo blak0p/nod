@@ -34,8 +34,8 @@ import (
 //   - The window's initialFirstResponder is the first secure field, so the
 //     first value can be typed immediately.
 //
-// Output: Run prints JSON.stringify of the value array on stdout and exits
-// 0; Deny/cancel/any failure throws, so osascript exits non-zero with no
+// Output: on Run, run() returns JSON.stringify of the value array, which
+// osascript prints on stdout, and exits 0; Deny/cancel/any failure throws, so osascript exits non-zero with no
 // stdout. The Go side parses strictly and fails closed.
 //
 // NOT verified on a real Mac (L20: no hardware, no CI runner); built from
@@ -103,15 +103,17 @@ const jxaApprovalScript = "ObjC.import('Cocoa');\n" +
 	"  for (var j = 0; j < fields.length; j++) {\n" +
 	"    values.push(ObjC.unwrap(fields[j].stringValue));\n" +
 	"  }\n" +
-	"  // The values leave in an unambiguous, injection-safe framing.\n" +
-	"  console.log(JSON.stringify(values));\n" +
+	"  // The values leave in an unambiguous, injection-safe framing: the value\n" +
+	"  // run() returns is printed on stdout; console output goes to stderr.\n" +
+	"  return JSON.stringify(values);\n" +
 	"}\n"
 
 // collectApprovalOsaScript opens the ONE JXA approval window of the request
 // through osascript: the constant script runs with `-l JavaScript -e`, and
 // the title, the full detail and one label per field travel as argv items
-// read in run(argv) — never inside the script source (S4). Run prints the
-// values as a JSON array on stdout with exit 0; Deny/cancel exits non-zero
+// read in run(argv) — never inside the script source (S4). On Run, run()
+// returns the values as a JSON array, which osascript prints on stdout with
+// exit 0; Deny/cancel exits non-zero
 // with no output. The Go side parses strictly: any malformed output, a value
 // count that does not match the fields, or a non-zero exit fails closed with
 // no values.
