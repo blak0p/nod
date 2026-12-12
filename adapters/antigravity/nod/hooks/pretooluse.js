@@ -27,7 +27,10 @@ function isNodCall(raw) {
   if (n.startsWith("mcp_nod_") || n.includes("nod_run")) return true;
   if (n === "call_mcp_tool") {
     const a = call.args;
-    if (a === undefined || a === null) return null;
+    // Empty or non-object/non-string args are an unknown shape: fail closed.
+    if (typeof a === "string" ? a.trim() === "" : !a || typeof a !== "object" || Object.keys(a).length === 0) {
+      return null;
+    }
     // Any mention of nod in the lazy call's arguments (server, tool, a JSON
     // string, other key spellings) is treated as a nod call: an extra prompt
     // for another server is harmless, a missed nod call is not.

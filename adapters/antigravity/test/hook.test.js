@@ -105,3 +105,11 @@ test("stdin that never closes still answers force_ask before the agy timeout", a
   assert.deepEqual(JSON.parse(out), ASK);
   assert.ok(Date.now() - started < 8000, "must answer well before the 10 s hook timeout");
 });
+
+// Verifier advisory 1: a lazy call whose args are an unknown shape (empty or
+// not an object/string) is unknown, so it fails closed with force_ask.
+test("call_mcp_tool with empty or unknown args shapes force_asks", async () => {
+  for (const args of [{}, [], 5, true, "", "   "]) {
+    await expectJson(call("call_mcp_tool", args), ASK);
+  }
+});
