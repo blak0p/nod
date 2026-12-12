@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"nod/core/protocol"
 )
@@ -17,6 +18,7 @@ import (
 type fakePromptOpts struct {
 	value    string
 	exitCode int
+	delay    string // sleep(1) argument before answering, e.g. "2"
 }
 
 // setFakePrompt installs a fake prompt program via NOD_ASKPASS_PROGRAM and
@@ -27,6 +29,9 @@ func setFakePrompt(t *testing.T, o fakePromptOpts) string {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv.log")
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %s\n", shellQuote(log))
+	if o.delay != "" {
+		script += "sleep " + o.delay + "\n"
+	}
 	if o.value != "" {
 		script += "printf '%s\\n' " + shellQuote(o.value) + "\n"
 	}
@@ -177,5 +182,40 @@ func TestRunOldStyleRequestNeverLaunchesPrompt(t *testing.T) {
 	}
 	if _, err := os.Stat(log); err == nil {
 		t.Fatal("prompt program was launched for an old-style request")
+	}
+}
+
+// The request's timeout_seconds bounds only the command: the time the human
+// takes in the approval dialog is not taken from it.
+func TestRunSlowApprovalDoesNotSpendTheCommandTimeout(t *testing.T) {
+	setFakePrompt(t, fakePromptOpts{value: "tok", delay: "2"})
+	res := run(t, protocol.Request{
+		Command:        `test -n "$TOKEN" && echo ran`,
+		CollectSecrets: []string{"TOKEN"},
+		TimeoutSeconds: 1,
+	})
+	if !res.OK || res.Output != "ran\n" {
+		t.Fatalf("a 2s approval used up the 1s command timeout: %+v", res)
+	}
+}
+
+// The approval dialog has its own fixed limit: an unanswered dialog times out
+// and nothing runs.
+func TestRunUnansweredApprovalTimesOutOnItsOwnLimit(t *testing.T) {
+	old := promptTimeout
+	promptTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { promptTimeout = old })
+	marker := filepath.Join(t.TempDir(), "ran")
+	setFakePrompt(t, fakePromptOpts{value: "tok", delay: "5"})
+	res := run(t, protocol.Request{
+		Command:        "touch " + shellQuote(marker),
+		CollectSecrets: []string{"TOKEN"},
+		TimeoutSeconds: 60,
+	})
+	if res.OK || res.Error != "secret TOKEN: prompt timed out" {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the command ran without an approval")
 	}
 }

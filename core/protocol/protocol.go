@@ -32,7 +32,8 @@ type Request struct {
 	// CollectSudoPassword asks the core to collect the sudo password through
 	// the prompt program instead of receiving it in SudoPassword.
 	CollectSudoPassword bool `json:"collect_sudo_password,omitempty"`
-	// TimeoutSeconds bounds the run; zero means DefaultTimeoutSeconds.
+	// TimeoutSeconds bounds the command, from Run on (the approval dialog has
+	// its own limit); zero means DefaultTimeoutSeconds.
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
