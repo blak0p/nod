@@ -1,9 +1,12 @@
 // nod — Claude Code mod (plugin) for the nod secrets broker.
 //
-// Registers the `nod_run` tool (mcp__nod__nod_run), forces the permission
-// decision to `ask` in every permission mode, and runs the command through the
-// nod core only after the user explicitly picks "Run" in a $.ui.ask dialog
-// (Deny is FIRST/preselected, so a bare Enter never approves — Log L5a).
+// Registers exactly two tools of the one `nod` plugin (S1): `nod_sudo`
+// (mcp__nod__nod_sudo) runs a command as root, and `nod_secrets`
+// (mcp__nod__nod_secrets) runs a command with named secret environment
+// variables. Each call always requests the sudo password or at least one named
+// value, so the core always opens its native Run/Deny window — that window is
+// the ONLY approval (S4). The mod registers no `tool.check` hook and never
+// shows a chat dialog; nothing is approved in the chat.
 //
 // Secret values and the sudo password NEVER enter Claude Code (odd/tasks/
 // claude-code-adapter.md, S1-S3): the request carries secret NAMES and flags
@@ -24,14 +27,13 @@
 // instead of being killed — killing `nod exec` would orphan the command's
 // process group.
 //
-// Approval hardening (T6, advisory R1-001): commands containing terminal
-// control characters or invisible/bidi Unicode are rejected before the
-// approval dialog, nothing is spawned; the approval metadata is rendered
-// BEFORE the command and commands containing the end-of-command marker text
-// are refused, so the approved layout cannot be forged from inside the
-// command. Long runs of blank lines (which would push the real end out of
-// view) are rejected too — the decision is reject, not collapse, so the
-// approved bytes and the run bytes stay identical.
+// Input hardening (T6, advisory R1-001): commands containing terminal control
+// characters or invisible/bidi Unicode are rejected before anything is
+// spawned; commands containing the end-of-command marker text are refused, so
+// a renderer that appends that marker over the command cannot be forged from
+// inside the command. Long runs of blank lines (which would push the real end
+// out of view) are rejected too — the decision is reject, not collapse, so the
+// reviewed bytes and the run bytes stay identical.
 //
 // T7 tuning (advisories R3-padding-false-positive, R3-legit-format-chars,
 // R1-001 / R1-inline-padding): the padding rule no longer counts lines of
@@ -42,9 +44,25 @@
 // hyphen lookalike end markers (compared after NFKC + lookalike
 // normalization) are refused.
 
-export const TOOL_NAME = "nod_run";
-// Full tool name: mcp__<plugin name>__<registered name>.
-export const TOOL_EVENT = "mcp__nod__nod_run";
+// S1: two tools of the one `nod` plugin. Full tool event:
+// mcp__<plugin name>__<registered name>.
+export const SUDO_TOOL_NAME = "nod_sudo";
+export const SUDO_TOOL_EVENT = "mcp__nod__nod_sudo";
+export const SECRETS_TOOL_NAME = "nod_secrets";
+export const SECRETS_TOOL_EVENT = "mcp__nod__nod_secrets";
+
+// Tool descriptions (S1/S4): nod's native window is the only approval; the
+// chat shows no prompt and the model sees only the redacted result.
+export const SUDO_TOOL_DESCRIPTION =
+  "Run a shell command as root. nod's native window shows the exact command and " +
+  "asks Run/Deny; the sudo password is typed there and never enters the chat. " +
+  "The command runs elevated even when it does not start with `sudo`; the agent " +
+  "only sees the output.";
+export const SECRETS_TOOL_DESCRIPTION =
+  "Run a shell command with secret environment variables injected. Send only the " +
+  "secret NAMES; nod's native window asks Run/Deny and collects the values in a " +
+  "masked field, so they never enter the chat. The agent only sees the output " +
+  "with every secret redacted.";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -63,28 +81,13 @@ export const CORE_MAX_TIMEOUT_SECONDS =
   DEFAULT_TIMEOUT_SECONDS - RUN_TIMEOUT_GRACE_MS / 1000; // 595
 const VERSION_CHECK_TIMEOUT_MS = 10_000;
 
-// Approval (S2): Deny is the FIRST option, so the cursor preselects it and a
-// bare Enter never approves; Run needs an explicit move + Enter (L5a).
-export const APPROVE_LABEL = "Run";
-export const DENY_LABEL = "Deny";
-export const APPROVAL_OPTIONS = [DENY_LABEL, APPROVE_LABEL];
-// T6 R1-001 (spoofing decision, documented): the approval metadata
-// (title, secret names, Sudo line) is rendered BEFORE the command, the
-// end-of-command marker still trails it, and a command containing the exact
-// marker text is refused — so neither the metadata lines nor the end marker
-// can be faked from inside the command.
-export const APPROVAL_TITLE = "nod_run approval request";
-
 export const CORE_NOT_FOUND_MESSAGE =
   "nod core not found: install it with `cd core && go build -o ~/.local/bin/nod ./cmd/nod` or set NOD_BIN.";
-const DENIED_ERROR = "denied by the user: the command was not run";
-// Gating fail-closed fallbacks (claude plugin validate: "gating hook without
-// .catch"): if an internal step ever throws, tool.check still forces ask and
-// tool.call returns this deny — nothing is spawned and nothing is asked.
-const GATING_CHECK_FALLBACK_REASON =
-  "nod_run fails closed: the permission check errored, so approval stays required";
+// Gating fail-closed fallback (claude plugin validate: "gating hook without
+// .catch"): if an internal step ever throws, tool.call returns this deny —
+// nothing is spawned and nothing is asked. There is no tool.check hook (S4).
 const GATING_CALL_FALLBACK_ERROR =
-  "nod_run failed closed: an internal error occurred; the command was not run";
+  "nod failed closed: an internal error occurred; the command was not run";
 
 const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -346,22 +349,27 @@ export function findUnsafeCommandLayout(command) {
   return null;
 }
 
-/** T6 R1-002: a word-boundary `sudo` token (warning only, never a block). */
-export function hasSudoToken(command) {
-  return /(^|[^A-Za-z0-9_])sudo([^A-Za-z0-9_]|$)/i.test(command);
-}
-
-/** The end-of-command marker text (also refused inside commands, T6 R1-001). */
-export function endMarkerText(command) {
-  return `(--- end of command, ${command.length} chars ---)`;
-}
-
 // Any marker-shaped text is refused, not just the exact marker of the current
 // command: a command carrying a fake-count marker could make a truncating
 // renderer end the command there.
 export const END_MARKER_PREFIX = "(--- end of command,";
 
-export const INPUT_SCHEMA = {
+export const SUDO_INPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    command: {
+      type: "string",
+      description: "The shell command to run as root.",
+    },
+    timeout_seconds: {
+      type: "number",
+      description: `Run timeout in seconds (minimum 1), covering the native prompt and the command (default ${DEFAULT_TIMEOUT_SECONDS}; effective cap ${CORE_MAX_TIMEOUT_SECONDS} so the core reports its own timeout before the adapter stops the run).`,
+    },
+  },
+  required: ["command"],
+};
+
+export const SECRETS_INPUT_SCHEMA = {
   type: "object",
   properties: {
     command: {
@@ -372,64 +380,32 @@ export const INPUT_SCHEMA = {
     secrets: {
       type: "array",
       items: { type: "string" },
+      minItems: 1,
       description:
-        "Env-var NAMES whose values must be injected. The values are typed into a native masked dialog by the nod core, never in this chat.",
-    },
-    sudo: {
-      type: "boolean",
-      description:
-        "True when the command uses sudo. The password is typed into a native masked dialog by the nod core, never in this chat.",
+        "Env-var NAMES whose values must be injected (at least one). The values are typed into a native masked dialog by the nod core, never in this chat.",
     },
     timeout_seconds: {
       type: "number",
-      description: `Run timeout in seconds (minimum 1), covering the native prompts and the command (default ${DEFAULT_TIMEOUT_SECONDS}; effective cap ${CORE_MAX_TIMEOUT_SECONDS} so the core reports its own timeout before the adapter stops the run).`,
+      description: `Run timeout in seconds (minimum 1), covering the native prompt and the command (default ${DEFAULT_TIMEOUT_SECONDS}; effective cap ${CORE_MAX_TIMEOUT_SECONDS} so the core reports its own timeout before the adapter stops the run).`,
     },
   },
-  required: ["command"],
+  required: ["command", "secrets"],
 };
 
 // ---------------------------------------------------------------------------
 // Pure helpers
 
 /**
- * The approval question: static approval metadata FIRST (title, secret NAMES,
- * Sudo line — T6 R1-001: rendered before the command so a command cannot
- * forge them), then the exact, complete command with a char-count end-marker
- * so any truncation is visible (L5a/S6a). A `sudo` token in the command while
- * the sudo flag is false adds a visible warning line (T6 R1-002, warning only).
- * The question text is not persisted in the session transcript (L5b), and it
- * holds no secret values anyway.
- */
-export function buildApprovalQuestion({ command, secretNames = [], sudo = false }) {
-  const marker = endMarkerText(command);
-  const lines = [APPROVAL_TITLE, ""];
-  if (secretNames.length > 0) {
-    lines.push(
-      `Secret names to collect: ${secretNames.join(", ")}`,
-      "(values are typed into a native dialog, never here)",
-      "",
-    );
-  }
-  lines.push(`Sudo: ${sudo ? "yes" : "no"}`);
-  if (!sudo && hasSudoToken(command)) {
-    lines.push(
-      "WARNING: the command contains the token 'sudo' but the sudo flag is false —",
-      "check whether sudo is actually needed before approving.",
-    );
-  }
-  lines.push("", command, "", marker);
-  return lines.join("\n");
-}
-
-/** Only an exact "Run" approves; anything else (dismiss, reject, -p, free text) denies. */
-export function isApproved(answer) {
-  return answer === APPROVE_LABEL;
-}
-
-/**
  * Build the protocol v1 request: NAMES and flags only. It never carries a
  * `secrets` map or `sudo_password` — the core collects the values itself
- * through the configured native prompt program (S3/S4, core 940eb10).
+ * through the configured native prompt program (S2/S3, core 940eb10).
+ *
+ *   - nod_sudo passes `sudo: true`, so the request always carries
+ *     collect_sudo_password and never collect_secrets.
+ *   - nod_secrets passes `secretNames`, so the request always carries
+ *     collect_secrets and never collect_sudo_password.
+ *
+ * Every call therefore always opens nod's native Run/Deny window (S2).
  */
 export function buildRequest({ command, secretNames = [], sudo = false, timeoutSeconds }) {
   const request = { version: PROTOCOL_VERSION, command };
@@ -439,16 +415,19 @@ export function buildRequest({ command, secretNames = [], sudo = false, timeoutS
   return request;
 }
 
-/** Validate the tool input; mirrors the core's rules so bad input fails closed early. */
-function validateInput(e) {
+/**
+ * Validate the arguments shared by both tools (the command and its layout).
+ * Mirrors the core's rules so bad input fails closed before the core probe or
+ * any long-lived spawn. Fail closed BEFORE anything runs — the error never
+ * echoes the command. The layout check runs before the empty check so
+ * blank-line padding names its own reason even when the command is nothing but
+ * blank lines.
+ */
+function validateCommand(e) {
   const command = typeof e?.command === "string" ? e.command : null;
   if (command === null) {
     return { ok: false, error: "invalid input: command must be a non-empty string" };
   }
-  // T6 R1-001: fail closed BEFORE the approval dialog — nothing is spawned
-  // and the error never echoes the command. The layout check runs before the
-  // empty check so blank-line padding names its own reason even when the
-  // command is nothing but blank lines.
   const unsafeChar = findUnsafeCommandChar(command);
   if (unsafeChar !== null) return { ok: false, error: unsafeChar };
   const unsafeLayout = findUnsafeCommandLayout(command);
@@ -456,40 +435,71 @@ function validateInput(e) {
   if (command.trim() === "") {
     return { ok: false, error: "invalid input: command must be a non-empty string" };
   }
-  let secretNames = [];
-  if (e.secrets !== undefined) {
-    if (!Array.isArray(e.secrets) || e.secrets.some((n) => typeof n !== "string")) {
-      return { ok: false, error: "invalid input: secrets must be an array of names" };
-    }
-    for (const name of e.secrets) {
-      if (!SECRET_NAME_RE.test(name)) {
-        return { ok: false, error: "invalid input: invalid secret name (use letters, digits and _)" };
-      }
-      if (name.startsWith("NOD_")) {
-        return { ok: false, error: "invalid input: the NOD_ secret prefix is reserved" };
-      }
-    }
-    secretNames = [...new Set(e.secrets)];
+  return { ok: true, command };
+}
+
+/** Validate the optional timeout shared by both tools (minimum 1 second). */
+function validateTimeout(e) {
+  if (e?.timeout_seconds === undefined) return { ok: true, timeoutSeconds: undefined };
+  const t = e.timeout_seconds;
+  if (typeof t !== "number" || !Number.isFinite(t) || t < 1) {
+    // Reject sub-second timeouts BEFORE spawning: a fractional value would
+    // floor to 0, the core would default to 600 s while the adapter killed the
+    // run after ~1 s, orphaning the command's process group.
+    return { ok: false, error: "invalid input: timeout_seconds must be at least 1 second" };
   }
-  let sudo = false;
-  if (e.sudo !== undefined) {
-    if (typeof e.sudo !== "boolean") {
-      return { ok: false, error: "invalid input: sudo must be a boolean" };
-    }
-    sudo = e.sudo;
+  return { ok: true, timeoutSeconds: t };
+}
+
+/**
+ * Validate `nod_sudo` input: the command and an optional timeout. The request
+ * always asks the core to collect the sudo password (S2).
+ */
+export function validateSudoInput(e) {
+  const base = validateCommand(e);
+  if (!base.ok) return base;
+  const timeout = validateTimeout(e);
+  if (!timeout.ok) return timeout;
+  return {
+    ok: true,
+    command: base.command,
+    secretNames: [],
+    sudo: true,
+    timeoutSeconds: timeout.timeoutSeconds,
+  };
+}
+
+/**
+ * Validate `nod_secrets` input: the command, at least one secret NAME, and an
+ * optional timeout. Secret NAMES only, deduplicated in first-seen order; the
+ * core collects the values itself (S2).
+ */
+export function validateSecretsInput(e) {
+  const base = validateCommand(e);
+  if (!base.ok) return base;
+  if (e.secrets === undefined || (Array.isArray(e.secrets) && e.secrets.length === 0)) {
+    return { ok: false, error: "invalid input: secrets must list at least one secret name" };
   }
-  let timeoutSeconds;
-  if (e.timeout_seconds !== undefined) {
-    const t = e.timeout_seconds;
-    if (typeof t !== "number" || !Number.isFinite(t) || t < 1) {
-      // Reject sub-second timeouts BEFORE approval: a fractional value would
-      // floor to 0, the core would default to 600 s while the adapter killed
-      // the run after ~1 s, orphaning the command's process group.
-      return { ok: false, error: "invalid input: timeout_seconds must be at least 1 second" };
-    }
-    timeoutSeconds = t;
+  if (!Array.isArray(e.secrets) || e.secrets.some((n) => typeof n !== "string")) {
+    return { ok: false, error: "invalid input: secrets must be an array of names" };
   }
-  return { ok: true, command, secretNames, sudo, timeoutSeconds };
+  for (const name of e.secrets) {
+    if (!SECRET_NAME_RE.test(name)) {
+      return { ok: false, error: "invalid input: invalid secret name (use letters, digits and _)" };
+    }
+    if (name.startsWith("NOD_")) {
+      return { ok: false, error: "invalid input: the NOD_ secret prefix is reserved" };
+    }
+  }
+  const timeout = validateTimeout(e);
+  if (!timeout.ok) return timeout;
+  return {
+    ok: true,
+    command: base.command,
+    secretNames: [...new Set(e.secrets)],
+    sudo: false,
+    timeoutSeconds: timeout.timeoutSeconds,
+  };
 }
 
 /**
@@ -603,36 +613,30 @@ export async function findCore($) {
 // Main flow
 
 /**
- * Handle one `nod_run` tool call. Order: validate input, ask approval
- * (Deny-first; a deny spawns NO process at all, not even the version probe),
- * then locate the core, then run it. Returns { result: <json string> } with
- * only the core's redacted output, exit code and ok flag.
+ * Handle one nod tool call (shared core flow). There is NO harness-side prompt
+ * (S4): validation runs first and fails closed (nothing spawned), then the
+ * core is located, then `nod exec` runs. Every request carries
+ * collect_sudo_password or collect_secrets, so the core always opens its own
+ * native Run/Deny window — that window is the only approval. Returns
+ * { result: <json string> } with only the core's redacted output, exit code and
+ * ok flag.
  *
- * `deps.now` is injectable for deterministic timeout tests.
+ * `deps.now` is injectable for deterministic timeout tests (read OUTSIDE the
+ * try so a throwing getter reaches the tool.call .catch, matching the
+ * fail-closed guard).
  */
-export async function handleNodRun($, e, deps = {}) {
+async function runNodHandler(kind, $, e, deps = {}) {
   const now = deps.now ?? (() => Date.now());
   try {
-    const parsed = validateInput(e);
+    const parsed = kind === SUDO_TOOL_NAME ? validateSudoInput(e) : validateSecretsInput(e);
     if (!parsed.ok) return errorResult(parsed.error);
     const { command, secretNames, sudo, timeoutSeconds } = parsed;
     // T6 R3-silent-clamp: an explicit timeout that was clamped or floored is
     // reported in the result; the note never carries the requested value.
     const clampNote = timeoutClampNote(timeoutSeconds);
 
-    // Approval first: anything but an exact "Run" denies and nothing spawns.
-    const question = buildApprovalQuestion({ command, secretNames, sudo });
-    let answer = null;
-    try {
-      // Resolves to the picked label; rejects on dismiss, on rejection and in
-      // `claude -p` / non-interactive runs — all of which must deny (S2).
-      answer = await $.ui.ask(question, APPROVAL_OPTIONS);
-    } catch {
-      answer = null;
-    }
-    if (!isApproved(answer)) return errorResult(DENIED_ERROR);
-
-    // Only after an explicit Run: locate the core, then exec.
+    // No chat prompt: locate the core and run it. The core's native window is
+    // the only approval (S4).
     let bin;
     try {
       bin = await findCore($);
@@ -699,8 +703,26 @@ export async function handleNodRun($, e, deps = {}) {
     // Last-resort fail-closed: the mod never sees secret values, so this
     // message cannot carry one.
     const message = err instanceof Error ? err.message : String(err);
-    return errorResult(`nod_run failed: ${message}`);
+    return errorResult(`${kind} failed: ${message}`);
   }
+}
+
+/**
+ * Handle one `nod_sudo` call: validate, then run through the core with
+ * collect_sudo_password (the core's native window is the only approval; the
+ * command runs as root even without a leading `sudo`).
+ */
+export async function handleNodSudo($, e, deps = {}) {
+  return runNodHandler(SUDO_TOOL_NAME, $, e, deps);
+}
+
+/**
+ * Handle one `nod_secrets` call: validate, then run through the core with
+ * collect_secrets names (the core's native window is the only approval; the
+ * values never transit the mod).
+ */
+export async function handleNodSecrets($, e, deps = {}) {
+  return runNodHandler(SECRETS_TOOL_NAME, $, e, deps);
 }
 
 // ---------------------------------------------------------------------------
@@ -709,48 +731,39 @@ export async function handleNodRun($, e, deps = {}) {
 export function register(on, deps = {}) {
   // Fail-closed gating (claude plugin validate: "gating hook without .catch"):
   // in the Claude Code mod API a registration has `.catch(handler)` and nothing
-  // else, so each gating hook's registration takes exactly one .catch. If the
-  // hook throws or rejects, the handler's value wins — tool.check stays on ask,
-  // tool.call returns a deny; nothing is spawned and nothing is asked.
-  // `deps` is forwarded to handleNodRun for unit-test injection only.
-  const checkDecision = deps.checkDecision;
+  // else, so each tool.call registration takes exactly one .catch. If the hook
+  // throws or rejects, the handler's value wins — tool.call returns a deny and
+  // nothing is spawned and nothing is asked. There is no tool.check hook (S4):
+  // nod's native window is the only approval.
+  // `deps` is forwarded to the handlers for unit-test injection only.
 
-  // Register the tool before the first prompt (S1).
+  // Register BOTH tools before the first prompt (S1).
   on("session.start", async ($, e, next) => {
     await $.tool.register({
-      name: TOOL_NAME,
-      description:
-        "Run a shell command with secret environment variables injected or via sudo, " +
-        "after the user approves it in this chat. Secret values and the sudo password " +
-        "are typed into a native masked dialog by the nod core and never enter the " +
-        "chat; the agent only sees the output with every secret redacted. Reference " +
-        "secrets as $NAME and list the names in secrets; set sudo: true when the " +
-        "command uses sudo. Never ask the user to paste a secret in chat.",
-      inputSchema: INPUT_SCHEMA,
+      name: SUDO_TOOL_NAME,
+      description: SUDO_TOOL_DESCRIPTION,
+      inputSchema: SUDO_INPUT_SCHEMA,
       // Load the full description upfront instead of deferring to tool search.
+      isDeferred: false,
+    });
+    await $.tool.register({
+      name: SECRETS_TOOL_NAME,
+      description: SECRETS_TOOL_DESCRIPTION,
+      inputSchema: SECRETS_INPUT_SCHEMA,
       isDeferred: false,
     });
     return next(e);
   });
 
-  // Force the permission decision to "ask" so no permission mode auto-allows
-  // nod_run (S2). The registration's single .catch is the fail-closed guard:
-  // even if the decision step ever throws or rejects, the result stays ask —
-  // it never auto-allows.
-  on("tool.check", { tool: TOOL_EVENT }, async () => {
-    if (checkDecision) return checkDecision();
-    return {
-      decision: "ask",
-      reason: "nod_run always asks for approval; it is never auto-allowed in any permission mode",
-    };
-  }).catch(() => ({ decision: "ask", reason: GATING_CHECK_FALLBACK_REASON }));
-
-  // The tool call itself: approve in chat, run through the core (S1-S3, S5).
-  // The registration's single .catch is the fail-closed guard: even if an
-  // internal step ever throws or rejects, the result is a deny and nothing is
-  // spawned. `$` is only ever passed to the top-level handleNodRun
-  // (plugin-directory hook rules).
-  on("tool.call", { tool: TOOL_EVENT }, async ($, e) => handleNodRun($, e, deps)).catch(
+  // The tool calls themselves: run through the core, whose native window is
+  // the only approval (S1-S4). Each registration's single .catch is the
+  // fail-closed guard: even if an internal step ever throws or rejects, the
+  // result is a deny and nothing is spawned. `$` is only ever passed to the
+  // top-level handler (plugin-directory hook rules).
+  on("tool.call", { tool: SUDO_TOOL_EVENT }, async ($, e) => handleNodSudo($, e, deps)).catch(
+    () => errorResult(GATING_CALL_FALLBACK_ERROR),
+  );
+  on("tool.call", { tool: SECRETS_TOOL_EVENT }, async ($, e) => handleNodSecrets($, e, deps)).catch(
     () => errorResult(GATING_CALL_FALLBACK_ERROR),
   );
 }
