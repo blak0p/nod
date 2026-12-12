@@ -33,14 +33,20 @@ If you registered nod globally before (`agy mcp add nod …`), remove that entry
 
 ## Approval
 
-- The hook (`nod/hooks/pretooluse.js`, matcher `.*`) answers
+- The hook (`nod/hooks/pretooluse.js`) runs only for calls that can be nod
+  (matcher `call_mcp_tool|mcp_nod_.*|.*nod_run.*`) and answers
   `{"decision":"force_ask", …}` for every nod call (tool name `mcp_nod_*`,
-  containing `nod_run`, or `call_mcp_tool` with server `nod`) and `{}` for
-  everything else. `force_ask` always prompts and **ignores a cached "Always
+  containing `nod_run`, or a `call_mcp_tool` whose arguments mention `nod` in
+  any shape). `force_ask` always prompts and **ignores a cached "Always
   allow"**.
+- The hook never answers `{}`: agy reads a missing decision as "allow". A
+  matched call that is clearly not nod (another server through
+  `call_mcp_tool`) gets `{"decision":"ask", …}`, the prompt an MCP tool gets
+  by default.
 - Only Allow runs the command; denying runs nothing.
-- Unparseable or unknown hook input is answered conservatively: `force_ask` if
-  it mentions `nod`, else `{}`. The script always exits 0 with valid JSON.
+- Empty, unparseable or unknown hook input fails closed with `force_ask`, and
+  the hook answers on its own after 3 s if its input never closes (agy's hook
+  timeout fails open). The script always exits 0 with valid JSON.
 - **Caveat — fail open:** a user-level hook that fails (non-zero exit, timeout,
   invalid JSON, missing `node`) lets the tool run unprompted. Keep `node` on
   the agy `PATH`.

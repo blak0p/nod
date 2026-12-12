@@ -2,7 +2,7 @@
   "nod-approval": {
     "PreToolUse": [
       {
-        "matcher": ".*",
+        "matcher": "call_mcp_tool|mcp_nod_.*|.*nod_run.*",
         "hooks": [
           {
             "type": "command",

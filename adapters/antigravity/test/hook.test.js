@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 
 const HOOK = fileURLToPath(new URL("../nod/hooks/pretooluse.js", import.meta.url));
 const ASK = { decision: "force_ask", reason: "nod: the native dialog will show the full command" };
+// agy reads a missing decision as "allow" (hooks.md), so the hook never answers {}:
+// a matched call that is not nod gets the plain "ask" an MCP tool gets by default.
+const DEFER = { decision: "ask", reason: "nod hook: not a nod call" };
 
 function run(stdin, timeoutMs = 10000) {
   return new Promise((resolve, reject) => {
@@ -44,6 +47,7 @@ test("eager nod tool name asks", async () => {
 test("any name containing nod_run asks", async () => {
   await expectJson(call("nod_run"), ASK);
   await expectJson(call("nod__nod_run"), ASK);
+  await expectJson(call("plugin_nod_nod_run"), ASK);
 });
 
 test("lazy call_mcp_tool with server nod asks (ServerName and serverName)", async () => {
@@ -51,43 +55,53 @@ test("lazy call_mcp_tool with server nod asks (ServerName and serverName)", asyn
   await expectJson(call("call_mcp_tool", { serverName: "nod" }), ASK);
 });
 
-test("other servers and tools pass through with {}", async () => {
-  await expectJson(call("call_mcp_tool", { ServerName: "context7", ToolName: "x" }), {});
-  await expectJson(call("mcp_engram_mem_save"), {});
-  await expectJson(call("run_command", { CommandLine: "echo nod nod_run" }), {});
-  await expectJson(call("mcp_nodes_list"), {});
+// B1 / review R1-002: lazy shapes the hook does not know must fail closed.
+test("lazy call_mcp_tool: odd shapes that mention nod ask (fail closed)", async () => {
+  await expectJson(call("call_mcp_tool", { server_name: "nod", tool_name: "nod_run" }), ASK);
+  await expectJson(call("call_mcp_tool", { ServerName: "plugin_nod_nod", ToolName: "nod_run" }), ASK);
+  await expectJson(call("call_mcp_tool", { ServerName: "other", ToolName: "nod_run" }), ASK);
+  await expectJson(call("call_mcp_tool", '{"ServerName":"nod","ToolName":"nod_run"}'), ASK);
+  await expectJson('{"toolCall":{"name":"call_mcp_tool","args":"nod"}}', ASK);
 });
 
-test("empty stdin: exit 0, {}", async () => {
-  await expectJson("", {});
+test("a matched call that is not nod gets a plain ask, never {} (which agy reads as allow)", async () => {
+  await expectJson(call("call_mcp_tool", { ServerName: "context7", ToolName: "x" }), DEFER);
+  await expectJson(call("mcp_engram_mem_save"), DEFER);
+  await expectJson(call("run_command", { CommandLine: "echo hi" }), DEFER);
 });
 
-test("invalid JSON: conservative on nod mention, else {}", async () => {
-  await expectJson("{not json", {});
-  await expectJson("{not json nod_run", ASK);
-  await expectJson("garbage mcp_nod_x", ASK);
-});
-
-test("non-object JSON", async () => {
-  await expectJson("null", {});
-  await expectJson("42", {});
-  await expectJson('"hello"', {});
-  await expectJson("[1,2]", {});
-  await expectJson('"nod_run"', ASK);
-});
-
-test("missing or odd fields", async () => {
-  await expectJson("{}", {});
-  await expectJson('{"toolCall":null}', {});
-  await expectJson('{"toolCall":{}}', {});
-  await expectJson('{"toolCall":{"name":7}}', {});
-  await expectJson('{"toolCall":{"name":"call_mcp_tool"}}', {});
-  await expectJson('{"toolCall":{"name":"call_mcp_tool","args":"nod"}}', {});
-  await expectJson('{"toolCall":{"name":7,"args":{"x":"nod_run"}}}', ASK);
+test("empty, invalid or unknown input fails closed (force_ask)", async () => {
+  await expectJson("", ASK);
+  await expectJson("{not json", ASK);
+  await expectJson("null", ASK);
+  await expectJson("42", ASK);
+  await expectJson("[1,2]", ASK);
+  await expectJson("{}", ASK);
+  await expectJson('{"toolCall":null}', ASK);
+  await expectJson('{"toolCall":{}}', ASK);
+  await expectJson('{"toolCall":{"name":7}}', ASK);
+  await expectJson('{"toolCall":{"name":"call_mcp_tool"}}', ASK);
 });
 
 test("huge input still exits 0 with valid JSON", async () => {
-  await expectJson(JSON.stringify({ toolCall: { name: "run_command", args: { c: "x".repeat(5_000_000) } } }), {});
-  await expectJson("y".repeat(5_000_000), {});
+  await expectJson(JSON.stringify({ toolCall: { name: "run_command", args: { c: "x".repeat(5_000_000) } } }), DEFER);
+  await expectJson("y".repeat(5_000_000), ASK);
   await expectJson(call("mcp_nod_nod_run", { command: "x".repeat(5_000_000) }), ASK);
+});
+
+// Review R4 / verifier A1: agy's 10 s hook timeout fails open, so the hook
+// answers on its own well before it when stdin never closes.
+test("stdin that never closes still answers force_ask before the agy timeout", async () => {
+  const child = spawn(process.execPath, [HOOK], { stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.write(call("call_mcp_tool", { ServerName: "context7" }).slice(0, 20));
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  const started = Date.now();
+  const code = await new Promise((res) => {
+    const t = setTimeout(() => { child.kill("SIGKILL"); res("hung"); }, 9000);
+    child.on("close", (c) => { clearTimeout(t); res(c); });
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(out), ASK);
+  assert.ok(Date.now() - started < 8000, "must answer well before the 10 s hook timeout");
 });
