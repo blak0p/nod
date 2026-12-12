@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleRpc, CANCELLED_MESSAGE } from "../src/rpc.ts";
+import { DENIED_MESSAGE } from "../src/rpc-approval.ts";
 import type { CoreResponse } from "../src/core.ts";
 
 function makeFakes(opts: { execResponse?: CoreResponse; execError?: Error; abortBeforeExec?: () => void } = {}) {
@@ -89,6 +90,24 @@ test("handleRpc: an abort while the command runs reports the cancellation", asyn
     () => handleRpc({ ...baseInput, signal: controller.signal }, deps),
     (err: unknown) => err instanceof Error && err.message === CANCELLED_MESSAGE,
   );
+});
+
+// T8 follow-up: the pre-aborted signal path (restored test) — an already
+// aborted call denies with DENIED_MESSAGE before the core probe, spawning
+// nothing.
+test("handleRpc: an already-aborted signal denies without spawning (S10)", { timeout: 2000 }, async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const { deps, calls } = makeFakes();
+  await assert.rejects(
+    () => handleRpc({ ...baseInput, signal: controller.signal }, deps),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, DENIED_MESSAGE);
+      return true;
+    },
+  );
+  assert.deepEqual(calls, [], "neither the core probe nor exec runs");
 });
 
 test("handleRpc: core errors pass through unchanged", async () => {

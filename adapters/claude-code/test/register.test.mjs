@@ -241,6 +241,40 @@ test("register wires session.start (BOTH tools) and tool.call for each, and no t
 });
 
 // ---------------------------------------------------------------------------
+// S1/S5 — each registered tool.call hook routes to its OWN handler (T8
+// follow-up): the nod_sudo event builds the collect_sudo_password request and
+// the nod_secrets event builds the collect_secrets request, through the public
+// register() seam with a fake $ (no Claude Code, no core).
+
+test("register(): the nod_sudo tool.call hook routes to the sudo handler (collect_sudo_password)", async () => {
+  const { on, handlers } = makeOn();
+  register(on);
+  const { $, calls } = makeFake();
+  const res = payload(await handlers.get(`tool.call:${SUDO_TOOL_EVENT}`)($, SUDO_INPUT));
+  assert.equal(res.ok, true, "the sudo hook ran its handler");
+  assert.deepEqual(calls.ask, [], "no harness prompt");
+  assert.equal(calls.run.length, 2);
+  assert.deepEqual(calls.run[1].argv, ["nod", "exec"]);
+  const request = JSON.parse(calls.run[1].init.stdin);
+  assert.equal(request.collect_sudo_password, true);
+  assert.ok(!("collect_secrets" in request), "the sudo hook never builds a collect_secrets request");
+});
+
+test("register(): the nod_secrets tool.call hook routes to the secrets handler (collect_secrets)", async () => {
+  const { on, handlers } = makeOn();
+  register(on);
+  const { $, calls } = makeFake();
+  const res = payload(await handlers.get(`tool.call:${SECRETS_TOOL_EVENT}`)($, SECRETS_INPUT));
+  assert.equal(res.ok, true, "the secrets hook ran its handler");
+  assert.deepEqual(calls.ask, [], "no harness prompt");
+  assert.equal(calls.run.length, 2);
+  assert.deepEqual(calls.run[1].argv, ["nod", "exec"]);
+  const request = JSON.parse(calls.run[1].init.stdin);
+  assert.deepEqual(request.collect_secrets, ["API_TOKEN"]);
+  assert.ok(!("collect_sudo_password" in request), "the secrets hook never builds a sudo request");
+});
+
+// ---------------------------------------------------------------------------
 // S1 / S2 — each tool builds the right core request (names/flags only)
 
 nodBinIsolated("nod_sudo builds a sudo request: command + collect_sudo_password only", async () => {

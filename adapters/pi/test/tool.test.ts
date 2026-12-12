@@ -154,3 +154,23 @@ for (const mode of ["tui", "rpc"]) {
     });
   }
 }
+
+// T8 follow-up: the README promises unsafe-char / unsafe-layout / secret-name
+// screening before anything spawns in EVERY mode; the TUI path must run the
+// same checks (same error messages as handleRpc) before the core probe and the
+// modal, so such a command never reaches nod's window.
+for (const [name, kind, p, re] of [
+  ["terminal control characters", "sudo", { command: "echo hi\x1b" }, /ESC \(U\+001B\)/],
+  ["invisible/bidi Unicode", "sudo", { command: "echo\u200B hi" }, /invisible\/format character/],
+  ["unsafe layout (padding)", "sudo", { command: "echo hi\n#\n#\n#\n#\n" }, /blank or comment-only lines/],
+  ["invalid secret name", "secrets", { command: "echo $A", secrets: ["NOD_TOKEN"] }, /NOD_ secret prefix is reserved/],
+  ["secret name with hostile characters", "secrets", { command: "echo $A", secrets: ["X\nY"] }, /invalid secret name/],
+] as [string, "sudo" | "secrets", unknown, RegExp][]) {
+  test(`tui: ${name} are rejected before the core probe and the modal`, async () => {
+    const { core, log } = fakeCore();
+    const { ctx, calls } = makeCtx("tui", true);
+    await assert.rejects(() => loadTool(kind, core)("id", p, undefined, undefined, ctx), re);
+    assert.deepEqual(log, [], "no core probe and no spawn");
+    assert.deepEqual(calls, [], "the modal never opens");
+  });
+}

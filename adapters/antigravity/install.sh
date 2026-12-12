@@ -9,6 +9,11 @@ server="$here/../codex/src/server.js"
 server=$(cd "$(dirname "$server")" && pwd)/server.js
 dest="${AGY_PLUGINS_DIR:-$HOME/.gemini/config/plugins}/nod"
 mkdir -p "$dest"
+# T8: an older install shipped a force_ask PreToolUse hook (`hooks.json` and a
+# `hooks/` directory). The current plugin has no hooks and agy must ask for
+# nothing beyond the core's own window, so an upgrade removes those two stale
+# paths (only those) before writing the current files.
+rm -rf -- "$dest/hooks.json" "$dest/hooks"
 cp "$here/nod/plugin.json" "$dest/"
 node -e '
 const fs = require("fs");

@@ -44,8 +44,8 @@ If you registered nod globally before (`agy mcp add nod …`), remove that entry
 The only approval is nod's native window, raised by the core on every call of
 either tool: no `PreToolUse` hook, no `force_ask`, nothing to configure in agy.
 An installed copy from an earlier version may still carry a `hooks.json` and a
-`hooks/` directory; re-run `install.sh` (or delete them) so agy asks for nothing
-beyond the core's own window.
+`hooks/` directory; re-running `install.sh` removes both, so agy asks for
+nothing beyond the core's own window.
 
 Deny, cancel or any failure in nod's window runs nothing. A command over the
 fixed limit (800 bytes / 20 lines) is refused before any dialog.

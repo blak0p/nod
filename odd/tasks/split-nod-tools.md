@@ -23,12 +23,12 @@ prompt, because every call of either tool opens nod's native window with Run/Den
 - T5 [S1,S4,S5,S6] Pi extension: two tools; README — done: 158/158 `npm test`; commit 9e16c2b, review-5ca41b72778e6e95 approved (Pi's NO_UI_MESSAGE keeps the verbatim broker-v1 string on purpose)
 - T6 [S6] core/README + reinstall on this machine + manual e2e (user) — partial: core/README updated; `~/.codex/config.toml` approve mode + agy plugin reinstalled without hooks; e2e run by the agent (user: one core, testing once suffices): plain command refused and nothing ran; `nod_sudo whoami` → root; `nod_secrets` delivered the value; note: timeout_seconds also counts the time the dialog is open (pre-existing)
 - T7 [S3] follow-up from review R3: timeout/cancel must kill the elevated sudo-tool process tree — done: reproduced live (root `sleep 317` survived a cancel: it shares sudo's process group, nod cannot signal root, sudo does not relay a group signal); fix kills the group as root through the same `sudo -A` (askpass, no new dialog); unit test with fake sudo + live e2e `sleep 319` timeout left nothing behind
-- T8 [S4,S5,S6] follow-ups from the per-commit reviews (all advisory) — pending:
-  - antigravity: `install.sh` never removes a stale `hooks.json`/`hooks/` from an older install, so the force_ask prompt survives an upgrade; README claims it is replaced (this machine is clean). Fix: remove them in install.sh + an upgrade-path test.
+- T8 [S4,S5,S6] follow-ups from the per-commit reviews (all advisory) — done:
+  - DONE: antigravity: `install.sh` never removes a stale `hooks.json`/`hooks/` from an older install, so the force_ask prompt survives an upgrade; README claims it is replaced (this machine is clean). Fix: remove them in install.sh + an upgrade-path test.
   - DONE (worker): codex, opencode, claude-code: tool parsers silently ignore undeclared args (`secrets` on the sudo tool runs without the secret; `sudo:true` on the secrets tool runs unelevated). Reject unknown keys + tests. → now `invalid input: unexpected argument(s): <keys>`, nothing runs; OpenCode undeclared `cwd` removed (no legitimate supplier); codex dead spread fixed; codex real-core test runs behind a fake sudo. codex 23/23, opencode 27/27, claude-code 59/59.
-  - pi: README says unsafe-char/secret-name checks run before spawn in every mode, but the TUI path only runs them in RPC mode; pre-aborted RPC signal path lost its test; NO_UI_MESSAGE names the removed `nod_run`.
-  - claude-code: no test proves each registered tool.call hook routes to its own handler.
-  - codex: restore the readOnlyHint safety comment (the dead spread is fixed in 9dd8c36).
+  - DONE (TUI path now screens like RPC; pre-abort test restored; NO_UI_MESSAGE kept verbatim): pi: README says unsafe-char/secret-name checks run before spawn in every mode, but the TUI path only runs them in RPC mode; pre-aborted RPC signal path lost its test; NO_UI_MESSAGE names the removed `nod_run`.
+  - DONE: claude-code: no test proves each registered tool.call hook routes to its own handler.
+  - DONE: codex: restore the readOnlyHint safety comment (the dead spread is fixed in 9dd8c36).
   - DONE: core (T1 verify): refusal precedes Validate — Validate now runs first in cmd/nod execRequest.
 
 ## Log

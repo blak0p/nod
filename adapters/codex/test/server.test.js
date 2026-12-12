@@ -416,7 +416,10 @@ test("real nod: cancel kills the command's process tree (grandchild dies)", { ti
   const pid = Number(await waitFor(() => existsSync(join(dir, "pidfile")) && readFileSync(join(dir, "pidfile"), "utf8").trim(), 20000));
   assert.ok(pid > 0, "grandchild never started");
   // Proof the core went through the stub, never /usr/bin/sudo: the stub logged
-  // the elevated argv (sudo -A dropped, the shell command as-is).
+  // the elevated argv (sudo -A dropped, the shell command as-is). Assert the
+  // log exists first so a missing stub fails with a clear message, not ENOENT
+  // (review R3-001).
+  assert.ok(existsSync(sudoLog), "the fake sudo stub never ran: no sudo log was written (stub missing from PATH?)");
   const stubLog = readFileSync(sudoLog, "utf8");
   assert.ok(
     stubLog.includes("/bin/sh -c sleep 300 & echo $! > pidfile; wait"),

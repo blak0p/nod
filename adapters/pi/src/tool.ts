@@ -11,6 +11,7 @@ import { modalKeyFromKeyId } from "./keys.ts";
 import { handleRpc } from "./rpc.ts";
 import { CANCELLED_MESSAGE } from "./rpc.ts";
 import { DENIED_MESSAGE } from "./rpc-approval.ts";
+import { findUnsafeCommandChar, findUnsafeCommandLayout, validateSecretNames } from "./safety.ts";
 import { modeAllowsTool } from "./mode.ts";
 
 // Exact string required by the spec for the non-interactive refusal
@@ -54,9 +55,11 @@ interface ValidatedParams {
 
 /**
  * Structural validation of the tool arguments, before anything else runs (the
- * error always starts with "invalid input: " and nothing is spawned). Name
- * formatting (allowed characters, the reserved NOD_ prefix, duplicates) is
- * re-checked by handleRpc through safety.ts.
+ * error always starts with "invalid input: " and nothing is spawned). The
+ * fail-closed screening on top of it (terminal control characters,
+ * invisible/bidi Unicode, layout padding, secret-name rules) runs through
+ * safety.ts on BOTH paths before the core probe and the window: handleRpc in
+ * RPC mode, and the TUI branch of this execute with the same error messages.
  */
 function validateParams(kind: NodToolKind, params: unknown): ValidatedParams {
   const p = (params ?? {}) as Record<string, unknown>;
@@ -118,6 +121,17 @@ export function createExecute(deps: ToolDeps, kind: NodToolKind, core?: NodCoreD
       );
       return { content: [{ type: "text", text }], details: {} };
     }
+
+    // TUI path: screen the command and the secret NAMES exactly like RPC mode
+    // (handleRpc), BEFORE the core probe and the modal: a command that could
+    // render differently than it runs, or a hostile secret name, never reaches
+    // nod's window (same error messages as the RPC path).
+    const unsafeChar = findUnsafeCommandChar(command);
+    if (unsafeChar !== null) throw new Error(unsafeChar);
+    const unsafeLayout = findUnsafeCommandLayout(command);
+    if (unsafeLayout !== null) throw new Error(unsafeLayout);
+    const invalidNames = validateSecretNames(secretNames);
+    if (invalidNames !== null) throw new Error(invalidNames);
 
     // TUI path: find the core and check protocol v1 before the modal.
     const { bin } = await findCoreFn();

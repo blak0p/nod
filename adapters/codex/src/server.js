@@ -12,6 +12,7 @@ import { buildRequest, formatResult } from "./request.js";
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+// Never readOnlyHint: true — that would make Codex skip approval entirely.
 const ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 const TIMEOUT = { type: "number", description: "Run timeout in seconds (core default: 600)." };
 
