@@ -17,12 +17,19 @@ prompt, because every call of either tool opens nod's native window with Run/Den
 ## Tasks
 
 - T1 [S2,S3,S5] core: refuse requests without secret/sudo; elevate the sudo command — done: refusal in `cmd/nod execRequest` via `Request.HasSecretOrSudo`, `Elevate` wraps argv with the real `sudo -A`; `go test ./...` ok; commit b84d306 (Risk item 2 + 3: approval gate and the protocol contract; native review approved, lineage review-11318bd7e7cdfa09; independent gentle-ai-verify PASS S2,S3,S5; advisory: refusal precedes Validate so malformed plain requests lose their specific error)
-- T2 [S1,S4,S5,S6] MCP server (Codex + Antigravity): two tools, no prompt mode, agy hook removed; READMEs — done: 6d2acf9 (codex), 34f872b (antigravity)
-- T3 [S1,S4,S5,S6] OpenCode plugin: two tools, no permission prompt; README — done: 0914d1e, 26/26 tests
-- T4 [S1,S4,S5,S6] Claude Code mod: two tools, no extra approval; README — done: 9684912, 58/58 `npm test`
-- T5 [S1,S4,S5,S6] Pi extension: two tools; README — done: 158/158 `npm test`; commit 9e16c2b (Pi's NO_UI_MESSAGE keeps the verbatim broker-v1 string on purpose)
+- T2 [S1,S4,S5,S6] MCP server (Codex + Antigravity): two tools, no prompt mode, agy hook removed; READMEs — done: 6d2acf9 (codex, review-e50a4ff4ca87d7d7 approved), 34f872b (antigravity, review-6e82d5bccec05943 approved)
+- T3 [S1,S4,S5,S6] OpenCode plugin: two tools, no permission prompt; README — done: 0914d1e, 26/26 tests, review-450fdbaf72e96466 approved
+- T4 [S1,S4,S5,S6] Claude Code mod: two tools, no extra approval; README — done: 9684912, 58/58 `npm test`, review-ca0cc74937543e11 approved
+- T5 [S1,S4,S5,S6] Pi extension: two tools; README — done: 158/158 `npm test`; commit 9e16c2b, review-5ca41b72778e6e95 approved (Pi's NO_UI_MESSAGE keeps the verbatim broker-v1 string on purpose)
 - T6 [S6] core/README + reinstall on this machine + manual e2e (user) — partial: core/README updated; `~/.codex/config.toml` approve mode + agy plugin reinstalled without hooks; manual e2e pending user
 - T7 [S3] follow-up from review R3: prove (or fix) that timeout/cancel/signal kills the elevated sudo-tool process tree (root-owned children under `sudo -A`); add an elevated-path timeout test — pending
+- T8 [S4,S5,S6] follow-ups from the per-commit reviews (all advisory) — pending:
+  - antigravity: `install.sh` never removes a stale `hooks.json`/`hooks/` from an older install, so the force_ask prompt survives an upgrade; README claims it is replaced (this machine is clean). Fix: remove them in install.sh + an upgrade-path test.
+  - codex, opencode, claude-code: tool parsers silently ignore undeclared args (`secrets` on the sudo tool runs without the secret; `sudo:true` on the secrets tool runs unelevated). Reject unknown keys + tests.
+  - pi: README says unsafe-char/secret-name checks run before spawn in every mode, but the TUI path only runs them in RPC mode; pre-aborted RPC signal path lost its test; NO_UI_MESSAGE names the removed `nod_run`.
+  - claude-code: no test proves each registered tool.call hook routes to its own handler.
+  - codex: dead no-op spread in the invalid-input test; restore the readOnlyHint safety comment.
+  - core (T1 verify): refusal precedes Validate, so malformed plain requests lose their specific error.
 
 ## Log
 
@@ -31,3 +38,4 @@ prompt, because every call of either tool opens nod's native window with Run/Den
 - L3 (user, verbatim): «osea como un mcp que tiene sub tools pues aqui lo mismo o eso no se puede? o si no se» — yes: one MCP server with two tools; plugins register two prefixed tools.
 - L4 (user decision, verbatim choice): «nod los rechaza (Recomendada)» — nod_run only accepts requests with secrets or sudo, so nod's window with Deny/Run always appears; a plain command goes through the agent's normal shell.
 - L5 (parent decision, stated to the user, open to veto): Image #2 shows the agent sending `whoami` (no `sudo`) to the sudo path again while the window says "runs as root" (same defect as native-approval-dialog L24); with a dedicated sudo tool the command runs as root regardless, so the window is always true.
+- L7 (user, verbatim): «1» — review the five adapter commits one by one after the whole-branch review hit lens_context_budget_exceeded; all five approved with advisory findings only (T8).
