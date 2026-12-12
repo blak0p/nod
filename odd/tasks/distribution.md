@@ -16,7 +16,7 @@ loads plugins from, a `nod update` updater with a new-version notice, and a laun
 
 ## Tasks
 
-- T1 [S6] LICENSE (MIT) + package metadata on the five adapters — pending
+- T1 [S6] LICENSE (MIT) + package metadata on the five adapters — done (`private: true` stays until T5/T7 so nothing can be published by accident)
 - T2 [S3] Release workflow: core binaries + checksums on a GitHub Release — pending
 - T3 [S2] install.sh / install.ps1 bootstrap — pending
 - T4 [S1] `nod setup`: detect agents, choose, configure each (research each agent's install command) — pending

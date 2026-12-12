@@ -82,3 +82,7 @@ Claude Code adapter and
 adapter, [adapters/codex/README.md](adapters/codex/README.md) for the Codex
 adapter and [adapters/antigravity/README.md](adapters/antigravity/README.md) for
 the Antigravity plugin.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

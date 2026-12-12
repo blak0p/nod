@@ -1,11 +1,21 @@
 {
   "name": "nod-pi",
+  "description": "nod extension for Pi: run commands with sudo or named secrets behind nod's native approval window",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/blak0p/nod.git",
+    "directory": "adapters/pi"
+  },
+  "homepage": "https://github.com/blak0p/nod/tree/main/adapters/pi#readme",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.ts"
   },
   "pi": {
-    "extensions": ["./src/index.ts"]
+    "extensions": [
+      "./src/index.ts"
+    ]
   }
 }
