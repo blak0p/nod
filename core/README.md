@@ -125,7 +125,7 @@ itself through a configured prompt program — a native masked dialog such as
 `zenity` — instead of receiving them from the adapter. The request opens ONE
 approval window with the full detail (see below), then one masked field per
 value. This is for
-adapters whose UI cannot mask input (Claude Code): the value never transits
+adapters whose UI cannot mask input (Claude Code, Codex, Antigravity): the value never transits
 the adapter or the agent, only the redacted output comes back.
 
 - The prompt program is configured by the environment variable

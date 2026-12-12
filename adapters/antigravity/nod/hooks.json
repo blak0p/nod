@@ -1,0 +1,16 @@
+{
+  "nod-approval": {
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_nod_.*|.*nod_run.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pretooluse.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
