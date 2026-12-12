@@ -5,7 +5,7 @@
     {
       "name": "nod",
       "source": "./nod",
-      "description": "nod Claude Code adapter: the nod_run tool with in-chat approval and out-of-band secret entry"
+      "description": "nod Claude Code adapter: the nod_sudo and nod_secrets tools; nod's native Run/Deny window is the only approval, with out-of-band secret entry"
     }
   ]
 }

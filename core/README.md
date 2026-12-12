@@ -41,6 +41,13 @@ Request (stdin):
 | `collect_sudo_password` | no | The core collects the sudo password through the prompt program; may not be combined with `sudo_password` |
 | `timeout_seconds` | no | Defaults to 600; covers the prompts and the command; the whole process tree is killed on timeout |
 
+At least one of `secrets`, `collect_secrets`, `sudo_password` or
+`collect_sudo_password` is required: nod exists only for sudo and secrets. A
+plain command is refused with
+`nod is only for commands that need sudo or secrets; use your normal shell tool for this command`
+and nothing runs (no dialog, no process). Plain commands belong in the agent's
+own shell tool.
+
 Response (stdout):
 
 ```json
@@ -222,14 +229,20 @@ before and never launch a prompt.
 
 ## sudo
 
-On Windows `sudo: true` wraps the command with `sudo` or `gsudo` and UAC
+On Windows an elevation request wraps the command with `sudo` or `gsudo` and UAC
 confirms it (see [Platforms](#platforms)); the rest of this section is the
-Linux/macOS/WSL mechanism. With `sudo_password` set, the core creates a private `0700` temporary
-directory holding:
+Linux/macOS/WSL mechanism. With a sudo password (provided in `sudo_password` or
+collected through `collect_sudo_password`), the core creates a private `0700`
+temporary directory holding:
 
 - a unix socket that serves the password **once**;
 - an askpass script that runs `nod askpass <socket>`;
 - a `sudo` shim that runs the real sudo with `-A`.
+
+The shell command is then wrapped so it always runs as root, even when its text
+does not start with `sudo`: the real sudo (`-A`) runs the shell, and the shim
+inside the command keeps a nested `sudo …` working (as root it asks nothing).
+The request's command text is unchanged and is what the approval window shows.
 
 The shim directory goes first on `PATH` and `SUDO_ASKPASS` points at the
 script, so `sudo …` in the command asks the core instead of a terminal. The

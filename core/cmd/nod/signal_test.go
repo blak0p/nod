@@ -76,7 +76,9 @@ func TestExecSignalKillsProcessTree(t *testing.T) {
 			pidfile := filepath.Join(dir, "pid")
 
 			cmd := exec.Command(bin, "exec")
-			cmd.Stdin = strings.NewReader(`{"version":1,"command":"sleep 300 & echo $! > ` + shellQuote(pidfile) + `; wait"}`)
+			// A secrets field keeps the request acceptable to nod (a plain
+			// command is refused); the command itself needs no secret.
+			cmd.Stdin = strings.NewReader(`{"version":1,"command":"sleep 300 & echo $! > ` + shellQuote(pidfile) + `; wait","secrets":{"TOKEN":"x"}}`)
 			stdout, err := cmd.StdoutPipe()
 			if err != nil {
 				t.Fatal(err)

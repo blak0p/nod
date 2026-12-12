@@ -1,5 +1,5 @@
 {
   "name": "nod",
   "version": "0.1.0",
-  "description": "nod_run: run shell commands with secrets or sudo after in-chat approval; secret values are collected by the nod core in a native masked dialog and never enter Claude Code"
+  "description": "nod: two tools, nod_sudo and nod_secrets. nod's native Run/Deny window is the only approval; secret values and the sudo password are collected by the nod core in a native masked dialog and never enter Claude Code"
 }

@@ -52,6 +52,7 @@ func installApprovalZenity(t *testing.T, log string, values []string, code int) 
 // appear in the dialog log.
 func TestRunApprovalDialogShowsDetailOnce(t *testing.T) {
 	skipOnWindows(t, "the fake dialog program is a /bin/sh script")
+	installFakeSudo(t)
 	log := filepath.Join(t.TempDir(), "dialog.log")
 	installApprovalZenity(t, log, []string{"tok-value", "sudo-pw"}, 0)
 

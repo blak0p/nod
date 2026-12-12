@@ -165,3 +165,65 @@ func TestDefaultCandidates(t *testing.T) {
 		}
 	}
 }
+
+// T7 (split-nod-tools): an elevated command shares sudo's process group but
+// runs as root, so nod cannot signal it and sudo does not relay a group
+// signal. A cancel kills the group as root through the same sudo -A.
+func TestUnixConfigureProcessKillsElevatedGroupAsRoot(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "kill.log")
+	fake := filepath.Join(dir, "sudo")
+	script := "#!/bin/sh\nshift\nif [ \"$1\" = kill ]; then printf '%s ' \"$@\" > " + shellQuote(log) + "; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, fake, "-A", "/bin/sh", "-c", "sleep 30")
+	if _, err := AdapterFor(PlatformLinux).ConfigureProcess(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	_ = cmd.Wait()
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the cancel did not kill the group through sudo -A: %v", err)
+	}
+	if want := "kill -KILL -- -" + strconv.Itoa(cmd.Process.Pid) + " "; string(b) != want {
+		t.Fatalf("root kill argv = %q, want %q", b, want)
+	}
+}
+
+// T7 review R3/R4: when the root kill fails, the plain group kill can still
+// "succeed" against sudo alone and orphan the root command, so the failure is
+// reported (the runner turns it into "it may still be running").
+func TestUnixConfigureProcessReportsFailedRootKill(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "sudo")
+	script := "#!/bin/sh\nshift\nif [ \"$1\" = kill ]; then echo 'sudo: no askpass' >&2; exit 1; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, fake, "-A", "/bin/sh", "-c", "sleep 30")
+	report, err := AdapterFor(PlatformLinux).ConfigureProcess(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	_ = cmd.Wait()
+	if report == nil {
+		t.Fatal("a failed root kill must be reportable")
+	}
+	if kerr := report(); kerr == nil || !strings.Contains(kerr.Error(), "root kill through sudo failed") {
+		t.Fatalf("report() = %v, want the failed root kill", kerr)
+	}
+}

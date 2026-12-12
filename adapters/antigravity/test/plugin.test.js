@@ -14,19 +14,9 @@ test("plugin.json names nod and has a version", () => {
   assert.ok(p.description);
 });
 
-test("hooks.json: PreToolUse, matcher limited to calls that can be nod, runs the shipped script", () => {
-  const h = json("nod/hooks.json");
-  const groups = Object.values(h).flatMap((e) => e.PreToolUse ?? []);
-  assert.equal(groups.length, 1);
-  // Not ".*": agy treats the hook's answer as a decision for every matched tool,
-  // so the hook only runs for calls that can be nod (review R1-001).
-  assert.equal(groups[0].matcher, "call_mcp_tool|mcp_nod_.*|.*nod_run.*");
-  const hook = groups[0].hooks[0];
-  assert.equal(hook.type, "command");
-  const m = /^node (\.\/\S+)$/.exec(hook.command);
-  assert.ok(m, hook.command);
-  assert.ok(existsSync(path.join(root, "nod", m[1])));
-  assert.ok(hook.timeout > 0);
+test("no PreToolUse hook is shipped: nod's native window is the only approval (S4)", () => {
+  assert.ok(!existsSync(path.join(root, "nod/hooks.json")));
+  assert.ok(!existsSync(path.join(root, "nod/hooks")));
 });
 
 test("mcp_config.json template starts the codex adapter server", () => {

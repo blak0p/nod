@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Dependency-free MCP stdio server exposing the `nod_run` tool to Codex.
-// JSON-RPC 2.0, newline-delimited. Approval is Codex's own (the config pins
-// default_tools_approval_mode = "prompt"): this server only ever sees
-// `tools/call` after an explicit Allow and adds no bypass of its own. Secret
+// Dependency-free MCP stdio server exposing the `sudo` and `secrets` tools.
+// JSON-RPC 2.0, newline-delimited. No harness-side prompt: every call opens
+// nod's own native window (Run/Deny), the only approval. Secret
 // and sudo values never pass through here: the request carries names only and
 // the core collects the values in its native masked dialog. Nothing is
 // written to stderr or logs.
@@ -13,44 +12,79 @@ import { buildRequest, formatResult } from "./request.js";
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-export const TOOL = {
-  name: "nod_run",
-  title: "nod_run",
+// Never readOnlyHint: true — that would make Codex skip approval entirely.
+const ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+const TIMEOUT = { type: "number", description: "Run timeout in seconds (core default: 600)." };
+
+export const SUDO_TOOL = {
+  name: "sudo",
+  title: "sudo",
   description:
-    "Run a shell command with secret environment variables injected or via sudo, after the user approves it. " +
-    "The values are collected by the user in a native masked dialog and never reach you: you only see the output with every secret value redacted.",
+    "Run a shell command as root. The user approves it (and types the sudo password) in nod's native window; " +
+    "the password never reaches you. You only see the output, with every secret value redacted.",
+  inputSchema: {
+    type: "object",
+    properties: { command: { type: "string", description: "The shell command to run." }, timeout_seconds: TIMEOUT },
+    required: ["command"],
+  },
+  annotations: ANNOTATIONS,
+};
+
+export const SECRETS_TOOL = {
+  name: "secrets",
+  title: "secrets",
+  description:
+    "Run a shell command with the named secrets available as environment variables ($NAME). The user types the values " +
+    "in nod's native window; the values are never shown to you. You only see the output, with every secret value redacted.",
   inputSchema: {
     type: "object",
     properties: {
-      command: { type: "string", description: "The shell command to run; refer to secrets as $NAME." },
+      command: { type: "string", description: "The shell command to run; refer to the values as $NAME." },
       secrets: {
         type: "array",
         items: { type: "string" },
-        description: "Env-var names whose values must be injected (asked masked, never stored).",
+        minItems: 1,
+        description: "Names of the environment variables to provide (NAMES only, never values).",
       },
-      sudo: { type: "boolean", description: "True when the command uses sudo." },
-      timeout_seconds: { type: "number", description: "Run timeout in seconds (core default: 600)." },
+      timeout_seconds: TIMEOUT,
     },
-    required: ["command"],
+    required: ["command", "secrets"],
   },
-  // Never readOnlyHint: true — that would make Codex skip approval entirely.
-  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  annotations: ANNOTATIONS,
 };
 
-function parseArgs(a) {
+export const TOOLS = [SUDO_TOOL, SECRETS_TOOL];
+
+/**
+ * T8: reject every argument key the tool's own inputSchema does not declare.
+ * A parser that ignores undeclared keys would silently drop them — a stray
+ * `secrets` on the sudo tool would run the command as root without the named
+ * secret, a stray `sudo` on the secrets tool would run it unelevated. The
+ * keys are named, sorted; nothing runs for an unexpected argument (the caller
+ * gets the error before any core probe or spawn).
+ */
+function unexpectedArgumentError(name, e) {
+  const tool = TOOLS.find((x) => x.name === name);
+  const declared = Object.keys(tool.inputSchema.properties);
+  const unexpected = Object.keys(e).filter((k) => !declared.includes(k)).sort();
+  if (unexpected.length === 0) return null;
+  const word = unexpected.length === 1 ? "argument" : "arguments";
+  return `invalid input: unexpected ${word}: ${unexpected.join(", ")}`;
+}
+
+function parseArgs(name, a) {
   const e = a && typeof a === "object" && !Array.isArray(a) ? a : {};
+  const unexpected = unexpectedArgumentError(name, e);
+  if (unexpected) return { error: unexpected };
   if (typeof e.command !== "string" || e.command.trim() === "") {
     return { error: "invalid input: command must be a non-empty string" };
   }
   let secretNames = [];
-  if (e.secrets !== undefined) {
-    if (!Array.isArray(e.secrets) || e.secrets.some((s) => typeof s !== "string")) {
-      return { error: "invalid input: secrets must be an array of names (strings)" };
+  if (name === "secrets") {
+    if (!Array.isArray(e.secrets) || e.secrets.length === 0 || e.secrets.some((s) => typeof s !== "string" || s === "")) {
+      return { error: "invalid input: secrets must be a non-empty array of names (strings)" };
     }
     secretNames = e.secrets;
-  }
-  if (e.sudo !== undefined && typeof e.sudo !== "boolean") {
-    return { error: "invalid input: sudo must be a boolean" };
   }
   let timeoutSeconds;
   if (e.timeout_seconds !== undefined) {
@@ -59,13 +93,13 @@ function parseArgs(a) {
     }
     timeoutSeconds = Math.floor(e.timeout_seconds);
   }
-  return { command: e.command, secretNames, sudo: e.sudo === true, timeoutSeconds };
+  return { command: e.command, secretNames, sudo: name === "sudo", timeoutSeconds };
 }
 
 const textResult = (text, isError) => ({ content: [{ type: "text", text }], isError });
 
-async function runTool(args, signal) {
-  const p = parseArgs(args);
+async function runTool(name, args, signal) {
+  const p = parseArgs(name, args);
   if (p.error) return textResult(p.error, true);
   try {
     const { bin } = await findCore(process.env, { signal });
@@ -103,16 +137,16 @@ export function main(input = process.stdin, output = process.stdout) {
         reply(id, {});
         return;
       case "tools/list":
-        reply(id, { tools: [TOOL] });
+        reply(id, { tools: TOOLS });
         return;
       case "tools/call": {
-        if (params?.name !== TOOL.name) {
+        if (!TOOLS.some((x) => x.name === params?.name)) {
           fail(id, -32602, `Unknown tool: ${String(params?.name)}`);
           return;
         }
         const controller = new AbortController();
         inflight.set(id, controller);
-        const result = await runTool(params.arguments, controller.signal);
+        const result = await runTool(params.name, params.arguments, controller.signal);
         inflight.delete(id);
         // A cancelled request gets no response (MCP cancellation).
         if (!controller.signal.aborted) reply(id, result);

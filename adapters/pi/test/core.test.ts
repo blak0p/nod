@@ -63,7 +63,8 @@ test("findCore: a core speaking another protocol fails naming both versions", as
 });
 
 test("runExec: runs a command against the real core and parses the response", async () => {
-  const resp = await runExec(bin, { version: 1, command: "echo hi" });
+  // nod only runs commands that carry or collect a secret / sudo password.
+  const resp = await runExec(bin, { version: 1, command: "echo hi", secrets: { TOKEN: "x" } });
   assert.equal(resp.version, 1);
   assert.equal(resp.ok, true);
   assert.equal(resp.exit_code, 0);
@@ -72,7 +73,7 @@ test("runExec: runs a command against the real core and parses the response", as
 });
 
 test("runExec: a non-zero exit is reported with its exit code", async () => {
-  const resp = await runExec(bin, { version: 1, command: "exit 3" });
+  const resp = await runExec(bin, { version: 1, command: "exit 3", secrets: { TOKEN: "x" } });
   assert.equal(resp.ok, false);
   assert.equal(resp.exit_code, 3);
 });
@@ -132,7 +133,11 @@ test("R1-002: runExecRedacted redacts a secret printed by a non-JSON core error"
 });
 
 test("runExecRedacted: successful runs pass through unchanged", async () => {
-  const resp = await runExecRedacted(bin, { version: 1, command: "echo hi" }, ["unused"]);
+  const resp = await runExecRedacted(
+    bin,
+    { version: 1, command: "echo hi", secrets: { TOKEN: "x" } },
+    ["unused"],
+  );
   assert.equal(resp.ok, true);
   assert.match(resp.output, /hi/);
 });

@@ -102,6 +102,56 @@ func TestCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("exec refuses a plain command", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "ran")
+		cmd := exec.Command(bin, "exec")
+		// Marshalled, not concatenated: a Windows path's backslashes would
+		// break hand-built JSON.
+		reqJSON, err := json.Marshal(map[string]any{"version": 1, "command": "touch " + marker})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stdin = strings.NewReader(string(reqJSON))
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res protocol.Response
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatalf("bad json %q: %v", out, err)
+		}
+		want := "nod is only for commands that need sudo or secrets; use your normal shell tool for this command"
+		if res.OK || res.ExitCode != -1 || res.Error != want {
+			t.Fatalf("unexpected: %s", out)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("the refused command ran")
+		}
+	})
+
+	// T8 (T1 verify finding): a malformed plain request keeps its specific
+	// validation error instead of the generic refusal; nothing runs.
+	t.Run("exec reports validation errors before the plain-command refusal", func(t *testing.T) {
+		for _, tc := range []struct{ req, want string }{
+			{`{"version":2,"command":"echo hi"}`, "unsupported protocol version 2 (this nod speaks 1)"},
+			{`{"version":1,"command":"   "}`, "command is empty"},
+		} {
+			cmd := exec.Command(bin, "exec")
+			cmd.Stdin = strings.NewReader(tc.req)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var res protocol.Response
+			if err := json.Unmarshal(out, &res); err != nil {
+				t.Fatalf("bad json %q: %v", out, err)
+			}
+			if res.OK || res.ExitCode != -1 || res.Error != tc.want {
+				t.Errorf("%s: got %s, want error %q", tc.req, out, tc.want)
+			}
+		}
+	})
+
 	t.Run("exec sudo uses askpass once and redacts the password", func(t *testing.T) {
 		skipOnWindows(t, "sudo -A with SUDO_ASKPASS over a Unix socket and a /bin/sh fake sudo")
 		fakeDir := t.TempDir()
@@ -125,7 +175,9 @@ exit 1
 		runSudo := func(password string) protocol.Response {
 			cmd := exec.Command(bin, "exec")
 			cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"))
-			req, _ := json.Marshal(protocol.Request{Version: 1, Command: "sudo echo root-ok; echo $SUDO_ASKPASS_PW_LEAK", SudoPassword: password})
+			// S3: the command text need not start with sudo; the core wraps it
+			// in the real sudo itself, so the whole shell runs as root.
+			req, _ := json.Marshal(protocol.Request{Version: 1, Command: "echo root-ok; echo $SUDO_ASKPASS_PW_LEAK", SudoPassword: password})
 			cmd.Stdin = strings.NewReader(string(req))
 			out, err := cmd.Output()
 			if err != nil {
@@ -146,18 +198,20 @@ exit 1
 			t.Fatalf("right password: %+v", ok)
 		}
 		bad := runSudo("wrong-pass")
-		if bad.Output != "Sorry, try again. got [REDACTED]\nnod askpass: password already used or unavailable\nsudo: no password was provided\n\n" {
+		if bad.Output != "Sorry, try again. got [REDACTED]\nnod askpass: password already used or unavailable\nsudo: no password was provided\n" {
 			t.Fatalf("wrong password: %+v", bad)
 		}
 		calls, _ := os.ReadFile(log)
-		if string(calls) != "-A echo root-ok\n-A echo root-ok\n" {
+		want := "-A /bin/sh -c echo root-ok; echo $SUDO_ASKPASS_PW_LEAK\n"
+		if string(calls) != want+want {
 			t.Fatalf("sudo calls = %q", calls)
 		}
 	})
 
 	t.Run("exec without sudo password leaves sudo untouched", func(t *testing.T) {
 		cmd := exec.Command(bin, "exec")
-		cmd.Stdin = strings.NewReader(`{"version":1,"command":"` + echoEnv(`echo \"[%s]\"`, "SUDO_ASKPASS") + `"}`)
+		// A secrets-only request never elevates: SUDO_ASKPASS stays untouched.
+		cmd.Stdin = strings.NewReader(`{"version":1,"command":"` + echoEnv(`echo \"[%s]\"`, "SUDO_ASKPASS") + `","secrets":{"TOKEN":"x"}}`)
 		cmd.Env = append(os.Environ(), "SUDO_ASKPASS=")
 		out, err := cmd.Output()
 		if err != nil {
@@ -227,7 +281,7 @@ exit 1
 		}
 		cmd := exec.Command(bin, "exec")
 		cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"), "NOD_ASKPASS_PROGRAM="+prompt)
-		cmd.Stdin = strings.NewReader(`{"version":1,"command":"sudo echo root-ok","collect_sudo_password":true}`)
+		cmd.Stdin = strings.NewReader(`{"version":1,"command":"echo root-ok","collect_sudo_password":true}`)
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
@@ -243,11 +297,11 @@ exit 1
 			t.Fatalf("unexpected: %+v", res)
 		}
 		calls, _ := os.ReadFile(sudoLog)
-		if string(calls) != "-A echo root-ok\n" {
+		if string(calls) != "-A /bin/sh -c echo root-ok\n" {
 			t.Fatalf("sudo calls = %q", calls)
 		}
 		argv, err := os.ReadFile(promptLog)
-		if err != nil || !strings.Contains(string(argv), "sudo password") || !strings.Contains(string(argv), "sudo echo root-ok") {
+		if err != nil || !strings.Contains(string(argv), "sudo password") || !strings.Contains(string(argv), "echo root-ok") {
 			t.Fatalf("prompt argv = %q (%v)", argv, err)
 		}
 	})

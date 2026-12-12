@@ -138,3 +138,61 @@ func TestRunWithoutSudoNeverElevates(t *testing.T) {
 		t.Fatalf("elevation calls = %+v, want one non-sudo call", a.calls)
 	}
 }
+
+// installFakeSudo puts a fake `sudo` first on PATH: tests that run the real
+// unix adapter with an elevation must never touch the system sudo (it would
+// call the test binary as its askpass and recurse). The fake shifts -A and
+// runs the argv, so the command still executes as the fake elevation would.
+func installFakeSudo(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = -A ]; then shift; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// S3: a sudo request elevates a command whose text does not start with sudo:
+// the real sudo wraps the shell with -A, and the askpass env still travels.
+func TestRunSudoRequestElevatesCommandWithoutSudoText(t *testing.T) {
+	skipOnWindows(t, "fake sudo runs through /bin/sh")
+	dir := t.TempDir()
+	argvLog := filepath.Join(dir, "argv.log")
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + shellQuote(argvLog) + "\nprintf 'askpass=%s\\n' \"$SUDO_ASKPASS\" >> " + shellQuote(argvLog) + "\nif [ \"$1\" = -A ]; then shift; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	res := run(t, protocol.Request{Command: "echo as-root", SudoPassword: "pw-1234"})
+	if !res.OK || res.Output != "as-root\n" {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+	b, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatalf("the command did not go through sudo: %v", err)
+	}
+	got := string(b)
+	if !strings.HasPrefix(got, "-A\n/bin/sh\n-c\necho as-root\n") || !strings.Contains(got, "askpass=/") {
+		t.Fatalf("sudo argv/env = %q, want -A /bin/sh -c 'echo as-root' with SUDO_ASKPASS", got)
+	}
+}
+
+// S3: a command that already starts with sudo still runs.
+func TestRunSudoRequestWithSudoTextStillWorks(t *testing.T) {
+	skipOnWindows(t, "fake sudo runs through /bin/sh")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\nif [ \"$1\" = -A ]; then shift; fi\nexec \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	res := run(t, protocol.Request{Command: "sudo echo nested", SudoPassword: "pw-1234"})
+	if !res.OK || res.Output != "nested\n" {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+}

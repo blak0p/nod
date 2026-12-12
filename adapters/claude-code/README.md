@@ -1,17 +1,19 @@
 # nod — Claude Code adapter
 
-A Claude Code **mod** (plugin) that registers the `nod_run` tool: it runs a shell
-command with secret environment variables injected or via sudo, after you approve
-it in the chat. The command runs through the **nod core** (`core/`), which returns
-the output with every secret value replaced by `[REDACTED]`.
+A Claude Code **mod** (plugin) that registers two tools of the one `nod` plugin:
+`nod_sudo` runs a shell command as root, and `nod_secrets` runs a shell command
+with named secret environment variables injected. Every call opens **nod's own
+native Run/Deny window** — that window is the only approval: there is no chat
+prompt and no harness hook. The command runs through the **nod core** (`core/`),
+which returns the output with every secret value replaced by `[REDACTED]`.
 
 The key difference from the Pi adapter (`adapters/pi/`): Claude Code mods cannot
 mask input, so secret values and the sudo password **never enter Claude Code at
-all**. The adapter sends only secret NAMES and flags (`collect_secrets` /
-`collect_sudo_password`, protocol v1); the core collects the values itself in a
-native masked dialog (`zenity` / `systemd-ask-password`, or a program you
-configure) before running the command. The value never transits the mod or the
-agent — only the redacted output comes back.
+all**. For `nod_secrets` the adapter sends only secret NAMES (`collect_secrets`,
+protocol v1); for `nod_sudo` it sends `collect_sudo_password`. The core collects
+the values itself in a native masked dialog (`zenity` / `systemd-ask-password`,
+or a program you configure) before running the command. The value never transits
+the mod or the agent — only the redacted output comes back.
 
 ## Layout
 
@@ -91,34 +93,36 @@ The core binary inherits its environment from Claude Code's process, so export
 
 ## Using it
 
-Ask Claude to call `mcp__nod__nod_run` with:
+Two tools, each with the arguments its job needs (S1):
 
-- `command` — the shell command; reference secrets as `$NAME`
-- `secrets` — array of secret **names** to inject (values are asked in the native dialog)
-- `sudo` — `true` when the command uses sudo (the password is asked in the native dialog)
-- `timeout_seconds` — optional run timeout (minimum 1 s; default 600 s, effective cap 595 s)
+- `nod_sudo` (`mcp__nod__nod_sudo`) — runs the command as root:
+  - `command` — the shell command
+  - `timeout_seconds` — optional run timeout (minimum 1 s; default 600 s,
+    effective cap 595 s)
+
+- `nod_secrets` (`mcp__nod__nod_secrets`) — runs the command with named secrets
+  injected:
+  - `command` — the shell command; reference secrets as `$NAME`
+  - `secrets` — array of secret **names** (at least one; values are asked in
+    the native dialog)
+  - `timeout_seconds` — optional run timeout (minimum 1 s; default 600 s,
+    effective cap 595 s)
 
 Never ask Claude to paste a secret value into the chat; the tool input is
 persisted in the session transcript and model-visible.
 
-## Approval behaviour (fail closed)
+## Input validation (fail closed)
 
-- A `tool.check` hook forces the permission decision to `ask` for `nod_run` in
-  **every** permission mode — it is never auto-allowed.
-- Approval is a `$.ui.ask` dialog. The **static approval metadata is rendered
-  first** (the title, the secret NAMES — never values — and the `Sudo:` line),
-  **then** the exact, complete command with a char-count end-marker, so the
-  metadata cannot be forged from inside the command. A `sudo` token in the
-  command while the `sudo` flag is `false` adds a visible **warning** line (it
-  does not block).
-- The options are `["Deny", "Run"]` — the cursor starts on the FIRST option, so
-  **Deny is preselected and a bare Enter never approves**; Run requires an
-  explicit move + Enter.
-- Anything but an exact `Run` denies: `Deny`, free text, dismissing (Esc),
-  rejection, and `claude -p` / non-interactive runs (the dialog rejects there).
-  A denied call spawns no process at all — not even the core version probe.
-- **The command is screened before the dialog, and nothing is spawned for a bad
-  one.** A command is rejected when it contains:
+- **nod's native window is the only approval (S4).** The mod registers no
+  `tool.check` hook and never shows a chat dialog; whether to run is decided only
+  by Run/Deny in nod's own window. A call denied there runs nothing.
+- **Undeclared arguments are rejected.** Each tool accepts exactly the
+  arguments listed above; any other key is refused before any core probe or
+  spawn (`invalid input: unexpected argument: <name>`), so a stray `secrets`
+  on `nod_sudo` or a stray `sudo` on `nod_secrets` can never be silently
+  dropped.
+- **The command is screened before anything is spawned, and nothing runs for a
+  bad one.** A command is rejected when it contains:
   - terminal control characters (C0 except newline and tab — so ESC, CR,
     backspace, NUL — plus DEL and C1);
   - invisible/bidi/format Unicode, by Unicode category: format `Cf` (U+00AD,
@@ -148,7 +152,7 @@ persisted in the session transcript and model-visible.
     are deliberately not accepted as emoji neighbours — such sequences are
     refused (fail closed). As with `Cn`, the Extended_Pictographic
     classification depends on the Node/ICU Unicode version.
-  - the approval end-marker text (any `(--- end of command,` prefix). The
+  - the end-of-command marker text (any `(--- end of command,` prefix). The
     comparison runs after **NFKC normalization plus Unicode hyphen/dash
     lookalike folding** (U+2010–U+2015, U+2212, and U+FE58/U+FE63/U+FF0D
     which NFKC folds to `-`), so a marker written with lookalike hyphens or
@@ -183,28 +187,30 @@ persisted in the session transcript and model-visible.
   Newline and tab stay allowed, and visible spaces (U+00A0, U+2003, U+202F,
   U+3000) are not rejected. The error names the character class and code point
   (once) and **never echoes the command**. (Decision: padding is rejected, not
-  collapsed, so the bytes you approve are the bytes that run.)
-- **Both gating hooks fail closed.** Each gating registration carries exactly
-  one `.catch(handler)` (the mod API gives a registration `.catch` and nothing
-  else): if `tool.check` ever errors it still returns `ask`, and if `tool.call`
-  ever errors it returns a deny result — nothing is spawned and nothing is asked.
+  collapsed, so the reviewed bytes are the bytes that run.)
+- **The tool-call hooks fail closed.** Each `tool.call` registration carries
+  exactly one `.catch(handler)` (the mod API gives a registration `.catch` and
+  nothing else): if a call ever errors it returns a deny result — nothing is
+  spawned and nothing is asked. There is no `tool.check` hook (S4).
 
 ## Approval window
 
-When a request carries `secrets` or `sudo`, the nod core opens its OS-native
-approval window — so the full command is shown together with the values, in addition to Claude Code's own prompt — showing the exact full command, the cwd, the secret
-names, `sudo` yes/no with a "runs as root" warning, then the masked fields and
-Run/Deny. Cancel, Deny or any failure runs nothing, and a command over the
-fixed limit (800 bytes / 20 lines) is refused before any dialog. Per-backend
-shape and limits: [core/README.md](../../core/README.md#the-approval-dialog).
+nod's OS-native Run/Deny window is **the only approval** (S4). Every call
+carries `collect_sudo_password` (`nod_sudo`) or `collect_secrets` (`nod_secrets`),
+so the core always opens it. It shows the exact full command, the cwd, the
+secret names (`nod_secrets`), a sudo/"runs as root" line (`nod_sudo`), then the
+masked fields and Run/Deny. Cancel, Deny or any failure runs nothing, and a
+command over the fixed limit (800 bytes / 20 lines) is refused before any
+dialog. Per-backend shape and limits:
+[core/README.md](../../core/README.md#the-approval-dialog).
 
 ## What the model sees
 
 The tool result contains only the core's response fields: `ok`, `exit_code`,
 `output` (already redacted), plus `truncated` / `error` when set. It never echoes
-the request payload. The `$.ui.ask` question text is not stored in
-`~/.claude/projects/*.jsonl`, but tool input and result are — so no secret value
-can appear there, because the mod never receives one.
+the request payload. The tool input and result are stored in
+`~/.claude/projects/*.jsonl`, but no secret value can appear there, because the
+mod never receives one — only the NAMES and flags it sent.
 
 ## Limits
 
@@ -217,8 +223,8 @@ can appear there, because the mod never receives one.
   `timeout_seconds` (covering the prompts) and kills the whole process group.
   Commands longer than 10 minutes are not supported through this adapter.
 - **Timeout consistency and grace margin.** `timeout_seconds` below 1 s is
-  rejected before approval (nothing is spawned). The request always carries an
-  explicit core timeout — the core's own 600 s default is never relied on —
+  rejected before anything runs (nothing is spawned). The request always carries
+  an explicit core timeout — the core's own 600 s default is never relied on —
   capped at 595 s, and the adapter's `$.process.run` timeout is the core timeout
   plus a 5 s grace margin, within the 10-min cap. The core therefore always
   reaches its own deadline first and reports the timeout cleanly; the adapter
@@ -241,10 +247,11 @@ can appear there, because the mod never receives one.
   (accidental leakage). See `core/README.md`.
 - **sudo shim limits** (absolute `/usr/bin/sudo`, nested shells) are documented
   in `core/README.md` and unchanged from the Pi adapter.
-- The manual end-to-end test in real Claude Code (T4) was run by the user in
-  Claude Code 2.1.337 (Log L10): approval/deny/dismiss, sudo via the native
-  dialog, prompt-cancel, and a > 10 s command all behaved as specified; the
-  secret-redaction case is still pending.
+- The manual end-to-end test in real Claude Code was run by the user in
+  Claude Code 2.1.337 (Log L10) for the previous single-tool design: the native
+  dialog's Run/Deny/dismiss, sudo via the native dialog, prompt-cancel, and a
+  > 10 s command all behaved as specified; the secret-redaction case is still
+  pending. The two-tool split (S1/S4) has not been re-run end-to-end yet.
 
 ## Test
 
@@ -252,21 +259,20 @@ can appear there, because the mod never receives one.
 cd adapters/claude-code && npm test
 ```
 
-Unit tests only (fake `$`, no Claude Code, no core, no dependencies): approval
-decision, deny on dismiss/reject/free text/non-interactive, no spawn on deny,
-Deny-first option order, question content (metadata before the command, sudo
-warning), request shape (names/flags only), result shaping, redaction
-pass-through, timeout handling and clamp/floor notes, core location, input
-validation (control/bidi characters, marker spoofing, blank-line padding),
-abnormal-exit diagnostics, gating hooks failing closed on a thrown internal
-step, and NOD_BIN-independent tests. T7 additions: closer stacks up to the
-8-line cap pass while blank/comment/punctuation padding runs and unbounded
-bracket stacks stay rejected, ZWJ/VS16 allowed only in Extended_Pictographic
-contexts and ZWNJ only between letters of scripts that use it (Latin/ZWNJ
-forms rejected with an exact message), inline whitespace runs > 40 rejected
-(40 allowed), per-line total whitespace > 200 with > 50% whitespace share
-rejected (long content lines like `git add` × 250 files allowed), one
-trailing empty line ignored for closer stacks, tab-only lines count toward
-the padding run, and hyphen-lookalike / fullwidth end-marker spoofs
-refused after normalization — every rejected case asserts zero `$.ui.ask` and
-zero `$.process.run` calls.
+Unit tests only (fake `$`, no Claude Code, no core, no dependencies): both tools
+are registered with their schemas; no `tool.check` hook and no `$.ui.ask` call
+exist; each tool builds the right core request (names/flags only — no values);
+result shaping, redaction pass-through, timeout handling and clamp/floor notes,
+core location, input validation (control/bidi characters, marker spoofing,
+blank-line padding, secret-name rules), abnormal-exit diagnostics, both
+`tool.call` hooks failing closed on a thrown internal step, and
+NOD_BIN-independent tests. T7 additions: closer stacks up to the 8-line cap pass
+while blank/comment/punctuation padding runs and unbounded bracket stacks stay
+rejected, ZWJ/VS16 allowed only in Extended_Pictographic contexts and ZWNJ only
+between letters of scripts that use it (Latin/ZWNJ forms rejected with an exact
+message), inline whitespace runs > 40 rejected (40 allowed), per-line total
+whitespace > 200 with > 50% whitespace share rejected (long content lines like
+`git add` × 250 files allowed), one trailing empty line ignored for closer
+stacks, tab-only lines count toward the padding run, and hyphen-lookalike /
+fullwidth end-marker spoofs refused after normalization — every rejected case
+asserts zero `$.ui.ask` and zero `$.process.run` calls.
