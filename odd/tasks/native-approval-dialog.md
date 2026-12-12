@@ -21,7 +21,7 @@ the full approval detail (command, cwd, secret names, sudo) followed by the mask
 
 - T1 [S5] spike: prototype each backend shape with throwaway scripts, record evidence in the Log — subagent — done (commit: 09acf92)
 - T2 [S1-S4,S6] Linux backends: zenity `--forms`, kdialog, pinentry, systemd-ask-password (Risk item 2: this dialog is the only approval gate for secrets/sudo) — subagent — done (commit: 784960e)
-- T3 [S1-S4,S6] macOS osascript and Windows CredUI — subagent — done — commits: 43feda9, 58b911c (review correction), follow-up (review advisories R3-002/R3-003/R1-001)
+- T3 [S1-S4,S6] macOS osascript and Windows CredUI — subagent — done — commits: 43feda9, 58b911c (review correction), 175a84b (review advisories R3-002/R3-003/R1-001)
 - T4 [S7] docs: core/README.md and the Codex, OpenCode and Claude Code adapter READMEs — subagent — pending
 - T5 manual e2e (user) in Codex, OpenCode and Claude Code: full command visible with secrets/sudo, Run/Deny, cancel runs nothing — user — pending
 - T6 [S1,S4,S6] review advisories of 784960e: R3/R4 pinentry stops at the first Deny, R1-001 sudo shown when the OS elevates — subagent — done — commits: 713a22f, 2592e86 (reap follow-up)
