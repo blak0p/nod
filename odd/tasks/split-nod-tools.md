@@ -16,12 +16,12 @@ prompt, because every call of either tool opens nod's native window with Run/Den
 
 ## Tasks
 
-- T1 [S2,S3,S5] core: refuse requests without secret/sudo; elevate the sudo command — pending (Risk item 2 + 3: approval gate and the protocol contract)
-- T2 [S1,S4,S5,S6] MCP server (Codex + Antigravity): two tools, no prompt mode, agy hook removed; READMEs — pending
-- T3 [S1,S4,S5,S6] OpenCode plugin: two tools, no permission prompt; README — pending
-- T4 [S1,S4,S5,S6] Claude Code mod: two tools, no extra approval; README — pending
-- T5 [S1,S4,S5,S6] Pi extension: two tools; README — pending
-- T6 [S6] core/README + reinstall on this machine + manual e2e (user) — pending
+- T1 [S2,S3,S5] core: refuse requests without secret/sudo; elevate the sudo command — done: refusal in `cmd/nod execRequest` via `Request.HasSecretOrSudo`, `Elevate` wraps argv with the real `sudo -A`; `go test ./...` ok; commit b84d306 (Risk item 2 + 3: approval gate and the protocol contract; independent verify + native review pending)
+- T2 [S1,S4,S5,S6] MCP server (Codex + Antigravity): two tools, no prompt mode, agy hook removed; READMEs — done: 6d2acf9 (codex), 34f872b (antigravity)
+- T3 [S1,S4,S5,S6] OpenCode plugin: two tools, no permission prompt; README — done: 0914d1e, 26/26 tests
+- T4 [S1,S4,S5,S6] Claude Code mod: two tools, no extra approval; README — done: 9684912, 58/58 `npm test`
+- T5 [S1,S4,S5,S6] Pi extension: two tools; README — done: 158/158 `npm test`; commit 9e16c2b (Pi's NO_UI_MESSAGE keeps the verbatim broker-v1 string on purpose)
+- T6 [S6] core/README + reinstall on this machine + manual e2e (user) — partial: core/README updated; `~/.codex/config.toml` approve mode + agy plugin reinstalled without hooks; manual e2e pending user
 
 ## Log
 
