@@ -1,13 +1,21 @@
 # nod adapter for Codex CLI
 
-A dependency-free Node MCP stdio server that gives Codex (0.175) one tool,
-`nod_run`: run a shell command with environment variables injected or through
-`sudo`. Codex asks you to approve every call; the values you are asked for are
-entered by you in the native masked dialog the nod core opens, so they never
-reach Codex, the model, the adapter or the transcript. The agent only sees the
-redacted output, the exit code and the ok flag.
+A dependency-free Node MCP stdio server that gives Codex (0.175) two tools of
+one `nod` server:
 
-Arguments: `command`, `secrets` (names only), `sudo`, `timeout_seconds`.
+- `sudo` — run a shell command as root.
+- `secrets` — run a shell command with the named secrets injected as
+  environment variables.
+
+Codex raises no prompt of its own for these tools: every call opens nod's own
+native Run/Deny window, and the values you are asked for are entered there, so
+they never reach Codex, the model, the adapter or the transcript. The agent only
+sees the redacted output, the exit code and the ok flag.
+
+Arguments: `sudo` takes `command` and optional `timeout_seconds`; `secrets`
+takes `command`, `secrets` (names only, at least one) and optional
+`timeout_seconds`. A plain command belongs in Codex's normal shell tool: nod
+refuses a request that needs neither sudo nor a secret.
 
 ## Install
 
@@ -22,7 +30,7 @@ Add the server to `~/.codex/config.toml` (or to a project's
 [mcp_servers.nod]
 command = "node"
 args = ["/abs/path/to/nod/adapters/codex/src/server.js"]
-default_tools_approval_mode = "prompt"
+default_tools_approval_mode = "approve"
 tool_timeout_sec = 900
 env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"]
 ```
@@ -35,17 +43,17 @@ writes only the command line and leaves out the settings (R1-001):
 codex mcp add nod -- node /abs/path/to/nod/adapters/codex/src/server.js
 # 2. Add the settings to the [mcp_servers.nod] table in ~/.codex/config.toml
 #    (the same table shown above):
-#    default_tools_approval_mode = "prompt"
+#    default_tools_approval_mode = "approve"
 #    tool_timeout_sec = 900
 #    env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"]
 ```
 
-**Risk of skipping step 2:** without
-`default_tools_approval_mode = "prompt"` in the server's table, Codex may run
-`nod_run` without asking — the ask-every-time approval guarantee holds only in
-`prompt` mode. `default_tools_approval_mode = "prompt"` is required: it makes
-every call ask and removes the "allow for this session" / "always allow"
-choices.
+`default_tools_approval_mode = "approve"` silences Codex's own approval for this
+server: there is no harness prompt to answer, because nod's own native window is
+the approval, and each request always carries a secret name or the sudo
+password, so the window always appears. Do **not** use `"prompt"`: it adds a
+second Allow/Reject question in front of nod's window.
+
 `tool_timeout_sec` caps a call (the core's own default is 600 s, so keep it
 above that; the approval wait does not count).
 
@@ -66,20 +74,16 @@ that matters.
 
 ## Approval
 
-- Every `nod_run` call raises Codex's tool approval prompt. The only choices
-  are **Allow** and **Cancel**; nothing is remembered between calls.
-- Only Allow runs the command. Cancel, an interrupt, a reject or any error
+- The only approval is nod's native window, raised on every `sudo` or
+  `secrets` call. Codex asks nothing and remembers nothing.
+- Only Run in nod's window runs the command. Deny, an interrupt or any error
   runs nothing and never starts `nod exec`.
-- **The prompt truncates the command.** Codex shows up to 3 arguments,
-  flattens whitespace and cuts each at 60 characters (graphemes), so a long or
-  multi-line command is not shown in full. There is no length limit on the
-  command; the full command is in the Codex session transcript
-  (`~/.codex/sessions`). Review the transcript entry when the command is long.
-- `codex exec` (non-interactive) rejects approval requests, so `nod_run` never
-  runs there.
-- `--approve-for-me` (automatic review) and
-  `--dangerously-bypass-approvals-and-sandbox` are out of scope: a non-human
-  approver defeats the point of this tool. Do not use them with nod.
+- The native window shows the exact full command, so a long or multi-line
+  command is not truncated by a harness prompt (there is none).
+- `codex exec` (non-interactive) has no native window available; the core fails
+  closed and nothing runs there.
+- `--dangerously-bypass-approvals-and-sandbox` skips Codex approvals, not
+  nod's: the core's window still appears.
 - When Codex cancels a running call (interrupt/stop), the adapter sends the
   `nod exec` child SIGTERM and the core cancels and kills the command's
   process tree on SIGTERM. On Windows the adapter instead kills the whole
@@ -89,16 +93,16 @@ that matters.
 
 ## Approval window
 
-When a request carries `secrets` or `sudo`, the nod core opens its OS-native
-approval window — because Codex's own prompt truncates the command — showing the exact full command, the cwd, the secret
-names, `sudo` yes/no with a "runs as root" warning, then the masked fields and
-Run/Deny. Cancel, Deny or any failure runs nothing, and a command over the
-fixed limit (800 bytes / 20 lines) is refused before any dialog. Per-backend
-shape and limits: [core/README.md](../../core/README.md#the-approval-dialog).
+The core opens its OS-native window showing the exact full command, the cwd,
+the secret names, `sudo` yes/no with a "runs as root" warning, then the masked
+fields and Run/Deny. Cancel, Deny or any failure runs nothing, and a command
+over the fixed limit (800 bytes / 20 lines) is refused before any dialog.
+Per-backend shape and limits:
+[core/README.md](../../core/README.md#the-approval-dialog).
 
 ## Out-of-band values
 
-`secrets: ["API_TOKEN"]` and `sudo: true` only send names and flags
+`secrets: ["API_TOKEN"]` and the `sudo` tool only send names and flags
 (`collect_secrets`, `collect_sudo_password`, protocol v1 in
 [core/README.md](../../core/README.md)). The core asks you for the values in a
 native masked dialog. Refer to a value as `$API_TOKEN` in the command; never

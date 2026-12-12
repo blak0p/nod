@@ -121,8 +121,8 @@ class Client {
     this.send({ jsonrpc: "2.0", method: "notifications/initialized" });
     return r;
   }
-  call(args, id = this.nextId++) {
-    this.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "nod_run", arguments: args } });
+  call(args, id = this.nextId++, name = "sudo") {
+    this.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
     return id;
   }
   close() {
@@ -157,32 +157,37 @@ test("initialize with an unknown protocol version answers with the server's late
   assert.equal(r.result.protocolVersion, "2025-06-18");
 });
 
-test("tools/list exposes only nod_run with the S1 schema and annotations", T, async (t) => {
+test("tools/list exposes exactly sudo and secrets with their schemas (S1)", T, async (t) => {
   const { c } = await start(t);
   await c.init();
   const r = await c.request("tools/list", {});
   const tools = r.result.tools;
-  assert.equal(tools.length, 1);
-  const tool = tools[0];
-  assert.equal(tool.name, "nod_run");
-  assert.equal(tool.inputSchema.type, "object");
-  assert.deepEqual(tool.inputSchema.required, ["command"]);
-  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["command", "secrets", "sudo", "timeout_seconds"]);
-  assert.equal(tool.inputSchema.properties.command.type, "string");
-  assert.equal(tool.inputSchema.properties.secrets.type, "array");
-  assert.equal(tool.inputSchema.properties.secrets.items.type, "string");
-  assert.equal(tool.inputSchema.properties.sudo.type, "boolean");
-  assert.equal(tool.inputSchema.properties.timeout_seconds.type, "number");
-  assert.equal(tool.annotations.destructiveHint, true);
-  assert.equal(tool.annotations.openWorldHint, true);
-  assert.notEqual(tool.annotations.readOnlyHint, true);
-  assert.ok(!("readOnlyHint" in tool.annotations) || tool.annotations.readOnlyHint === false);
+  assert.deepEqual(tools.map((x) => x.name).sort(), ["secrets", "sudo"]);
+  const sudo = tools.find((x) => x.name === "sudo");
+  const secrets = tools.find((x) => x.name === "secrets");
+  assert.equal(sudo.inputSchema.type, "object");
+  assert.deepEqual(sudo.inputSchema.required, ["command"]);
+  assert.deepEqual(Object.keys(sudo.inputSchema.properties).sort(), ["command", "timeout_seconds"]);
+  assert.equal(sudo.inputSchema.properties.command.type, "string");
+  assert.equal(sudo.inputSchema.properties.timeout_seconds.type, "number");
+  assert.deepEqual(secrets.inputSchema.required.slice().sort(), ["command", "secrets"]);
+  assert.deepEqual(Object.keys(secrets.inputSchema.properties).sort(), ["command", "secrets", "timeout_seconds"]);
+  assert.equal(secrets.inputSchema.properties.secrets.type, "array");
+  assert.equal(secrets.inputSchema.properties.secrets.items.type, "string");
+  assert.equal(secrets.inputSchema.properties.secrets.minItems, 1);
+  for (const tool of tools) {
+    assert.ok(tool.description.length > 0);
+    assert.equal(tool.annotations.destructiveHint, true);
+    assert.equal(tool.annotations.openWorldHint, true);
+    assert.notEqual(tool.annotations.readOnlyHint, true);
+  }
 });
 
-test("approval is Codex's: the README pins prompt mode and the server spawns nothing before tools/call", T, async (t) => {
+test("no harness prompt (S4): the README does not pin prompt mode and the server spawns nothing before tools/call", T, async (t) => {
   const readme = readFileSync(README, "utf8");
   assert.match(readme, /\[mcp_servers\.nod\]/);
-  assert.match(readme, /default_tools_approval_mode = "prompt"/);
+  assert.doesNotMatch(readme, /default_tools_approval_mode = "prompt"/);
+  assert.match(readme, /default_tools_approval_mode = "approve"/);
   assert.match(readme, /tool_timeout_sec/);
   const { c, e } = await start(t);
   await c.init();
@@ -199,24 +204,22 @@ test("tools/call runs the core and returns the redacted output as the single tex
   assert.equal(r.result.content[0].type, "text");
   assert.equal(r.result.content[0].text, "ok (exit 0)\nhello [REDACTED]");
   const req = JSON.parse(readFileSync(join(e.dir, "request.json"), "utf8"));
-  assert.deepEqual(req, { version: 1, command: "echo hi" });
+  assert.deepEqual(req, { version: 1, command: "echo hi", collect_sudo_password: true });
 });
 
-test("request carries collect_secrets/collect_sudo_password/timeout and no values", T, async (t) => {
+test("each tool sends the right core request and no values", T, async (t) => {
   const { c, e } = await start(t);
   await c.init();
-  const r = await c.response(c.call({ command: "echo hi", secrets: ["API_TOKEN", "DB_PASS"], sudo: true, timeout_seconds: 42.9 }));
+  const r = await c.response(c.call({ command: "echo hi", timeout_seconds: 42.9 }, undefined, "sudo"));
   assert.equal(r.result.isError, false);
-  const req = JSON.parse(readFileSync(join(e.dir, "request.json"), "utf8"));
-  assert.deepEqual(req, {
-    version: 1,
-    command: "echo hi",
-    collect_secrets: ["API_TOKEN", "DB_PASS"],
-    collect_sudo_password: true,
-    timeout_seconds: 42,
-  });
+  const read = () => JSON.parse(readFileSync(join(e.dir, "request.json"), "utf8"));
+  assert.deepEqual(read(), { version: 1, command: "echo hi", collect_sudo_password: true, timeout_seconds: 42 });
+  const r2 = await c.response(c.call({ command: "echo hi", secrets: ["API_TOKEN", "DB_PASS"] }, undefined, "secrets"));
+  assert.equal(r2.result.isError, false);
+  const req = read();
+  assert.deepEqual(req, { version: 1, command: "echo hi", collect_secrets: ["API_TOKEN", "DB_PASS"] });
+  assert.ok(!("collect_sudo_password" in req));
   assert.ok(!("secrets" in req));
-  assert.ok(!("sudo_password" in req));
 });
 
 test("a failing command sets isError and keeps exit code and redacted output", T, async (t) => {
@@ -241,8 +244,15 @@ test("core error field and truncation are reported", T, async (t) => {
 test("any error spawns nothing or reports isError: invalid input, bad core response, missing core, wrong protocol", T, async (t) => {
   const a = await start(t);
   await a.c.init();
-  for (const bad of [{}, { command: "" }, { command: 5 }, { command: "x", secrets: "A" }, { command: "x", secrets: [1] }, { command: "x", sudo: "yes" }, { command: "x", timeout_seconds: 0 }]) {
-    const r = await a.c.response(a.c.call(bad));
+  for (const bad of [{}, { command: "" }, { command: 5 }, { command: "x", timeout_seconds: 0 }]) {
+    for (const name of ["sudo", "secrets"]) {
+      const r = await a.c.response(a.c.call({ secrets: ["A"], ...bad, ...(name === "secrets" && !("secrets" in bad) ? {} : {}) }, undefined, name));
+      assert.equal(r.result.isError, true, name + JSON.stringify(bad));
+      assert.match(r.result.content[0].text, /^invalid input:/);
+    }
+  }
+  for (const bad of [{ command: "x" }, { command: "x", secrets: [] }, { command: "x", secrets: "A" }, { command: "x", secrets: [1] }, { command: "x", secrets: [""] }]) {
+    const r = await a.c.response(a.c.call(bad, undefined, "secrets"));
     assert.equal(r.result.isError, true, JSON.stringify(bad));
     assert.match(r.result.content[0].text, /^invalid input:/);
   }
@@ -270,7 +280,7 @@ test("unknown tool and unknown method are JSON-RPC errors; the server stays aliv
   const { c } = await start(t);
   await c.init();
   const id = c.nextId++;
-  c.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "other", arguments: {} } });
+  c.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "nod_run", arguments: {} } });
   const r = await c.response(id);
   assert.ok(r.error);
   const r2 = await c.request("nope/nothing", {});
@@ -326,7 +336,7 @@ test("the server writes nothing to stderr and ignores malformed lines", T, async
   const { c } = await start(t);
   c.proc.stdin.write("this is not json\n");
   await c.init();
-  await c.response(c.call({ command: "echo hi", secrets: ["API_TOKEN"] }));
+  await c.response(c.call({ command: "echo hi", secrets: ["API_TOKEN"] }, undefined, "secrets"));
   await c.close();
   assert.equal(c.stderr, "");
   const parse = c.messages.find((m) => m.error && m.error.code === -32700);
