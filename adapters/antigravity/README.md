@@ -44,6 +44,10 @@ If you registered nod globally before (`agy mcp add nod …`), remove that entry
   `call_mcp_tool`) gets `{"decision":"ask", …}`, the prompt an MCP tool gets
   by default.
 - Only Allow runs the command; denying runs nothing.
+- **Observed (T4):** in the one real agy run, agy listed the tool as
+  `nod_nod/nod_run` and ran it **without** a harness prompt; nod's own native
+  window still asked. Whether the hook fires inside agy is unverified (the
+  prompt policy is being revisited, see `odd/tasks/antigravity-adapter.md` L20).
 - Empty, unparseable or unknown hook input fails closed with `force_ask`, and
   the hook answers on its own after 3 s if its input never closes (agy's hook
   timeout fails open). The script always exits 0 with valid JSON.
