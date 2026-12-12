@@ -145,3 +145,24 @@ func TestWindowsApprovalArgvWSLMerge(t *testing.T) {
 		t.Errorf("merging twice must not duplicate: %q", again)
 	}
 }
+
+// R3-003: Windows PowerShell 5.1 (the powershell.exe candidate) does not
+// unroll a JSON array piped through ConvertFrom-Json, so `@(... |
+// ConvertFrom-Json)` yields ONE element holding every label — one field for
+// N values, and every multi-field request fails. R1-001: the multiline
+// WinForms TextBox breaks lines only on CRLF, so the LF-separated detail must
+// be normalized before it is shown. The script must use the two fixed lines
+// that do both (exercised for real by the windows-tagged test on CI).
+func TestWindowsApprovalScriptParsesFieldsAndCRLF(t *testing.T) {
+	if strings.Contains(windowsApprovalDialogScript, "| ConvertFrom-Json") {
+		t.Errorf("the labels must not be piped through ConvertFrom-Json (5.1 does not unroll arrays)")
+	}
+	for _, line := range []string{windowsApprovalFieldsLine, windowsApprovalDetailLine} {
+		if !strings.Contains(windowsApprovalDialogScript, line) {
+			t.Errorf("the script must contain the fixed line %q", line)
+		}
+	}
+	if !strings.Contains(windowsApprovalDialogScript, "$detailBox.Text = $detail\n") {
+		t.Errorf("the detail box must show the normalized $detail")
+	}
+}

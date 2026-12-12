@@ -64,16 +64,25 @@ const jxaApprovalScript = "ObjC.import('Cocoa');\n" +
 	"  var contentH = DETAIL_H + labels.length * FIELD_H + 8;\n" +
 	"  var content = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, WIDTH, contentH));\n" +
 	"  // The full detail: read-only, selectable, monospace, multi-line kept.\n" +
-	"  var textView = $.NSTextView.alloc.init;\n" +
+	"  // Documented setup: a framed NSScrollView with the text view as its\n" +
+	"  // document view, as Apple's text-in-scroll-view guide shows.\n" +
+	"  var scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(10, contentH - DETAIL_H - 8, WIDTH - 20, DETAIL_H));\n" +
+	"  scroll.setHasVerticalScroller(true);\n" +
+	"  scroll.setBorderType($.NSBezelBorder);\n" +
+	"  var textSize = scroll.contentSize;\n" +
+	"  var textView = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0, 0, textSize.width, textSize.height));\n" +
+	"  textView.setMinSize($.NSMakeSize(0, textSize.height));\n" +
+	"  textView.setMaxSize($.NSMakeSize(1e7, 1e7));\n" +
+	"  textView.setVerticallyResizable(true);\n" +
+	"  textView.setHorizontallyResizable(false);\n" +
+	"  textView.setAutoresizingMask($.NSViewWidthSizable);\n" +
+	"  textView.textContainer.setContainerSize($.NSMakeSize(textSize.width, 1e7));\n" +
+	"  textView.textContainer.setWidthTracksTextView(true);\n" +
+	"  textView.setFont($.NSFont.monospacedSystemFontOfSizeWeight(12, 0));\n" +
 	"  textView.setString(detail);\n" +
 	"  textView.setEditable(false);\n" +
 	"  textView.setSelectable(true);\n" +
-	"  textView.setFont($.NSFont.monospacedSystemFontOfSizeWeight(12, 0));\n" +
-	"  var scroll = $.NSScrollView.alloc.initWithContentView(textView);\n" +
-	"  scroll.setHasVerticalScroller(true);\n" +
-	"  scroll.setHasHorizontalScroller(true);\n" +
-	"  scroll.setBorderType($.NSBezelBorder);\n" +
-	"  scroll.setFrame($.NSMakeRect(10, contentH - DETAIL_H - 8, WIDTH - 20, DETAIL_H));\n" +
+	"  scroll.setDocumentView(textView);\n" +
 	"  content.addSubview(scroll);\n" +
 	"  var firstField = null;\n" +
 	"  var fields = [];\n" +

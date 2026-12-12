@@ -186,12 +186,23 @@ const (
 // (https://learn.microsoft.com/dotnet/api/system.windows.forms.textbox.usesystempasswordchar).
 // NOT verified on a real Windows desktop from the spike machine (L20: no
 // hardware); the Windows CI job parses the script and runs the Go tests.
+// windowsApprovalFieldsLine reads the field labels. The [string[]] cast
+// (not `@(... | ConvertFrom-Json)`) is required: Windows PowerShell 5.1 emits
+// a parsed JSON array as ONE pipeline object, which @() would wrap into a
+// single element holding every label.
+const windowsApprovalFieldsLine = "  $fields = [string[]](ConvertFrom-Json -InputObject $env:NOD_APPROVAL_FIELDS)\n"
+
+// windowsApprovalDetailLine reads the detail and turns its LF line breaks
+// into CRLF ([Environment]::NewLine on Windows): the multiline WinForms
+// TextBox breaks lines only on CRLF.
+const windowsApprovalDetailLine = "  $detail = $env:NOD_APPROVAL_DETAIL -replace '\\r?\\n', [Environment]::NewLine\n"
+
 const windowsApprovalDialogScript = "$ErrorActionPreference = 'Stop'\n" +
 	"try {\n" +
 	"  Add-Type -AssemblyName System.Windows.Forms\n" +
 	"  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)\n" +
-	"  $detail = $env:NOD_APPROVAL_DETAIL\n" +
-	"  $fields = @($env:NOD_APPROVAL_FIELDS | ConvertFrom-Json)\n" +
+	windowsApprovalDetailLine +
+	windowsApprovalFieldsLine +
 	"  $form = New-Object System.Windows.Forms.Form\n" +
 	"  $form.Text = 'nod · approve command'\n" +
 	"  $form.TopMost = $true\n" +

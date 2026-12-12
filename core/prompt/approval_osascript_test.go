@@ -303,3 +303,17 @@ func TestApprovalOsaScriptReturnsValuesFromRun(t *testing.T) {
 		t.Errorf("run() must return JSON.stringify(values) so osascript prints it on stdout")
 	}
 }
+
+// R3-002: NSScrollView has no initWithContentView: initializer — JXA would
+// throw before the window opens and every request would end as a Deny. The
+// documented setup is initWithFrame plus a document view.
+func TestApprovalOsaScriptScrollViewSetup(t *testing.T) {
+	if strings.Contains(jxaApprovalScript, "initWithContentView") {
+		t.Errorf("NSScrollView has no initWithContentView: initializer")
+	}
+	for _, want := range []string{"$.NSScrollView.alloc.initWithFrame(", "scroll.setDocumentView(textView);"} {
+		if !strings.Contains(jxaApprovalScript, want) {
+			t.Errorf("the JXA script must contain %q", want)
+		}
+	}
+}

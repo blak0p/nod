@@ -40,3 +40,41 @@ exit 0
 		t.Fatalf("parse errors:\n%s", out)
 	}
 }
+
+// R3-003/R1-001 for real on Windows PowerShell 5.1: the script's own label
+// and detail lines turn a two-label JSON array into two labels (not one
+// joined label) and an LF-separated detail into CRLF lines. No UI is shown.
+func TestWindowsApprovalFieldsAndDetailLinesRun(t *testing.T) {
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("powershell.exe not on PATH:", err)
+	}
+	cases := []struct {
+		fields string
+		want   string
+	}{
+		{`["TOKEN","API_KEY"]`, "COUNT=2|TOKEN|API_KEY|"},
+		{`["sudo password"]`, "COUNT=1|sudo password|"},
+		{`["A","B","C"]`, "COUNT=3|A|B|C|"},
+	}
+	for _, c := range cases {
+		probe := "$ErrorActionPreference = 'Stop'\n" +
+			windowsApprovalFieldsLine + windowsApprovalDetailLine +
+			"$s = 'COUNT=' + $fields.Count + '|'\n" +
+			"foreach ($f in $fields) { $s += [string]$f + '|' }\n" +
+			"Write-Output $s\n" +
+			"if ($detail -ne (\"line1`r`nline2`r`nline3\")) { Write-Output 'BAD-DETAIL'; exit 1 }\n" +
+			"exit 0\n"
+		cmd := exec.Command(powershell, "-NoProfile", "-NonInteractive", "-Command", probe)
+		cmd.Env = append(os.Environ(),
+			windowsApprovalFieldsEnv+"="+c.fields,
+			windowsApprovalDetailEnv+"=line1\nline2\r\nline3")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("fields %s: %v\n%s", c.fields, err, out)
+		}
+		if got := strings.TrimSpace(string(out)); got != c.want {
+			t.Errorf("fields %s: got %q, want %q", c.fields, got, c.want)
+		}
+	}
+}
