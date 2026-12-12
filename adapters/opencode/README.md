@@ -71,6 +71,15 @@ asked on every call:
   `sudo` (e.g. `sudo whoami`); `sudo: true` only makes the core collect the
   sudo password in its native masked dialog before running the command.
 
+## Approval window
+
+When a request carries `secrets` or `sudo`, the nod core opens its OS-native
+approval window — because OpenCode's own prompt shows only "Call tool nod_run" — showing the exact full command, the cwd, the secret
+names, `sudo` yes/no with a "runs as root" warning, then the masked fields and
+Run/Deny. Cancel, Deny or any failure runs nothing, and a command over the
+fixed limit (800 bytes / 20 lines) is refused before any dialog. Per-backend
+shape and limits: [core/README.md](../../core/README.md#the-approval-dialog).
+
 The tool returns only the core's redacted output, exit code and ok flag — the
 same contract as the Pi tool. The agent never sees secret values.
 

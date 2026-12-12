@@ -22,7 +22,7 @@ the full approval detail (command, cwd, secret names, sudo) followed by the mask
 - T1 [S5] spike: prototype each backend shape with throwaway scripts, record evidence in the Log — subagent — done (commit: 09acf92)
 - T2 [S1-S4,S6] Linux backends: zenity `--forms`, kdialog, pinentry, systemd-ask-password (Risk item 2: this dialog is the only approval gate for secrets/sudo) — subagent — done (commit: 784960e)
 - T3 [S1-S4,S6] macOS osascript and Windows CredUI — subagent — done — commits: 43feda9, 58b911c (review correction), 175a84b (review advisories R3-002/R3-003/R1-001)
-- T4 [S7] docs: core/README.md and the Codex, OpenCode and Claude Code adapter READMEs — subagent — pending
+- T4 [S7] docs: core/README.md and the Codex, OpenCode and Claude Code adapter READMEs — subagent — done
 - T5 manual e2e (user) in Codex, OpenCode and Claude Code: full command visible with secrets/sudo, Run/Deny, cancel runs nothing — user — pending
 - T6 [S1,S4,S6] review advisories of 784960e: R3/R4 pinentry stops at the first Deny, R1-001 sudo shown when the OS elevates — subagent — done — commits: 713a22f, 2592e86 (reap follow-up)
 
@@ -96,3 +96,4 @@ the full approval detail (command, cwd, secret names, sudo) followed by the mask
   - R1-001 (verifier A2): the multiline WinForms TextBox breaks lines only on CRLF; the detail is now normalized with `-replace '\r?\n', [Environment]::NewLine` (no backtick, so the script keeps passing the hostile-fragment test).
   - Tests: `TestWindowsApprovalScriptParsesFieldsAndCRLF` (any host, structural) and `TestWindowsApprovalFieldsAndDetailLinesRun` (build tag windows: runs the script's own two lines under powershell.exe with 1/2/3 labels and an LF/CRLF detail — exercised by the windows-latest CI job). The final JXA passes `node --check`. Full suite, gofmt and vet (linux/darwin/windows) green.
   - Not fixed (follow-ups): A3 the detail view is 220/240 px, so with a long command the sudo line and root warning start below the fold until the user scrolls; A4 `[Console]::OutputEncoding` may throw without a console → exit 1 → reported as Deny (fail closed, kept so values are never mis-encoded); A5 (pre-existing) on Windows `collect_sudo_password` alone opens no nod dialog, only UAC. Real macOS/Windows GUI runs remain unverified (T5).
+- L23 (T4, 2026-12-12): documented the full-detail dialog (S7) in `core/README.md` (new "The approval dialog" subsection: content, trigger incl. Pi, 800 B/20 lines/900 B limit and error, visible characters, cancel = deny, per-backend table, Windows no sudo field, macOS/Windows unverified; fixed outdated per-value text for osascript/Windows/known programs) and a short "Approval window" section in the Codex, OpenCode and Claude Code READMEs linking to it. Adapters/pi untouched.
