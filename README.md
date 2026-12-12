@@ -60,6 +60,39 @@ elevated commands on Windows, WSL and macOS have **not** been tested on real
 machines yet. If something fails for you, please open an issue with your OS
 version and the error.
 
+## Install
+
+> **Releases are not published yet.** The one-line installers below become
+> live with the first `core-v*` release (task T7); until then, build from
+> source as shown in [Build and install the core](#build-and-install-the-core).
+
+One line, Linux/macOS (WSL works too):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/blak0p/nod/main/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/blak0p/nod/main/install.ps1 | iex
+```
+
+The installer downloads the core binary for your OS/arch from the latest
+`core-v*` GitHub Release, verifies it against `checksums.txt` (fails on any
+mismatch), installs it to `~/.local/bin/nod` (Windows:
+`%LOCALAPPDATA%\nod\bin`, added to your user PATH) and tells you the next
+step:
+
+```sh
+nod setup
+```
+
+Pin a version with `--version X.Y.Z` (or `NOD_INSTALL_VERSION`). For offline
+or mirrored installs, set `NOD_INSTALL_BASE_URL` (release downloads) and
+`NOD_INSTALL_API_URL` (release list); `NOD_INSTALL_DIR` overrides the install
+directory.
+
 ## Build and install the core
 
 ```sh

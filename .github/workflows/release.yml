@@ -1,0 +1,74 @@
+name: release
+
+# Core binary releases (odd/tasks/distribution.md T2/S3): a tag of the form
+# core-vX.Y.Z builds nod for linux/darwin/windows x amd64/arm64 (CGO off,
+# cross-compiled from one runner), names the assets nod-<goos>-<goarch>
+# (.exe on windows), writes checksums.txt (sha256sum format) and attaches
+# everything to a GitHub Release. Nothing is published until the first
+# release is made by hand with the user's go-ahead (Log L4).
+on:
+  push:
+    tags:
+      - "core-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: core binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: hashFiles('core/go.mod') != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: build all targets
+        working-directory: core
+        shell: bash
+        env:
+          # Tag core-vX.Y.Z -> version X.Y.Z injected into main.nodVersion.
+          NOD_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$NOD_VERSION" in
+            core-v*) VERSION="${NOD_VERSION#core-v}" ;;
+            *) echo "tag $NOD_VERSION does not start with core-v" >&2; exit 1 ;;
+          esac
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            ext=""
+            [ "$GOOS" = windows ] && ext=".exe"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+              go build -trimpath -ldflags "-X main.nodVersion=${VERSION}" \
+                -o "../dist/nod-${GOOS}-${GOARCH}${ext}" ./cmd/nod
+          done
+          ls -la ../dist
+      - name: write checksums.txt
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          ls nod-* >/dev/null 2>&1 || { echo "no nod-* assets found" >&2; exit 1; }
+          sha256sum nod-* > checksums.txt
+          cat checksums.txt
+      - name: create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#core-v}"
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "nod core $version" \
+            --verify-tag \
+            dist/nod-* dist/checksums.txt
