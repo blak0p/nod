@@ -197,3 +197,33 @@ func TestUnixConfigureProcessKillsElevatedGroupAsRoot(t *testing.T) {
 		t.Fatalf("root kill argv = %q, want %q", b, want)
 	}
 }
+
+// T7 review R3/R4: when the root kill fails, the plain group kill can still
+// "succeed" against sudo alone and orphan the root command, so the failure is
+// reported (the runner turns it into "it may still be running").
+func TestUnixConfigureProcessReportsFailedRootKill(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "sudo")
+	script := "#!/bin/sh\nshift\nif [ \"$1\" = kill ]; then echo 'sudo: no askpass' >&2; exit 1; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, fake, "-A", "/bin/sh", "-c", "sleep 30")
+	report, err := AdapterFor(PlatformLinux).ConfigureProcess(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	_ = cmd.Wait()
+	if report == nil {
+		t.Fatal("a failed root kill must be reportable")
+	}
+	if kerr := report(); kerr == nil || !strings.Contains(kerr.Error(), "root kill through sudo failed") {
+		t.Fatalf("report() = %v, want the failed root kill", kerr)
+	}
+}

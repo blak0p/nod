@@ -5,6 +5,7 @@ package osadapter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,23 +51,36 @@ func (unixAdapter) ShellArgv(command string) ([]string, error) {
 // ConfigureProcess puts the command in its own process group and kills the
 // whole group on cancel, so a timeout leaves nothing behind. A failed group
 // kill surfaces through the command's own error (Cancel returns it and exec
-// wraps it), so there is no kill failure left to report: the reporter is nil.
+// wraps it).
 //
 // An elevated command (Elevate's `sudo -A ...`) shares sudo's process group
 // but runs as root: nod cannot signal it and sudo does not relay a signal sent
 // to its whole group, so a plain group kill would orphan it (T7). Its group is
 // killed as root through the same sudo -A; the askpass helper still answers,
-// so no dialog opens. Only if that fails does the plain group kill run.
+// so no dialog opens. Only if that fails does the plain group kill run; it
+// may stop sudo alone, so the reporter returns the failed root kill and the
+// runner says the command may still be running.
 func (unixAdapter) ConfigureProcess(cmd *exec.Cmd) (func() error, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Written by Cancel and read by the reporter after Wait, which waits for
+	// the cancel goroutine.
+	var rootKillErr error
 	cmd.Cancel = func() error {
 		group := cmd.Process.Pid
-		if isElevated(cmd) && killGroupAsRoot(cmd, group) == nil {
-			return nil
+		if isElevated(cmd) {
+			if rootKillErr = killGroupAsRoot(cmd, group); rootKillErr == nil {
+				return nil
+			}
 		}
 		return syscall.Kill(-group, syscall.SIGKILL)
 	}
-	return nil, nil
+	report := func() error {
+		if rootKillErr != nil {
+			return fmt.Errorf("root kill through sudo failed: %w", rootKillErr)
+		}
+		return nil
+	}
+	return report, nil
 }
 
 // isElevated reports whether cmd is the `sudo -A ...` argv Elevate built.
