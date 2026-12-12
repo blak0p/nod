@@ -105,7 +105,13 @@ func TestCLI(t *testing.T) {
 	t.Run("exec refuses a plain command", func(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "ran")
 		cmd := exec.Command(bin, "exec")
-		cmd.Stdin = strings.NewReader(`{"version":1,"command":"touch ` + marker + `"}`)
+		// Marshalled, not concatenated: a Windows path's backslashes would
+		// break hand-built JSON.
+		reqJSON, err := json.Marshal(map[string]any{"version": 1, "command": "touch " + marker})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stdin = strings.NewReader(string(reqJSON))
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
