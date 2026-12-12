@@ -4,8 +4,10 @@ package osadapter
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 )
@@ -55,15 +57,28 @@ func (unixAdapter) ConfigureProcess(cmd *exec.Cmd) (func() error, error) {
 
 // Elevate serves the unix elevation setup: the password is served through
 // the askpass helper over a private unix socket and the argv stays
-// unchanged. A request without sudo, or without a password, changes
-// nothing and never fails.
+// wrapped so the command runs as root even when its text does not start with
+// sudo: the real sudo runs the shell with -A (a sudo inside the command still
+// works through the shim, and as root it asks nothing). A request without
+// sudo, or without a password, changes nothing and never fails.
 func (unixAdapter) Elevate(ctx context.Context, sudo bool, argv []string, password string) ([]string, func(), []string, error) {
 	noop := func() {}
 	if !sudo || password == "" {
 		return argv, noop, nil, nil
 	}
 	cleanup, env, err := prepareSudo(ctx, password)
-	return argv, cleanup, env, err
+	if err != nil {
+		return argv, cleanup, env, err
+	}
+	realSudo, err := exec.LookPath("sudo")
+	if err == nil {
+		realSudo, err = filepath.Abs(realSudo)
+	}
+	if err != nil {
+		cleanup()
+		return argv, func() {}, nil, errors.New("sudo is not installed or not on PATH")
+	}
+	return append([]string{realSudo, "-A"}, argv...), cleanup, env, nil
 }
 
 // CollectsSudoPassword: unix platforms collect the sudo password through

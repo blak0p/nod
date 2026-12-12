@@ -155,10 +155,11 @@ func TestWSLRunsAsLinux(t *testing.T) {
 		t.Error("wsl must collect the sudo password through the prompt dialog")
 	}
 
-	// The sudo setup is the Linux one: argv unchanged, SUDO_ASKPASS served
-	// over a unix socket, exactly like the linux adapter.
+	// The sudo setup is the Linux one: the real sudo wraps the shell with -A
+	// and SUDO_ASKPASS is served over a unix socket, exactly like linux.
 	sudoDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(sudoDir, "sudo"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	sudoBin := filepath.Join(sudoDir, "sudo")
+	if err := os.WriteFile(sudoBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", sudoDir)
@@ -167,6 +168,7 @@ func TestWSLRunsAsLinux(t *testing.T) {
 	t.Cleanup(func() { AskpassProgram = pin })
 
 	cmdArgv := []string{"/bin/sh", "-c", "true"}
+	wantArgv := append([]string{sudoBin, "-A"}, cmdArgv...)
 	wslRunArgv, wslCleanup, wslEnv, err := wsl.Elevate(context.Background(), true, cmdArgv, testSudoPassword)
 	if err != nil {
 		t.Fatal(err)
@@ -178,8 +180,8 @@ func TestWSLRunsAsLinux(t *testing.T) {
 	}
 	linuxCleanup()
 
-	if !reflect.DeepEqual(wslRunArgv, cmdArgv) || !reflect.DeepEqual(linuxRunArgv, cmdArgv) {
-		t.Errorf("wsl runArgv = %q, linux runArgv = %q; want the argv unchanged (Linux sudo -A)", wslRunArgv, linuxRunArgv)
+	if !reflect.DeepEqual(wslRunArgv, wantArgv) || !reflect.DeepEqual(linuxRunArgv, wantArgv) {
+		t.Errorf("wsl runArgv = %q, linux runArgv = %q; want %q (Linux sudo -A wraps the shell)", wslRunArgv, linuxRunArgv, wantArgv)
 	}
 	if len(wslEnv) != len(linuxEnv) || len(wslEnv) != 2 {
 		t.Fatalf("wsl env = %q, linux env = %q; want the same two entries", wslEnv, linuxEnv)

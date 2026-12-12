@@ -64,6 +64,13 @@ func execRequest(r io.Reader) protocol.Response {
 		// Never echo the raw request: it carries secret values.
 		return protocol.Response{Version: protocol.Version, ExitCode: -1, Error: "invalid request: " + safeError(err)}
 	}
+	if !req.HasSecretOrSudo() {
+		return protocol.Response{
+			Version:  protocol.Version,
+			ExitCode: -1,
+			Error:    "nod is only for commands that need sudo or secrets; use your normal shell tool for this command",
+		}
+	}
 	return runner.Run(ctx, req)
 }
 

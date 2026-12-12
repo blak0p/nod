@@ -95,6 +95,13 @@ func (r Request) Validate() error {
 	return nil
 }
 
+// HasSecretOrSudo reports whether the request carries or collects a secret or
+// a sudo password. nod exists only for those: a plain command is refused by
+// the core so the caller uses its normal shell tool.
+func (r Request) HasSecretOrSudo() bool {
+	return len(r.Secrets) > 0 || len(r.CollectSecrets) > 0 || r.SudoPassword != "" || r.CollectSudoPassword
+}
+
 // SecretValues lists every value that must never reach the agent.
 func (r Request) SecretValues() []string {
 	values := make([]string, 0, len(r.Secrets)+1)
