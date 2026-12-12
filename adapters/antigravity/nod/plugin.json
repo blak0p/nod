@@ -1,5 +1,5 @@
 {
   "name": "nod",
   "version": "0.1.0",
-  "description": "nod_run: run shell commands with secrets injected out-of-band or through sudo, approved in a native OS dialog."
+  "description": "sudo and secrets tools: run shell commands as root or with injected secrets, approved in a native OS dialog."
 }

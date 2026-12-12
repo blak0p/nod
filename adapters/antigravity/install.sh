@@ -8,9 +8,8 @@ server="$here/../codex/src/server.js"
 [ -f "$server" ] || { echo "missing $server" >&2; exit 1; }
 server=$(cd "$(dirname "$server")" && pwd)/server.js
 dest="${AGY_PLUGINS_DIR:-$HOME/.gemini/config/plugins}/nod"
-mkdir -p "$dest/hooks"
-cp "$here/nod/plugin.json" "$here/nod/hooks.json" "$dest/"
-cp "$here/nod/hooks/pretooluse.js" "$dest/hooks/"
+mkdir -p "$dest"
+cp "$here/nod/plugin.json" "$dest/"
 node -e '
 const fs = require("fs");
 const [src, out, server] = process.argv.slice(1);
