@@ -1,0 +1,32 @@
+# split-nod-tools — two nod tools (sudo, secrets), approval only in nod's window
+
+Today every harness exposes one tool `nod_run` with a `sudo` flag and a `secrets` list, and most harnesses ask
+"Allow/Reject" before nod's own native window asks "Run/Deny" again. This feature splits nod into two tools —
+one for a command run with sudo, one for a command run with named secrets — and removes the harness-side
+prompt, because every call of either tool opens nod's native window with Run/Deny.
+
+## Specs
+
+- S1 Two tools, one server/plugin (L1, L3): every adapter exposes exactly two nod tools instead of `nod_run` — a sudo tool (arguments: the command, optional timeout) and a secrets tool (arguments: the command, the secret NAMES, optional timeout). MCP adapters (Codex, Antigravity) expose them as two tools of the one `nod` server (e.g. `sudo` and `secrets`, shown as `nod/sudo`, `nod/secrets`); plugin adapters (OpenCode, Claude Code, Pi) register them with the same `nod_` prefix (e.g. `nod_sudo`, `nod_secrets`). No combined sudo+secrets tool and no plain-command tool (L1 «nada mas»).
+- S2 Every call opens nod's window: the sudo tool always requests the sudo password, the secrets tool always requests at least one named value, so every call goes through nod's native Run/Deny window (on Pi in UI mode, Pi's own masked modal, which is the L1 dialog of native-approval-dialog). The core refuses a request that neither collects nor carries a secret or a sudo password, with an error telling the agent nod is only for sudo or secrets and to use its normal shell tool; nothing runs (L2, L4).
+- S3 The sudo tool runs the command as root (L5): the command is executed elevated even when its text does not start with `sudo`, so the window's "runs as root" is always true; a command that already starts with `sudo` still works. The dialog shows the command exactly as the agent sent it.
+- S4 No harness-side prompt (L1, L3): remove the harness approval for nod tools in every adapter — OpenCode (`ctx.permission.assert` and the forced-ask `permission.evaluate` hook), Codex (`default_tools_approval_mode = "prompt"` in the documented config and in this machine's `~/.codex/config.toml`), Claude Code (its approval/hook for nod), Antigravity (the `force_ask` PreToolUse hook), Pi (any extra confirm before its own modal) — so the only question is nod's own window. Deny/cancel in nod's window still runs nothing.
+- S5 Tests per adapter through each adapter's public seams (tool list/registration exposes exactly the two tools with their schemas; each tool builds the right core request; no harness prompt is requested), core tests for S2/S3 (refusal leaves nothing run; sudo tool elevates a command without `sudo`), and the existing gates (limit, Deny, fail-closed) still pass.
+- S6 Docs: core/README.md and every adapter README describe the two tools, that nod's window is the only approval, and remove the per-harness prompt sections; install configs (Codex config snippet, agy plugin) updated; reinstall on this machine (Codex config, agy plugin, OpenCode plugin path unchanged, Claude Code plugin reads from the repo).
+
+## Tasks
+
+- T1 [S2,S3,S5] core: refuse requests without secret/sudo; elevate the sudo command — pending (Risk item 2 + 3: approval gate and the protocol contract)
+- T2 [S1,S4,S5,S6] MCP server (Codex + Antigravity): two tools, no prompt mode, agy hook removed; READMEs — pending
+- T3 [S1,S4,S5,S6] OpenCode plugin: two tools, no permission prompt; README — pending
+- T4 [S1,S4,S5,S6] Claude Code mod: two tools, no extra approval; README — pending
+- T5 [S1,S4,S5,S6] Pi extension: two tools; README — pending
+- T6 [S6] core/README + reinstall on this machine + manual e2e (user) — pending
+
+## Log
+
+- L1 (user, verbatim, 2026-12-12): «quiero que simplemente partas en dos tools una para sudo y comando y otra para secretos nada mas y quitamos esto mira [Image #1: OpenCode "Permission required · Call tool nod_run · Tool: nod_run · Allow once / Reject"] porque si te das cuenta aqui lo volvemos a decir [Image #2: nod's native window "sudo password · Command: whoami · cwd: /home/alejandro/dev/dotfiles · secrets: none · sudo: yes · ⚠ runs as root · Contraseña · Deny / Run"] y asi es mas autonomo»
+- L2 (user, verbatim, earlier in the same decision): «digo que lo de la tool que pregunta denyo run eso es una gilipollez ya que la propia ventana de nod ya tiene deny o run»; scope answer: «Todos (Recomendada)» (all harnesses).
+- L3 (user, verbatim): «osea como un mcp que tiene sub tools pues aqui lo mismo o eso no se puede? o si no se» — yes: one MCP server with two tools; plugins register two prefixed tools.
+- L4 (user decision, verbatim choice): «nod los rechaza (Recomendada)» — nod_run only accepts requests with secrets or sudo, so nod's window with Deny/Run always appears; a plain command goes through the agent's normal shell.
+- L5 (parent decision, stated to the user, open to veto): Image #2 shows the agent sending `whoami` (no `sudo`) to the sudo path again while the window says "runs as root" (same defect as native-approval-dialog L24); with a dedicated sudo tool the command runs as root regardless, so the window is always true.
