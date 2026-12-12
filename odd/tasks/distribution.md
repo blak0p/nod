@@ -31,3 +31,4 @@ loads plugins from, a `nod update` updater with a new-version notice, and a laun
 - L2 (user choices, verbatim): installer «nod setup en el binario (Recomendada)»; npm names «nod-pi, nod-opencode… (Recomendada)»; license «MIT (Recomendada)»; updater «nod update + aviso (Recomendada)».
 - L3 (context): npm names nod-pi, nod-opencode, nod-codex, nod-claude-code, nod-antigravity free on 2026-12-12; `nod` and `nod-cli` taken. Prior plan: memory `nod/distribution-plan` (monorepo, npm from subdirectories, GitHub Releases for the core, per-package tags).
 - L4 (user, verbatim): «la publicacion de los paquetes lo ultimo para asegurarnos d etodo» — workflows and scripts are built and tested, but nothing is tagged, released or published until T7 with the user's go-ahead.
+- L5 (user, verbatim): «me tengo que ir para todo prfa» — both workers cancelled mid-run; their unverified partial work is in git stash "distribution WIP…" (not committed).
