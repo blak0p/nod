@@ -1,0 +1,32 @@
+# distribution — release nod: binaries, `nod setup` installer, published adapters, `nod update`, launch post
+
+nod today installs by hand from the repo. This feature ships it: CI-built core binaries, a one-line installer,
+a `nod setup` command that lets the user pick which agents to configure, every adapter published where its agent
+loads plugins from, a `nod update` updater with a new-version notice, and a launch post.
+
+## Specs
+
+- S1 Installer CLI to choose agents (L1 «hacer instaladores con cli para elegir agentes»; L2 «nod setup en el binario»): a `nod setup` subcommand of the core binary detects which agents are installed (Claude Code, OpenCode, Codex, Pi, Antigravity), lets the user choose which ones to configure (interactive multi-select; a non-interactive form for scripts), and installs/configures the nod adapter for each chosen agent using that agent's own install mechanism. Re-running it is safe (idempotent).
+- S2 One-line bootstrap: a `curl -fsSL …/install.sh | sh` (and a Windows PowerShell equivalent) downloads the right core binary from GitHub Releases, verifies its checksum, installs it on the user's PATH, then offers `nod setup`.
+- S3 Core binaries (memory nod/distribution-plan): CI builds `nod` for linux/darwin/windows (amd64, arm64) on a core release tag and attaches them with checksums to a GitHub Release.
+- S4 Publish each adapter (L1 «publicar cada cosa en pi el paquete en opencode el plugin el mod etc»): from the monorepo, npm packages `nod-pi`, `nod-opencode`, `nod-codex`, `nod-claude-code`, `nod-antigravity` (L2 names, unscoped) published by CI on per-package tags with provenance; Claude Code plugin/marketplace and Antigravity plugin distributed through whatever mechanism those agents load from (to research).
+- S5 Updater (L1 «un actualizador antes de lanzar versiones importante un comando o la misma cli ofrezca»; L2 «nod update + aviso»): `nod update` updates the core binary and the adapters installed by `nod setup`; nod tells the user when a newer version exists (without updating on its own). Must exist before the first public release.
+- S6 License MIT (L2) and package metadata (license, repository, files) on every published package.
+- S7 Launch post (L1 «y despues post»): after the release, a launch post; channel and wording decided by the user.
+
+## Tasks
+
+- T1 [S6] LICENSE (MIT) + package metadata on the five adapters — pending
+- T2 [S3] Release workflow: core binaries + checksums on a GitHub Release — pending
+- T3 [S2] install.sh / install.ps1 bootstrap — pending
+- T4 [S1] `nod setup`: detect agents, choose, configure each (research each agent's install command) — pending
+- T5 [S4] npm publish workflow per package; Claude Code + Antigravity distribution (research) — pending
+- T6 [S5] `nod update` + new-version notice — pending
+- T7 [S3-S6] First release (user: version, npm token secret, go-ahead to publish) — pending
+- T8 [S7] Launch post (user: channel) — pending
+
+## Log
+
+- L1 (user, verbatim, 2026-12-12): «y ahora abria que publicar hacer instaladores con cli para elegir agentes mas publicar cada cosa en pi el paquete en opencode el plugin el mod etc y despues de todo eso tambien hacer un actuaizador antes de lanzar versiones importante un comando o la misma cli ofrezca y despues post»
+- L2 (user choices, verbatim): installer «nod setup en el binario (Recomendada)»; npm names «nod-pi, nod-opencode… (Recomendada)»; license «MIT (Recomendada)»; updater «nod update + aviso (Recomendada)».
+- L3 (context): npm names nod-pi, nod-opencode, nod-codex, nod-claude-code, nod-antigravity free on 2026-12-12; `nod` and `nod-cli` taken. Prior plan: memory `nod/distribution-plan` (monorepo, npm from subdirectories, GitHub Releases for the core, per-package tags).
