@@ -29,7 +29,7 @@ prompt, because every call of either tool opens nod's native window with Run/Den
   - pi: README says unsafe-char/secret-name checks run before spawn in every mode, but the TUI path only runs them in RPC mode; pre-aborted RPC signal path lost its test; NO_UI_MESSAGE names the removed `nod_run`.
   - claude-code: no test proves each registered tool.call hook routes to its own handler.
   - codex: restore the readOnlyHint safety comment (the dead spread is fixed in 9dd8c36).
-  - core (T1 verify): refusal precedes Validate, so malformed plain requests lose their specific error.
+  - DONE: core (T1 verify): refusal precedes Validate — Validate now runs first in cmd/nod execRequest.
 
 ## Log
 

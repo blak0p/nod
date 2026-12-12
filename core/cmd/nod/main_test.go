@@ -123,6 +123,29 @@ func TestCLI(t *testing.T) {
 		}
 	})
 
+	// T8 (T1 verify finding): a malformed plain request keeps its specific
+	// validation error instead of the generic refusal; nothing runs.
+	t.Run("exec reports validation errors before the plain-command refusal", func(t *testing.T) {
+		for _, tc := range []struct{ req, want string }{
+			{`{"version":2,"command":"echo hi"}`, "unsupported protocol version 2 (this nod speaks 1)"},
+			{`{"version":1,"command":"   "}`, "command is empty"},
+		} {
+			cmd := exec.Command(bin, "exec")
+			cmd.Stdin = strings.NewReader(tc.req)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var res protocol.Response
+			if err := json.Unmarshal(out, &res); err != nil {
+				t.Fatalf("bad json %q: %v", out, err)
+			}
+			if res.OK || res.ExitCode != -1 || res.Error != tc.want {
+				t.Errorf("%s: got %s, want error %q", tc.req, out, tc.want)
+			}
+		}
+	})
+
 	t.Run("exec sudo uses askpass once and redacts the password", func(t *testing.T) {
 		skipOnWindows(t, "sudo -A with SUDO_ASKPASS over a Unix socket and a /bin/sh fake sudo")
 		fakeDir := t.TempDir()
