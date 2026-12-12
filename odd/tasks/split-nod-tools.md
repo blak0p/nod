@@ -28,7 +28,7 @@ prompt, because every call of either tool opens nod's native window with Run/Den
   - DONE (worker): codex, opencode, claude-code: tool parsers silently ignore undeclared args (`secrets` on the sudo tool runs without the secret; `sudo:true` on the secrets tool runs unelevated). Reject unknown keys + tests. → now `invalid input: unexpected argument(s): <keys>`, nothing runs; OpenCode undeclared `cwd` removed (no legitimate supplier); codex dead spread fixed; codex real-core test runs behind a fake sudo. codex 23/23, opencode 27/27, claude-code 59/59.
   - pi: README says unsafe-char/secret-name checks run before spawn in every mode, but the TUI path only runs them in RPC mode; pre-aborted RPC signal path lost its test; NO_UI_MESSAGE names the removed `nod_run`.
   - claude-code: no test proves each registered tool.call hook routes to its own handler.
-  - codex: dead no-op spread in the invalid-input test; restore the readOnlyHint safety comment.
+  - codex: restore the readOnlyHint safety comment (the dead spread is fixed in 9dd8c36).
   - core (T1 verify): refusal precedes Validate, so malformed plain requests lose their specific error.
 
 ## Log
@@ -42,3 +42,4 @@ prompt, because every call of either tool opens nod's native window with Run/Den
 - L8 (user, verbatim): «no hace falta en cada agente ya qeu usan el mismo core con que lo prurebes tu sobra»
 - L9 (user): first consent for the 15add38 review was skipped by mistake (thought it was the in-flight T8 worker change); user: «a entoces si» — review relaunched: approved review-61d236b513bbf6ba; advisory R3/R4 (silent fallback when the root kill fails) fixed: the kill reporter now returns the failed root kill so the runner says "it may still be running".
 - L10 (user, verbatim): «loi que te digo paso antes y reinicie el pc sabes pero habia 9 gigas ocupados por sudo eso te lo aseguro» — root cause found in the journal: since T1 every sudo request elevates through the system sudo, and core tests without a fake sudo ran /usr/bin/sudo with fake passwords (712 runs at 11:42, failed attempts, askpass recursing into the test binary); with cached credentials a test command really ran as root (15:19). Fix: package-wide fake sudo via TestMain in core/runner and core/cmd/nod; the adapter tests that spawn the real core get the same guard (T8 worker). faillock clean.
+- L11: 9dd8c36 (undeclared args) approved, review-b9b8c089a139ebd8; advisory: codex real-core test still needs a human to press Run in nod's window.
