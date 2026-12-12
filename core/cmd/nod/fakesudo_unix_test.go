@@ -30,7 +30,17 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	fakeSudoDir = dir
-	os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// Checked here, not only in a test, so a filtered `go test -run` run is
+	// guarded too.
+	if path, err := exec.LookPath("sudo"); err != nil || !strings.HasPrefix(path, dir+string(os.PathSeparator)) {
+		fmt.Fprintf(os.Stderr, "sudo resolves to %q (%v), want the package fake in %s\n", path, err, dir)
+		os.RemoveAll(dir)
+		os.Exit(1)
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
