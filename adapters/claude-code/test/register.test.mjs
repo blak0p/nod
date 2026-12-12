@@ -37,7 +37,7 @@ import {
 // New constants are referenced via the namespace so a missing export fails
 // individual tests instead of the whole file at link time.
 import * as mod from "../nod/hooks/register.js";
-const { CORE_MAX_TIMEOUT_SECONDS, RUN_TIMEOUT_GRACE_MS } = mod;
+const { CORE_MAX_TIMEOUT_SECONDS, RUN_TIMEOUT_GRACE_MS, CORE_APPROVAL_TIMEOUT_MS } = mod;
 
 const VERSION_STDOUT = JSON.stringify({ nod: "0.1.0", protocol: 1 });
 const OK_EXEC = JSON.stringify({
@@ -314,8 +314,8 @@ test("nod_secrets builds a secrets request: command + collect_secrets, never col
 test("buildRequest omits empty optional fields and never adds value fields", () => {
   assert.deepEqual(buildRequest({ command: "echo hi" }), { version: 1, command: "echo hi" });
   assert.deepEqual(
-    buildRequest({ command: "whoami", sudo: true, timeoutSeconds: 595 }),
-    { version: 1, command: "whoami", collect_sudo_password: true, timeout_seconds: 595 },
+    buildRequest({ command: "whoami", sudo: true, timeoutSeconds: CORE_MAX_TIMEOUT_SECONDS }),
+    { version: 1, command: "whoami", collect_sudo_password: true, timeout_seconds: CORE_MAX_TIMEOUT_SECONDS },
   );
   assert.deepEqual(
     buildRequest({ command: "echo $A", secretNames: ["A"], timeoutSeconds: 5 }),
@@ -355,16 +355,30 @@ test("the handlers never touch $.ui — a fake without ui still runs", async () 
 // ---------------------------------------------------------------------------
 // S5 — timeout handling: default cap, explicit clamp, grace margin, notes
 
+test("the core approval-window limit is exported and fits the 10-min cap with the cap arithmetic", () => {
+  // The core's approval dialog waits on its own fixed limit (promptTimeout in
+  // core/runner/runner.go, 5 minutes) BEFORE the request's timeout_seconds
+  // starts counting, so one core call can last up to dialog + command.
+  assert.equal(CORE_APPROVAL_TIMEOUT_MS, 300_000);
+  assert.equal(RUN_TIMEOUT_GRACE_MS, 5_000);
+  // Cap = 10 min - approval window - grace margin, in whole seconds.
+  assert.equal(
+    CORE_MAX_TIMEOUT_SECONDS,
+    (MAX_RUN_TIMEOUT_MS - CORE_APPROVAL_TIMEOUT_MS - RUN_TIMEOUT_GRACE_MS) / 1000,
+  );
+  assert.equal(CORE_MAX_TIMEOUT_SECONDS, 295);
+});
+
 test("run timeout defaults to the 10-minute cap and clamps explicit timeouts", async () => {
   // No timeout_seconds: the native dialogs wait inside the core, so the
   // $.process.run timeout must NOT be the 30 s default. The core timeout is
-  // capped below the 10-min max so the adapter can keep a grace margin.
+  // capped below the 10-min max so the dialog + command + grace fit.
   const { calls } = await expectRuns(handleNodSudo, SUDO_INPUT);
   assert.equal(calls.run[1].init.timeoutMs, MAX_RUN_TIMEOUT_MS);
   assert.equal(
     JSON.parse(calls.run[1].init.stdin).timeout_seconds,
     CORE_MAX_TIMEOUT_SECONDS,
-    "core timeout is explicit and capped so it fires before the adapter kill",
+    "the default core timeout is the cap: dialog (up to 300 s) + command (295 s) + grace fill the 10-min cap exactly",
   );
 
   // Explicit timeout above the cap is clamped for both the request and the run.
@@ -372,10 +386,15 @@ test("run timeout defaults to the 10-minute cap and clamps explicit timeouts", a
   assert.equal(calls2.run[1].init.timeoutMs, MAX_RUN_TIMEOUT_MS);
   assert.equal(JSON.parse(calls2.run[1].init.stdin).timeout_seconds, CORE_MAX_TIMEOUT_SECONDS);
 
-  // Explicit small timeout keeps the grace margin over the core timeout.
+  // Explicit small timeout: the run timeout covers the approval window too —
+  // dialog (up to 300 s) + command (5 s) + grace margin.
   const { calls: calls3 } = await expectRuns(handleNodSudo, { ...SUDO_INPUT, timeout_seconds: 5 });
   assert.equal(JSON.parse(calls3.run[1].init.stdin).timeout_seconds, 5);
-  assert.equal(calls3.run[1].init.timeoutMs, 5000 + RUN_TIMEOUT_GRACE_MS);
+  assert.equal(
+    calls3.run[1].init.timeoutMs,
+    5000 + CORE_APPROVAL_TIMEOUT_MS + RUN_TIMEOUT_GRACE_MS,
+    "the run timeout covers the approval window, not just the command",
+  );
 });
 
 test("the adapter run timeout always exceeds the core timeout by the grace margin, within the 10-min cap", async () => {
@@ -389,17 +408,26 @@ test("the adapter run timeout always exceeds the core timeout by the grace margi
       Math.max(Math.floor(requested ?? DEFAULT_TIMEOUT_SECONDS), 1),
       CORE_MAX_TIMEOUT_SECONDS,
     );
-    const expectedMs = Math.min(expectedCore * 1000 + RUN_TIMEOUT_GRACE_MS, MAX_RUN_TIMEOUT_MS);
+    const expectedMs = Math.min(
+      expectedCore * 1000 + CORE_APPROVAL_TIMEOUT_MS + RUN_TIMEOUT_GRACE_MS,
+      MAX_RUN_TIMEOUT_MS,
+    );
     assert.equal(request.timeout_seconds, expectedCore, `requested ${requested}`);
     assert.equal(calls.run[1].init.timeoutMs, expectedMs, `requested ${requested}`);
-    // Consistency: the core always gets its full timeout plus as much grace as
-    // the 10-min cap allows, and the adapter never kills before the core's own
-    // deadline (killing `nod exec` would orphan the command's process group).
+    // Consistency: the run timeout always covers the core's full worst case —
+    // approval dialog (up to CORE_APPROVAL_TIMEOUT_MS) + command timeout + as
+    // much grace as the 10-min cap allows — so the adapter never kills before
+    // the core's own deadline (killing `nod exec` would orphan the command's
+    // process group).
     assert.ok(
       calls.run[1].init.timeoutMs >=
-        request.timeout_seconds * 1000 +
-          Math.min(RUN_TIMEOUT_GRACE_MS, MAX_RUN_TIMEOUT_MS - request.timeout_seconds * 1000),
-      `requested ${requested}: grace preserved`,
+        Math.min(
+          request.timeout_seconds * 1000 +
+            CORE_APPROVAL_TIMEOUT_MS +
+            RUN_TIMEOUT_GRACE_MS,
+          MAX_RUN_TIMEOUT_MS,
+        ),
+      `requested ${requested}: dialog + command + grace covered within the cap`,
     );
     assert.ok(calls.run[1].init.timeoutMs <= MAX_RUN_TIMEOUT_MS);
   }
@@ -701,8 +729,10 @@ test("a fractional timeout_seconds is floored and the result says so", async () 
 });
 
 test("a whole timeout within the cap carries no note", async () => {
-  const { res } = await expectRuns(handleNodSudo, { ...SUDO_INPUT, timeout_seconds: 120 });
+  const { res, calls } = await expectRuns(handleNodSudo, { ...SUDO_INPUT, timeout_seconds: 120 });
   assert.equal(res.note, undefined);
+  // 120 s command + the 300 s approval window + grace, within the 10-min cap.
+  assert.equal(calls.run[1].init.timeoutMs, 120_000 + CORE_APPROVAL_TIMEOUT_MS + RUN_TIMEOUT_GRACE_MS);
 });
 
 // ---------------------------------------------------------------------------

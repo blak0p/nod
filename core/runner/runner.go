@@ -24,6 +24,10 @@ const MaxOutputBytes = 64 * 1024
 // survives into the returned tail.
 const maxCaptureBytes = 4 * 1024 * 1024
 
+// promptTimeout is how long the approval dialog waits for an answer before
+// it is cancelled and nothing runs.
+var promptTimeout = 5 * time.Minute
+
 // Run validates req, collects any values the request asked the core to
 // obtain through the prompt program, runs the command through the platform's
 // shell and returns the outcome with every secret value redacted. Invalid
@@ -50,14 +54,19 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	if timeout == 0 {
 		timeout = protocol.DefaultTimeoutSeconds
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	defer cancel()
 
+	// The approval dialog waits for the human on its own fixed limit; the
+	// request's timeout bounds only the command and starts after Run.
 	adapter := osadapter.Current()
-	collected, sudoPassword, err := collectRequested(ctx, req, adapter)
+	promptCtx, cancelPrompt := context.WithTimeout(ctx, promptTimeout)
+	collected, sudoPassword, err := collectRequested(promptCtx, req, adapter)
+	cancelPrompt()
 	if err != nil {
 		return fail(err.Error(), "", false)
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
 	for _, value := range collected {
 		values = append(values, value)
 	}

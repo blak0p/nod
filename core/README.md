@@ -39,7 +39,7 @@ Request (stdin):
 | `sudo_password` | no | Handed to `sudo` through an askpass helper, never on argv |
 | `collect_secrets` | no | Secret NAMES the core collects itself through the configured prompt program (see below); same rules as `secrets`, and a name may not also appear in `secrets` |
 | `collect_sudo_password` | no | The core collects the sudo password through the prompt program; may not be combined with `sudo_password` |
-| `timeout_seconds` | no | Defaults to 600; covers the prompts and the command; the whole process tree is killed on timeout |
+| `timeout_seconds` | no | Defaults to 600; bounds only the command and starts after Run (the approval dialog waits up to 5 minutes on its own limit); the whole process tree is killed on timeout |
 
 At least one of `secrets`, `collect_secrets`, `sudo_password` or
 `collect_sudo_password` is required: nod exists only for sudo and secrets. A

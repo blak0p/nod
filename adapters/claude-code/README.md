@@ -97,16 +97,18 @@ Two tools, each with the arguments its job needs (S1):
 
 - `nod_sudo` (`mcp__nod__nod_sudo`) — runs the command as root:
   - `command` — the shell command
-  - `timeout_seconds` — optional run timeout (minimum 1 s; default 600 s,
-    effective cap 595 s)
+  - `timeout_seconds` — optional command timeout (minimum 1 s; default and
+    effective cap 295 s — the approval dialog's up-to-5-min window is not
+    counted in it)
 
 - `nod_secrets` (`mcp__nod__nod_secrets`) — runs the command with named secrets
   injected:
   - `command` — the shell command; reference secrets as `$NAME`
   - `secrets` — array of secret **names** (at least one; values are asked in
     the native dialog)
-  - `timeout_seconds` — optional run timeout (minimum 1 s; default 600 s,
-    effective cap 595 s)
+  - `timeout_seconds` — optional command timeout (minimum 1 s; default and
+    effective cap 295 s — the approval dialog's up-to-5-min window is not
+    counted in it)
 
 Never ask Claude to paste a secret value into the chat; the tool input is
 persisted in the session transcript and model-visible.
@@ -214,24 +216,29 @@ mod never receives one — only the NAMES and flags it sent.
 
 ## Limits
 
-- **10-minute cap per run.** `$.process.run` (the only stdin path on the
-  supported Claude Code versions; `$.process.open` needs 2.1.336+) defaults to a
-  30 s timeout and caps at 10 min. Because the native secret/sudo dialogs wait
-  inside the core process, the mod uses the 10-minute cap as its default run
-  timeout, never 30 s. A timeout returns a clear `ok: false` result saying the
-  run timed out and may have partially run; the core also enforces
-  `timeout_seconds` (covering the prompts) and kills the whole process group.
-  Commands longer than 10 minutes are not supported through this adapter.
+- **10-minute cap per run; approval window up to 5 min, commands up to 295 s.**
+  `$.process.run` (the only stdin path on the supported Claude Code versions;
+  `$.process.open` needs 2.1.336+) defaults to a 30 s timeout and caps at
+  10 min. The core's approval dialog waits on its own fixed limit of up to
+  5 minutes (it is NOT counted in `timeout_seconds`), and the request's
+  `timeout_seconds` bounds only the command, starting after Run — so one core
+  call can last dialog + command. Because both wait inside the core process,
+  the mod's run timeout covers the approval window plus the command, never
+  30 s; commands longer than 295 s are not supported through this adapter.
+  A timeout returns a clear `ok: false` result saying the run timed out and may
+  have partially run; the core also enforces its own deadlines and kills the
+  whole process group.
 - **Timeout consistency and grace margin.** `timeout_seconds` below 1 s is
   rejected before anything runs (nothing is spawned). The request always carries
-  an explicit core timeout — the core's own 600 s default is never relied on —
-  capped at 595 s, and the adapter's `$.process.run` timeout is the core timeout
-  plus a 5 s grace margin, within the 10-min cap. The core therefore always
-  reaches its own deadline first and reports the timeout cleanly; the adapter
-  never kills `nod exec` mid-run, which would orphan the command's process
-  group.
+  an explicit core timeout — the core's own default is never relied on — capped
+  at 295 s, and the adapter's `$.process.run` timeout is the command timeout
+  plus the core's 5-minute approval window plus a 5 s grace margin, within the
+  10-min cap (295 s + 300 s + 5 s fill the cap exactly). The core therefore
+  always reaches its own deadline first and reports the timeout cleanly; the
+  adapter never kills `nod exec` mid-run, which would orphan the command's
+  process group.
 - **Clamped/floored timeouts are reported, never silent.** When an explicit
-  `timeout_seconds` is clamped (above the 595 s cap) or floored (fractional),
+  `timeout_seconds` is clamped (above the 295 s cap) or floored (fractional),
   the tool result carries a `note` saying so — it never echoes the command, the
   requested value, or any secret name.
 - **The core's response wins over the process exit code.** The adapter parses

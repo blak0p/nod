@@ -20,12 +20,15 @@
 // Process API: $.process.run with one-shot stdin, verified on 2.1.318 (L5c);
 // $.process.open (2.1.336+) is not needed. $.process.run defaults to a 30 s
 // timeout and caps at 10 min (S5): the native dialogs wait INSIDE the core
-// process, so the run timeout defaults to the 10-minute cap, never 30 s, and
-// a timeout yields a clear ok:false result. The adapter always keeps a grace
-// margin over the core's own timeout (core capped at 595 s, adapter allows
-// core + 5 s within the 10-min max), so the core times out cleanly and reports
-// instead of being killed — killing `nod exec` would orphan the command's
-// process group.
+// process, so the run timeout must cover the approval window plus the command,
+// never the 30 s default, and a timeout yields a clear ok:false result. The
+// core's approval dialog waits on its own fixed limit (5 min, promptTimeout in
+// core/runner/runner.go) and the request's timeout_seconds bounds ONLY the
+// command, starting after Run — so one core call can last dialog + command.
+// The adapter's run timeout is core command timeout + approval limit + a grace
+// margin (capped at 10 min), and the core timeout it sends is capped at 295 s,
+// so the core times out cleanly and reports instead of being killed — killing
+// `nod exec` would orphan the command's process group.
 //
 // Input hardening (T6, advisory R1-001): commands containing terminal control
 // characters or invisible/bidi Unicode are rejected before anything is
@@ -67,8 +70,8 @@ export const SECRETS_TOOL_DESCRIPTION =
 export const PROTOCOL_VERSION = 1;
 
 // $.process.run: default 30 s, max 10 min (S5). The core enforces
-// timeout_seconds itself (covering the native dialogs); the adapter clamps to
-// what $.process.run allows.
+// timeout_seconds itself for the command; the approval dialog runs on its own
+// fixed limit outside it. The adapter clamps to what $.process.run allows.
 export const DEFAULT_TIMEOUT_SECONDS = 600;
 export const MAX_RUN_TIMEOUT_MS = 600_000;
 // Grace margin: the adapter's $.process.run timeout is always the core timeout
@@ -76,9 +79,14 @@ export const MAX_RUN_TIMEOUT_MS = 600_000;
 // deadline first and reports the timeout cleanly. Killing `nod exec` mid-run
 // would orphan the command's process group.
 export const RUN_TIMEOUT_GRACE_MS = 5_000;
-// The core timeout is capped below the 10-min max so the grace margin fits.
+// The core's approval dialog waits on its own fixed limit before the request's
+// timeout_seconds starts counting (promptTimeout in core/runner/runner.go:
+// 5 * time.Minute). Mirrored here so the run timeout covers dialog + command.
+export const CORE_APPROVAL_TIMEOUT_MS = 300_000;
+// The core command timeout is capped so dialog + command + grace fit the
+// 10-min max: (600000 - 300000 - 5000) / 1000 = 295 s.
 export const CORE_MAX_TIMEOUT_SECONDS =
-  DEFAULT_TIMEOUT_SECONDS - RUN_TIMEOUT_GRACE_MS / 1000; // 595
+  (MAX_RUN_TIMEOUT_MS - CORE_APPROVAL_TIMEOUT_MS - RUN_TIMEOUT_GRACE_MS) / 1000; // 295
 const VERSION_CHECK_TIMEOUT_MS = 10_000;
 
 export const CORE_NOT_FOUND_MESSAGE =
@@ -363,7 +371,7 @@ export const SUDO_INPUT_SCHEMA = {
     },
     timeout_seconds: {
       type: "number",
-      description: `Run timeout in seconds (minimum 1), covering the native prompt and the command (default ${DEFAULT_TIMEOUT_SECONDS}; effective cap ${CORE_MAX_TIMEOUT_SECONDS} so the core reports its own timeout before the adapter stops the run).`,
+      description: `Run timeout in seconds (minimum 1), covering the command only — the native approval prompt waits on its own fixed limit of up to 5 minutes before this starts (default ${CORE_MAX_TIMEOUT_SECONDS}; effective cap ${CORE_MAX_TIMEOUT_SECONDS} so the core reports its own timeout before the adapter stops the run).`,
     },
   },
   required: ["command"],
@@ -386,7 +394,7 @@ export const SECRETS_INPUT_SCHEMA = {
     },
     timeout_seconds: {
       type: "number",
-      description: `Run timeout in seconds (minimum 1), covering the native prompt and the command (default ${DEFAULT_TIMEOUT_SECONDS}; effective cap ${CORE_MAX_TIMEOUT_SECONDS} so the core reports its own timeout before the adapter stops the run).`,
+      description: `Run timeout in seconds (minimum 1), covering the command only — the native approval prompt waits on its own fixed limit of up to 5 minutes before this starts (default ${CORE_MAX_TIMEOUT_SECONDS}; effective cap ${CORE_MAX_TIMEOUT_SECONDS} so the core reports its own timeout before the adapter stops the run).`,
     },
   },
   required: ["command", "secrets"],
@@ -540,9 +548,11 @@ function timeoutClampNote(requested) {
 
 /**
  * Effective core timeout, always explicit: the request never relies on the
- * core's own 600 s default, because the adapter's run timeout must stay above
- * the core deadline (grace margin) within the 10-min $.process.run cap.
- * Clamped to [1, CORE_MAX_TIMEOUT_SECONDS] seconds.
+ * core's own default, because the adapter's run timeout must stay above the
+ * core deadline (approval window + grace margin) within the 10-min
+ * $.process.run cap. Clamped to [1, CORE_MAX_TIMEOUT_SECONDS] seconds; with no
+ * request the default is that cap (the agent's commands get the full command
+ * budget the 10-min cap allows alongside the 5-min dialog).
  */
 export function resolveTimeoutSeconds(requested) {
   const seconds = requested !== undefined ? Math.floor(requested) : DEFAULT_TIMEOUT_SECONDS;
@@ -550,14 +560,18 @@ export function resolveTimeoutSeconds(requested) {
 }
 
 /**
- * $.process.run timeout: the core timeout plus the grace margin, capped at the
- * 10-minute max. Never the 30 s default, because the native secret/sudo
- * dialogs wait inside the core process (S5); always above the core's own
- * deadline so the core times out cleanly and reports instead of being killed
- * (a kill would orphan the command's process group).
+ * $.process.run timeout: the core command timeout plus the core's fixed
+ * approval-dialog limit plus the grace margin, capped at the 10-minute max.
+ * Never the 30 s default, because the native secret/sudo dialogs wait inside
+ * the core process BEFORE timeout_seconds starts counting (S5); always above
+ * the core's own worst-case deadline so the core times out cleanly and reports
+ * instead of being killed (a kill would orphan the command's process group).
  */
 function runTimeoutMs(coreTimeoutSeconds) {
-  return Math.min(coreTimeoutSeconds * 1000 + RUN_TIMEOUT_GRACE_MS, MAX_RUN_TIMEOUT_MS);
+  return Math.min(
+    coreTimeoutSeconds * 1000 + CORE_APPROVAL_TIMEOUT_MS + RUN_TIMEOUT_GRACE_MS,
+    MAX_RUN_TIMEOUT_MS,
+  );
 }
 
 /** NOD_BIN when the host exposes it, else null (guarded: mods may not see process). */
@@ -665,7 +679,7 @@ async function runNodHandler(kind, $, e, deps = {}) {
     }
 
     // The request's core timeout and the adapter's run timeout are always
-    // consistent: adapter = core + grace, within the 10-min cap.
+    // consistent: adapter = dialog + core + grace, within the 10-min cap.
     const coreTimeoutSeconds = resolveTimeoutSeconds(timeoutSeconds);
     const request = buildRequest({ command, secretNames, sudo, timeoutSeconds: coreTimeoutSeconds });
     const timeoutMs = runTimeoutMs(coreTimeoutSeconds);
