@@ -28,6 +28,7 @@ agent ◀── ok / exit code / redacted output
 | `adapters/claude-code/` | Claude Code mod (`nod_run` tool, approval in the chat with Deny first; secrets and the sudo password collected by the core in a native dialog) |
 | `adapters/opencode/` | OpenCode 2.x plugin (`nod_run` tool, approval through OpenCode's permission prompt on every call — "always" saves nothing; secrets and the sudo password collected by the core in a native dialog) |
 | `adapters/codex/` | Codex CLI MCP server (`nod_run` tool, approval through Codex's own tool prompt on every call in `prompt` mode, Allow/Cancel only, nothing remembered; values and the sudo password collected by the core in a native dialog) |
+| `adapters/antigravity/` | Antigravity (`agy`) plugin: the Codex MCP server (`nod_run` tool) plus a `PreToolUse` hook that forces Antigravity to ask on every call; values and the sudo password collected by the core in a native dialog |
 | `odd/tasks/` | Feature specifications and task tracking |
 
 ## Supported platforms
@@ -78,5 +79,6 @@ See [core/README.md](core/README.md) for the protocol,
 [adapters/claude-code/README.md](adapters/claude-code/README.md) for the
 Claude Code adapter and
 [adapters/opencode/README.md](adapters/opencode/README.md) for the OpenCode
-adapter and [adapters/codex/README.md](adapters/codex/README.md) for the Codex
-adapter.
+adapter, [adapters/codex/README.md](adapters/codex/README.md) for the Codex
+adapter and [adapters/antigravity/README.md](adapters/antigravity/README.md) for
+the Antigravity plugin.
