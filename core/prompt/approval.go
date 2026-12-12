@@ -95,10 +95,21 @@ func (a Approval) fields() []string {
 //   - systemd-ask-password: the terminal fallback — the detail printed in
 //     the prompt text, one prompt per value; an empty value (EOF/SIGINT exit
 //     0 with no value, L9) is a deny.
+//   - osascript (macOS): ONE JXA NSAlert window — the constant script runs
+//     with -l JavaScript -e, the detail and the field labels travel as argv
+//     items read in run(argv), Run prints a JSON array of the values and
+//     exits 0; Deny/cancel exits non-zero with no output. The parse is
+//     strict: malformed output, a wrong value count or a non-zero exit fail
+//     closed with no values.
+//   - PowerShell programs (powershell.exe / pwsh, Windows): ONE WinForms
+//     window — the fixed script from the osadapter runs with -NoProfile
+//     -NonInteractive (-STA for Windows PowerShell), the detail and the JSON
+//     field labels travel as environment data, never inside the script
+//     source; Run prints a UTF-8 JSON array and exits 0, otherwise the
+//     process exits non-zero with no output. Same strict parse.
 //
-// Any other program — the generic contract, osascript on macOS, the Windows
-// credential dialog — keeps the per-value collection it had (T3 upgrades
-// those platforms to the full-detail shape).
+// Any other program — the generic contract — keeps the per-value collection
+// it had.
 func CollectApproval(ctx context.Context, ap Approval) (map[string]string, string, error) {
 	fields := ap.fields()
 	if len(fields) == 0 {
@@ -123,11 +134,28 @@ func CollectApproval(ctx context.Context, ap Approval) (map[string]string, strin
 		return collectApprovalKdialog(ctx, program, ap, fields[0])
 	case base == "systemd-ask-password":
 		return collectApprovalSequential(ctx, ap, fields)
+	case base == "osascript":
+		return collectApprovalOsaScript(ctx, program, ap, fields)
+	case isPowerShellProgram(base):
+		return collectApprovalWindows(ctx, program, ap, fields)
 	default:
-		// The generic contract and the platforms T3 has not upgraded yet:
-		// one prompt per value, the detail as the prompt text.
+		// The generic contract: one prompt per value, the detail as the
+		// prompt text.
 		return collectApprovalSequential(ctx, ap, fields)
 	}
+}
+
+// isPowerShellProgram reports whether the resolved program is a PowerShell
+// program: the same set the Windows dialog builders accept
+// (osadapter.WindowsApprovalArgv). The check is on the base name the switch
+// already computed, so an absolute path (Windows backslashes included) is
+// matched by its last element.
+func isPowerShellProgram(base string) bool {
+	switch strings.ToLower(base) {
+	case "pwsh", "pwsh.exe", "powershell", "powershell.exe":
+		return true
+	}
+	return false
 }
 
 // CheckCommandLimit refuses a command the approval dialog cannot show fully,
