@@ -420,7 +420,7 @@ func TestSetupFailingAgentKeepsOthers(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("a failing agent must exit non-zero, got 0:\n%s", stdout)
 	}
-	wantLine(t, stdout, "failed", "failing agent result")
+	wantLine(t, stdout, "claude-code: failed: ", "failing agent result")
 	if got := agentLog(t, logDir, "opencode"); !strings.Contains(got, "plugin add nod-opencode") {
 		t.Errorf("opencode not configured after claude failed: %q", got)
 	}

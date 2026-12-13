@@ -301,6 +301,9 @@ func spin(out io.Writer, name, label string, work func()) {
 // resultLine renders one agent's outcome; styled only after the picker.
 func resultLine(styled bool, name, status, detail string) string {
 	if !styled {
+		if status == "failed" {
+			return fmt.Sprintf("%s: failed: %s", name, detail) // scripts match "failed:"
+		}
 		if detail != "" {
 			return fmt.Sprintf("%s: %s (%s)", name, status, detail)
 		}
