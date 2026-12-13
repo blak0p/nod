@@ -38,6 +38,7 @@ func main() {
 	case "exec":
 		writeJSON(execRequest(os.Stdin))
 	case "setup":
+		setup.AdapterVersion = nodVersion // adapters ship with the core's version
 		os.Exit(setup.Run(os.Args[2:], os.Environ(), os.Stdin, os.Stdout, os.Stderr))
 	case "askpass": // internal: SUDO_ASKPASS helper spawned by sudo
 		os.Exit(askpass(os.Args[2:]))

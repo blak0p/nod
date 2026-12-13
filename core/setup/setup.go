@@ -33,6 +33,15 @@ const Usage = "usage: nod setup [--agents a,b | --all-detected] [--dry-run]\n" +
 	"  up/k down/j move, space toggle, a all, enter install, q quit.\n" +
 	"Claude Code and Antigravity are installed from a nod checkout: set NOD_REPO to it.\n"
 
+// AdapterVersion is the adapter release setup installs. Core and adapters are
+// released together under one version, so main sets it to the core's own
+// version; every npm install is pinned to it, never "latest" (a hijacked or
+// compromised publish must not reach users on their next start).
+var AdapterVersion = "0.1.0"
+
+// pkg returns name pinned to AdapterVersion ("nod-codex@0.1.0").
+func pkg(name string) string { return name + "@" + AdapterVersion }
+
 // agent is one supported agent: its setup name and the CLI that proves it is installed.
 type agent struct {
 	name string
@@ -383,17 +392,17 @@ func (e env) claudeCode() (bool, error) {
 
 func (e env) opencode() (bool, error) {
 	if e.dryRun {
-		e.plan("opencode", "run: opencode plugin add nod-opencode")
+		e.plan("opencode", "run: opencode plugin add %s", pkg("nod-opencode"))
 		return false, nil
 	}
 	list, err := e.run("opencode", "plugin", "list")
 	if err != nil {
 		return false, err
 	}
-	if hasWord(list, "nod-opencode") {
+	if hasPackage(list, "nod-opencode") {
 		return false, nil
 	}
-	if _, err := e.run("opencode", "plugin", "add", "nod-opencode"); err != nil {
+	if _, err := e.run("opencode", "plugin", "add", pkg("nod-opencode")); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -404,17 +413,17 @@ func (e env) opencode() (bool, error) {
 func (e env) piPackage(name, cli string, prefix ...string) (bool, error) {
 	args := func(a ...string) []string { return append(append([]string{}, prefix...), a...) }
 	if e.dryRun {
-		e.plan(name, "run: %s %s", cli, strings.Join(args("install", "npm:nod-pi"), " "))
+		e.plan(name, "run: %s %s", cli, strings.Join(args("install", "npm:"+pkg("nod-pi")), " "))
 		return false, nil
 	}
 	list, err := e.run(cli, args("list")...)
 	if err != nil {
 		return false, err
 	}
-	if hasWord(list, "npm:nod-pi") {
+	if hasPackage(list, "npm:nod-pi") {
 		return false, nil
 	}
-	if _, err := e.run(cli, args("install", "npm:nod-pi")...); err != nil {
+	if _, err := e.run(cli, args("install", "npm:"+pkg("nod-pi"))...); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -423,7 +432,7 @@ func (e env) piPackage(name, cli string, prefix ...string) (bool, error) {
 func (e env) codex() (bool, error) {
 	config := filepath.Join(e.get("HOME"), ".codex", "config.toml")
 	if e.dryRun {
-		e.plan("codex", "run: codex mcp add nod -- npx -y nod-codex")
+		e.plan("codex", "run: codex mcp add nod -- npx -y %s", pkg("nod-codex"))
 		e.plan("codex", "add to [mcp_servers.nod] in %s: %s", config, settingKeys())
 		return false, nil
 	}
@@ -433,7 +442,7 @@ func (e env) codex() (bool, error) {
 	}
 	changed := false
 	if _, _, found := tomlTable(string(data), "mcp_servers", "nod"); !found {
-		if _, err := e.run("codex", "mcp", "add", "nod", "--", "npx", "-y", "nod-codex"); err != nil {
+		if _, err := e.run("codex", "mcp", "add", "nod", "--", "npx", "-y", pkg("nod-codex")); err != nil {
 			return false, err
 		}
 		changed = true
@@ -544,7 +553,7 @@ func addCodexSettings(doc string) string {
 		if doc != "" {
 			b.WriteString(nl)
 		}
-		b.WriteString("[mcp_servers.nod]" + nl + `command = "npx"` + nl + `args = ["-y", "nod-codex"]` + nl)
+		b.WriteString("[mcp_servers.nod]" + nl + `command = "npx"` + nl + `args = ["-y", "` + pkg("nod-codex") + `"]` + nl)
 		for _, set := range codexSettings {
 			fmt.Fprintf(&b, "%s = %s%s", set.name, set.value, nl)
 		}
@@ -615,6 +624,17 @@ func hasTomlKey(body, key string) bool {
 	for _, line := range strings.Split(body, "\n") {
 		k, _, ok := strings.Cut(line, "=")
 		if ok && strings.TrimSpace(k) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPackage reports whether a package list shows name, at any version
+// (upgrading an older pin is `nod update`'s job, not setup's).
+func hasPackage(out, name string) bool {
+	for _, f := range strings.Fields(out) {
+		if f == name || strings.HasPrefix(f, name+"@") {
 			return true
 		}
 	}

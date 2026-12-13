@@ -262,10 +262,10 @@ func TestSetupDryRunChangesNothing(t *testing.T) {
 		}
 	}
 	// The dry run still names the exact commands/edits.
-	wantLine(t, stdout, "pi install npm:nod-pi", "dry-run commands")
-	wantLine(t, stdout, "gentle-shell -- install npm:nod-pi", "dry-run commands")
-	wantLine(t, stdout, "opencode plugin add nod-opencode", "dry-run commands")
-	wantLine(t, stdout, "codex mcp add nod -- npx -y nod-codex", "dry-run commands")
+	wantLine(t, stdout, "pi install npm:nod-pi@0.1.0", "dry-run commands")
+	wantLine(t, stdout, "gentle-shell -- install npm:nod-pi@0.1.0", "dry-run commands")
+	wantLine(t, stdout, "opencode plugin add nod-opencode@0.1.0", "dry-run commands")
+	wantLine(t, stdout, "codex mcp add nod -- npx -y nod-codex@0.1.0", "dry-run commands")
 	wantLine(t, stdout, "marketplace add", "dry-run commands")
 	wantLine(t, stdout, "plugin install nod@nod-local", "dry-run commands")
 	wantLine(t, stdout, ".gemini/config/plugins/nod", "dry-run commands")
@@ -280,19 +280,19 @@ func TestSetupConfiguresEachAgent(t *testing.T) {
 
 	// Pi: the published npm package.
 	// Gentle Shell: the same package, through the Pi it wraps.
-	if got := agentLog(t, logDir, "gentle-shell"); got != "-- list\n-- install npm:nod-pi\n" {
+	if got := agentLog(t, logDir, "gentle-shell"); got != "-- list\n-- install npm:nod-pi@0.1.0\n" {
 		t.Errorf("gentle-shell log = %q", got)
 	}
-	if got := agentLog(t, logDir, "pi"); got != "list\ninstall npm:nod-pi\n" {
+	if got := agentLog(t, logDir, "pi"); got != "list\ninstall npm:nod-pi@0.1.0\n" {
 		t.Errorf("pi log = %q", got)
 	}
 	// OpenCode: listed first, then added by its own CLI.
-	if got := agentLog(t, logDir, "opencode"); got != "plugin list\nplugin add nod-opencode\n" {
+	if got := agentLog(t, logDir, "opencode"); got != "plugin list\nplugin add nod-opencode@0.1.0\n" {
 		t.Errorf("opencode log = %q", got)
 	}
 	// Codex: registered through its CLI, then the required settings in
 	// ~/.codex/config.toml (the CLI writes only the command line, R1-001).
-	if got := agentLog(t, logDir, "codex"); got != "mcp add nod -- npx -y nod-codex\n" {
+	if got := agentLog(t, logDir, "codex"); got != "mcp add nod -- npx -y nod-codex@0.1.0\n" {
 		t.Errorf("codex log = %q", got)
 	}
 	config, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
@@ -302,7 +302,7 @@ func TestSetupConfiguresEachAgent(t *testing.T) {
 	cfg := string(config)
 	wantLine(t, cfg, `[mcp_servers.nod]`, "codex config")
 	wantLine(t, cfg, `command = "npx"`, "codex config")
-	wantLine(t, cfg, `args = ["-y", "nod-codex"]`, "codex config")
+	wantLine(t, cfg, `args = ["-y", "nod-codex@0.1.0"]`, "codex config")
 	wantLine(t, cfg, `default_tools_approval_mode = "approve"`, "codex config")
 	wantLine(t, cfg, `tool_timeout_sec = 900`, "codex config")
 	for _, v := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"} {
@@ -421,7 +421,7 @@ func TestSetupFailingAgentKeepsOthers(t *testing.T) {
 		t.Fatalf("a failing agent must exit non-zero, got 0:\n%s", stdout)
 	}
 	wantLine(t, stdout, "claude-code: failed: ", "failing agent result")
-	if got := agentLog(t, logDir, "opencode"); !strings.Contains(got, "plugin add nod-opencode") {
+	if got := agentLog(t, logDir, "opencode"); !strings.Contains(got, "plugin add nod-opencode@0.1.0") {
 		t.Errorf("opencode not configured after claude failed: %q", got)
 	}
 }
@@ -661,5 +661,23 @@ func TestCodexConfigSymlinkIsUpdatedAtItsTarget(t *testing.T) {
 	data, _ := os.ReadFile(target)
 	if !strings.Contains(string(data), "[mcp_servers.nod]") {
 		t.Errorf("target not updated: %q", data)
+	}
+}
+
+func TestNpmInstallsArePinnedToTheCoreVersion(t *testing.T) {
+	old := AdapterVersion
+	AdapterVersion = "9.9.9"
+	defer func() { AdapterVersion = old }()
+	env, _, _, _, _ := setupEnv(t, "opencode", "codex", "pi", "gentle-shell")
+	code, stdout, _ := runSetup([]string{"--all-detected", "--dry-run"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	for _, want := range []string{"nod-opencode@9.9.9", "nod-codex@9.9.9", "pi install npm:nod-pi@9.9.9", "gentle-shell -- install npm:nod-pi@9.9.9"} {
+		wantLine(t, stdout, want, "pinned commands")
+	}
+	// An installed nod package at any version counts as present.
+	if !hasPackage("  npm:nod-pi@0.1.0\n", "npm:nod-pi") || !hasPackage("-  1.0.0  nod-opencode\n", "nod-opencode") || hasPackage("nod-opencodex@1", "nod-opencode") {
+		t.Error("hasPackage")
 	}
 }
