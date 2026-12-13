@@ -151,7 +151,9 @@ jobs:
             name=$(node -p 'require("./'"$pkg"'/package.json").name')
             # A re-run after a partial failure skips what is already out
             # (an npm version can never be republished), so it converges.
-            if [ "$(npm view "$name@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
+            # Ask anonymously: setup-node's .npmrc carries a placeholder token
+            # the registry may answer with 401, which would hide the version.
+            if [ "$(NPM_CONFIG_USERCONFIG=/dev/null npm view "$name@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
               echo "$name@$VERSION is already published; skipping"
               continue
             fi
