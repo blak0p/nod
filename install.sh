@@ -38,10 +38,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Accept "X.Y.Z" or "core-vX.Y.Z"; normalize to the tag form.
+# Accept "X.Y.Z", "vX.Y.Z" or "core-vX.Y.Z"; normalize to the tag form.
 case "$VERSION" in
     core-v*) ;;
-    v*) VERSION="core-${VERSION#v}" ;;
+    v*) VERSION="core-v${VERSION#v}" ;;
     *) [ -n "$VERSION" ] && VERSION="core-v$VERSION" ;;
 esac
 

@@ -111,6 +111,9 @@ func (e env) run(cli string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = e.vars
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// A grandchild (npm, npx) can outlive the killed CLI and hold the pipes;
+	// stop waiting for them shortly after the timeout.
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("%s %s: no answer after %s", cli, strings.Join(args, " "), cliTimeout)
@@ -205,6 +208,7 @@ func Run(args []string, vars []string, stdin io.Reader, stdout, stderr io.Writer
 			fmt.Fprintf(stdout, "%s: failed: %v\n", a.name, err)
 			code = 1
 		case e.dryRun:
+			// configure already printed this agent's plan.
 		case changed:
 			fmt.Fprintf(stdout, "%s: configured\n", a.name)
 		default:
@@ -463,6 +467,11 @@ func (e env) codex() (bool, error) {
 // same directory, so an interruption never leaves a truncated file. An
 // existing file keeps its mode; a new one gets mode.
 func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	// A symlinked config (dotfiles managers) is updated at its target, so
+	// the link survives.
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

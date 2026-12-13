@@ -116,6 +116,18 @@ grep -qi "checksum mismatch" "$ERR" || fail "installer did not report a checksum
 [ ! -e "$HOME_BAD/.local/bin/nod" ] || fail "installer installed nod despite a checksum mismatch"
 pass "checksum mismatch: non-zero exit, clear error, nothing installed"
 
+# --- test 5: every accepted --version form reaches the same tag ----------------
+for form in v9.9.9 core-v9.9.9; do
+    HOME_V="$WORK/home-$form"
+    mkdir -p "$HOME_V"
+    if ! env HOME="$HOME_V" NOD_INSTALL_BASE_URL="$BASE_URL" \
+            sh "$INSTALL_SH" --version "$form" >"$WORK/$form.out" 2>&1; then
+        fail "--version $form failed: $(cat "$WORK/$form.out")"
+    fi
+    [ -x "$HOME_V/.local/bin/nod" ] || fail "--version $form installed nothing"
+done
+pass "version forms: 9.9.9, v9.9.9 and core-v9.9.9 all install core-v9.9.9"
+
 # --- test 4: latest core-v* resolution through the API -----------------------
 HOME_API="$WORK/home-api"
 mkdir -p "$HOME_API"

@@ -580,3 +580,32 @@ func mustGetwd(t *testing.T) string {
 	}
 	return wd
 }
+
+func TestCodexConfigSymlinkIsUpdatedAtItsTarget(t *testing.T) {
+	env, home, _, _, _ := setupEnv(t, "codex")
+	dotfiles := filepath.Join(t.TempDir(), "dotfiles")
+	if err := os.MkdirAll(dotfiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dotfiles, "config.toml")
+	if err := os.WriteFile(target, []byte("model = \"o3\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, ".codex", "config.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := runSetup([]string{"--agents", "codex"}, env, ""); code != 0 {
+		t.Fatalf("exit = %d\n%s%s", code, stdout, stderr)
+	}
+	if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the symlink was replaced: %v %v", st, err)
+	}
+	data, _ := os.ReadFile(target)
+	if !strings.Contains(string(data), "[mcp_servers.nod]") {
+		t.Errorf("target not updated: %q", data)
+	}
+}

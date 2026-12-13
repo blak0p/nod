@@ -5,7 +5,7 @@ name: release
 # cross-compiled from one runner), names the assets nod-<goos>-<goarch>
 # (.exe on windows), writes checksums.txt (sha256sum format) and attaches
 # everything to a GitHub Release. Nothing is published until the first
-# release is made by hand with the user's go-ahead (Log L4).
+# release is made by hand, after the maintainer decides to publish.
 on:
   push:
     tags:
