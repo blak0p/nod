@@ -19,12 +19,16 @@ test("no PreToolUse hook is shipped: nod's native window is the only approval (S
   assert.ok(!existsSync(path.join(root, "nod/hooks")));
 });
 
-test("mcp_config.json template starts the codex adapter server", () => {
+test("mcp_config.json template runs the published nod-codex pinned by a version placeholder", () => {
   const c = json("nod/mcp_config.json");
   const s = c.mcpServers.nod;
-  assert.equal(s.command, "node");
-  assert.equal(s.args.length, 1);
-  assert.ok(s.args[0].includes("__NOD_CODEX_SERVER__"));
-  assert.ok(existsSync(path.join(root, "../codex/src/server.js")));
+  assert.equal(s.command, "npx");
+  assert.deepEqual(s.args, ["-y", "nod-codex@__NOD_VERSION__"]);
   assert.ok(existsSync(path.join(root, "install.sh")));
+});
+
+test("the published files do not depend on the monorepo", () => {
+  const files = json("package.json").files;
+  assert.deepEqual(files.sort(), ["install.sh", "nod"]);
+  assert.ok(!readFileSync(path.join(root, "nod/mcp_config.json"), "utf8").includes("codex/src"));
 });

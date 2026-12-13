@@ -5,7 +5,9 @@
 package setup
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,7 +33,8 @@ const Usage = "usage: nod setup [--agents a,b | --all-detected] [--dry-run]\n" +
 	"  --dry-run       print what would run or change, change nothing\n" +
 	"Without --agents or --all-detected, setup opens a picker (needs a terminal):\n" +
 	"  up/k down/j move, space toggle, a all, enter install, q quit.\n" +
-	"Claude Code and Antigravity are installed from a nod checkout: set NOD_REPO to it.\n"
+	"Claude Code and Antigravity install from the release (pinned to this nod's version);\n" +
+	"set NOD_REPO to a nod checkout to install them from it instead (development).\n"
 
 // AdapterVersion is the adapter release setup installs. Core and adapters are
 // released together under one version, so main sets it to the core's own
@@ -356,15 +359,25 @@ func (e env) repo() (string, error) {
 	return filepath.Abs(r)
 }
 
+// claudeCode installs the Claude Code plugin. With NOD_REPO it uses the
+// checkout's local marketplace (nod-local, development); otherwise the
+// marketplace `nod` published in the repository root, added at the release tag
+// so the relative plugin source resolves to this version's files.
 func (e env) claudeCode() (bool, error) {
-	repo, err := e.repo()
-	if err != nil {
-		return false, err
+	market := "blak0p/nod#core-v" + AdapterVersion
+	name := "nod"
+	if e.get("NOD_REPO") != "" {
+		repo, err := e.repo()
+		if err != nil {
+			return false, err
+		}
+		market = filepath.Join(repo, "adapters", "claude-code")
+		name = "nod-local"
 	}
-	market := filepath.Join(repo, "adapters", "claude-code")
+	id := "nod@" + name
 	if e.dryRun {
 		e.plan("claude-code", "run: claude plugin marketplace add %s", market)
-		e.plan("claude-code", "run: claude plugin install nod@nod-local")
+		e.plan("claude-code", "run: claude plugin install %s", id)
 		return false, nil
 	}
 	changed := false
@@ -372,7 +385,7 @@ func (e env) claudeCode() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !hasWord(list, "nod-local") {
+	if !hasWord(list, name) {
 		if _, err := e.run("claude", "plugin", "marketplace", "add", market); err != nil {
 			return false, err
 		}
@@ -381,8 +394,8 @@ func (e env) claudeCode() (bool, error) {
 	if list, err = e.run("claude", "plugin", "list"); err != nil {
 		return changed, err
 	}
-	if !hasWord(list, "nod@nod-local") {
-		if _, err := e.run("claude", "plugin", "install", "nod@nod-local"); err != nil {
+	if !hasWord(list, id) {
+		if _, err := e.run("claude", "plugin", "install", id); err != nil {
 			return changed, err
 		}
 		changed = true
@@ -651,30 +664,125 @@ func hasWord(out, word string) bool {
 	return false
 }
 
-func (e env) antigravity() (bool, error) {
+// agyPlugin returns the contents of the plugin's two files for this install:
+// from the NOD_REPO checkout (mcp server = the checkout's codex server.js), or
+// from the published nod-antigravity@AdapterVersion tarball (mcp server =
+// npx nod-codex@AdapterVersion).
+func (e env) agyPlugin() (plugin, mcp []byte, err error) {
+	if e.get("NOD_REPO") == "" {
+		return e.agyFromRelease()
+	}
 	repo, err := e.repo()
 	if err != nil {
-		return false, err
+		return nil, nil, err
 	}
+	src := filepath.Join(repo, "adapters", "antigravity", "nod")
+	server := filepath.Join(repo, "adapters", "codex", "src", "server.js")
+	if _, err := os.Stat(server); err != nil {
+		return nil, nil, fmt.Errorf("missing %s", server)
+	}
+	if plugin, err = os.ReadFile(filepath.Join(src, "plugin.json")); err != nil {
+		return nil, nil, err
+	}
+	tmpl, err := os.ReadFile(filepath.Join(src, "mcp_config.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	mcp, err = renderAgyMCP(tmpl, server)
+	return plugin, mcp, err
+}
+
+// maxPluginFile bounds one file read out of the downloaded tarball.
+const maxPluginFile = 1 << 20
+
+// agyFromRelease downloads nod-antigravity@AdapterVersion with npm into a
+// fresh temp dir and reads its two plugin files in memory (no tar binary, no
+// extraction to disk, so nothing in the archive can choose a path).
+func (e env) agyFromRelease() (plugin, mcp []byte, err error) {
+	if _, ok := e.lookPath("npm"); !ok {
+		return nil, nil, errSkipped{"npm not found on PATH: needed to download " + pkg("nod-antigravity") + " (or set NOD_REPO to a nod checkout)"}
+	}
+	dir, err := os.MkdirTemp("", "nod-agy-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(dir)
+	if _, err := e.run("npm", "pack", pkg("nod-antigravity"), "--pack-destination", dir); err != nil {
+		return nil, nil, err
+	}
+	tgzs, _ := filepath.Glob(filepath.Join(dir, "*.tgz"))
+	if len(tgzs) != 1 {
+		return nil, nil, fmt.Errorf("npm pack %s: expected one .tgz, found %d", pkg("nod-antigravity"), len(tgzs))
+	}
+	files, err := readTarball(tgzs[0], "package/nod/plugin.json", "package/nod/mcp_config.json")
+	if err != nil {
+		return nil, nil, err
+	}
+	mcp, err = renderAgyMCPRelease(files["package/nod/mcp_config.json"], AdapterVersion)
+	return files["package/nod/plugin.json"], mcp, err
+}
+
+// readTarball returns the named regular files of a .tgz.
+func readTarball(path string, names ...string) (map[string][]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v", filepath.Base(path), err)
+	}
+	defer gz.Close()
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	got := map[string][]byte{}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %v", filepath.Base(path), err)
+		}
+		if !want[h.Name] || h.Typeflag != tar.TypeReg {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, maxPluginFile+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > maxPluginFile {
+			return nil, fmt.Errorf("%s: %s is too large", filepath.Base(path), h.Name)
+		}
+		got[h.Name] = data
+	}
+	for _, n := range names {
+		if _, ok := got[n]; !ok {
+			return nil, fmt.Errorf("%s: missing %s", filepath.Base(path), n)
+		}
+	}
+	return got, nil
+}
+
+func (e env) antigravity() (bool, error) {
 	dest := e.get("AGY_PLUGINS_DIR")
 	if dest == "" {
 		dest = filepath.Join(e.get("HOME"), ".gemini", "config", "plugins")
 	}
 	dest = filepath.Join(dest, "nod")
 	if e.dryRun {
-		e.plan("antigravity", "write plugin.json and mcp_config.json to %s", dest)
+		if e.get("NOD_REPO") == "" {
+			e.plan("antigravity", "run: npm pack %s, then write plugin.json and mcp_config.json (nod-codex@%s) to %s", pkg("nod-antigravity"), AdapterVersion, dest)
+		} else {
+			e.plan("antigravity", "write plugin.json and mcp_config.json to %s", dest)
+		}
 		return false, nil
 	}
-	src := filepath.Join(repo, "adapters", "antigravity", "nod")
-	server := filepath.Join(repo, "adapters", "codex", "src", "server.js")
-	if _, err := os.Stat(server); err != nil {
-		return false, fmt.Errorf("missing %s", server)
-	}
-	plugin, err := os.ReadFile(filepath.Join(src, "plugin.json"))
-	if err != nil {
-		return false, err
-	}
-	mcp, err := renderAgyMCP(filepath.Join(src, "mcp_config.json"), server)
+	plugin, mcp, err := e.agyPlugin()
 	if err != nil {
 		return false, err
 	}
@@ -705,23 +813,39 @@ func (e env) antigravity() (bool, error) {
 	return changed, nil
 }
 
-// renderAgyMCP fills the codex server path into the plugin's mcp_config.json,
-// as adapters/antigravity/install.sh does.
-func renderAgyMCP(path, server string) ([]byte, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+// renderAgyMCP fills the codex server path into the plugin's mcp_config.json
+// template (command node), as adapters/antigravity/install.sh does.
+func renderAgyMCP(data []byte, server string) ([]byte, error) {
+	return editAgyMCP(data, func(nod map[string]any) {
+		nod["command"] = "node"
+		nod["args"] = []string{server}
+	})
+}
+
+// renderAgyMCPRelease pins the published template's nod-codex@__NOD_VERSION__
+// to version.
+func renderAgyMCPRelease(data []byte, version string) ([]byte, error) {
+	return editAgyMCP(data, func(nod map[string]any) {
+		args, _ := nod["args"].([]any)
+		for i, a := range args {
+			if s, ok := a.(string); ok {
+				args[i] = strings.ReplaceAll(s, "__NOD_VERSION__", version)
+			}
+		}
+	})
+}
+
+func editAgyMCP(data []byte, edit func(nod map[string]any)) ([]byte, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("%s: %v", path, err)
+		return nil, fmt.Errorf("mcp_config.json: %v", err)
 	}
 	servers, _ := cfg["mcpServers"].(map[string]any)
 	nod, _ := servers["nod"].(map[string]any)
 	if nod == nil {
-		return nil, fmt.Errorf("%s: no mcpServers.nod", path)
+		return nil, fmt.Errorf("mcp_config.json: no mcpServers.nod")
 	}
-	nod["args"] = []string{server}
+	edit(nod)
 	out, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return nil, err

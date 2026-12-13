@@ -41,6 +41,16 @@ refuses to run anything unless `nod version` reports protocol 1.
 
 ## Install the mod
 
+Published install (what `nod setup` runs, no checkout): the repository root
+holds the marketplace `nod` (`.claude-plugin/marketplace.json`), whose plugin
+source is the relative path `./adapters/claude-code/nod`. Adding it at a tag
+pins the plugin to that release:
+
+```sh
+claude plugin marketplace add blak0p/nod#core-v0.1.0
+claude plugin install nod@nod
+```
+
 Option 1 — one session only, no install:
 
 ```bash

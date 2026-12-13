@@ -1,8 +1,11 @@
 package setup
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -98,7 +101,7 @@ func fakeRepo(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(agy, "plugin.json"), []byte(`{"name":"nod"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	mcp := `{"mcpServers":{"nod":{"command":"node","args":["__NOD_CODEX_SERVER__"]}}}`
+	mcp := `{"mcpServers":{"nod":{"command":"npx","args":["-y","nod-codex@__NOD_VERSION__"]}}}`
 	if err := os.WriteFile(filepath.Join(agy, "mcp_config.json"), []byte(mcp), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -679,5 +682,208 @@ func TestNpmInstallsArePinnedToTheCoreVersion(t *testing.T) {
 	// An installed nod package at any version counts as present.
 	if !hasPackage("  npm:@blak0p/nod-pi@0.1.0\n", "npm:@blak0p/nod-pi") || !hasPackage("-  1.0.0  nod-opencode\n", "nod-opencode") || hasPackage("nod-opencodex@1", "nod-opencode") {
 		t.Error("hasPackage")
+	}
+}
+
+// releaseEnv is setupEnv without NOD_REPO: setup must install from the release.
+func releaseEnv(t *testing.T, agents ...string) (env []string, home, binDir, logDir string) {
+	t.Helper()
+	env, home, binDir, _, logDir = setupEnv(t, agents...)
+	return env[:len(env)-1], home, binDir, logDir
+}
+
+// agyTarball builds a nod-antigravity npm tarball as `npm pack` makes it.
+func agyTarball(t *testing.T, mcp string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, f := range []struct{ name, body string }{
+		{"package/package.json", `{"name":"nod-antigravity"}`},
+		{"package/install.sh", "#!/bin/sh\n"},
+		{"package/nod/plugin.json", `{"name":"nod","version":"0.1.0"}`},
+		{"package/nod/mcp_config.json", mcp},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(f.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// fakeNpm installs a fake npm whose `pack <spec> --pack-destination <dir>`
+// copies tgz into <dir> and logs its argv to <logDir>/npm.log. A <logDir>/npm.exit
+// file makes it fail. Shell builtins cannot copy binary data, so the host's cp
+// is linked next to it.
+func fakeNpm(t *testing.T, binDir, logDir string, tgz []byte) {
+	t.Helper()
+	cp, err := exec.LookPath("cp")
+	if err != nil {
+		t.Skip("no cp on the host")
+	}
+	if err := os.Symlink(cp, filepath.Join(binDir, "cp")); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(logDir, "pack.tgz")
+	if err := os.WriteFile(src, tgz, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> " + shQuote(filepath.Join(logDir, "npm.log")) + "\n" +
+		"[ \"$1\" = pack ] && [ \"$3\" = --pack-destination ] || exit 2\n" +
+		"[ -f " + shQuote(filepath.Join(logDir, "npm.exit")) + " ] && exit 1\n" +
+		"cp " + shQuote(src) + " \"$4/nod-antigravity-pack.tgz\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "npm"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const publishedMCP = `{"mcpServers":{"nod":{"command":"npx","args":["-y","nod-codex@__NOD_VERSION__"]}}}`
+
+func TestSetupFromReleaseClaudeCode(t *testing.T) {
+	env, _, _, logDir := releaseEnv(t, "claude")
+	code, stdout, stderr := runSetup([]string{"--agents", "claude-code"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d\n%s\n%s", code, stdout, stderr)
+	}
+	want := "plugin marketplace list\nplugin marketplace add blak0p/nod#core-v0.1.0\nplugin list\nplugin install nod@nod\n"
+	if got := agentLog(t, logDir, "claude"); got != want {
+		t.Errorf("claude log = %q, want %q", got, want)
+	}
+	wantLine(t, stdout, "configured", "result")
+
+	// Idempotent: already added and installed -> only the two list calls.
+	if err := os.WriteFile(filepath.Join(logDir, "claude.out"), []byte("  ❯ nod\n  ❯ nod@nod\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	truncateAgentLog(t, logDir, "claude")
+	code, stdout, _ = runSetup([]string{"--agents", "claude-code"}, env, "")
+	if code != 0 {
+		t.Fatalf("rerun exit = %d", code)
+	}
+	if got := agentLog(t, logDir, "claude"); got != "plugin marketplace list\nplugin list\n" {
+		t.Errorf("rerun claude log = %q", got)
+	}
+	wantLine(t, stdout, "already configured", "rerun result")
+}
+
+func TestSetupFromReleaseClaudeCodeDryRun(t *testing.T) {
+	env, _, _, logDir := releaseEnv(t, "claude")
+	code, stdout, _ := runSetup([]string{"--agents", "claude-code", "--dry-run"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	wantLine(t, stdout, "marketplace add blak0p/nod#core-v0.1.0", "dry run")
+	wantLine(t, stdout, "plugin install nod@nod", "dry run")
+	if got := agentLog(t, logDir, "claude"); got != "" {
+		t.Errorf("dry run ran claude: %q", got)
+	}
+}
+
+func TestSetupFromReleaseAntigravity(t *testing.T) {
+	old := AdapterVersion
+	AdapterVersion = "4.5.6"
+	defer func() { AdapterVersion = old }()
+	env, home, binDir, logDir := releaseEnv(t, "agy")
+	fakeNpm(t, binDir, logDir, agyTarball(t, publishedMCP))
+	dest := filepath.Join(home, ".gemini", "config", "plugins", "nod")
+	// A stale hook from an older install goes.
+	if err := os.MkdirAll(filepath.Join(dest, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "hooks.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := runSetup([]string{"--agents", "antigravity"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d\n%s\n%s", code, stdout, stderr)
+	}
+	log := agentLog(t, logDir, "npm")
+	if !strings.HasPrefix(log, "pack nod-antigravity@4.5.6 --pack-destination ") {
+		t.Errorf("npm log = %q", log)
+	}
+	mcp, err := os.ReadFile(filepath.Join(dest, "mcp_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine(t, string(mcp), `"command": "npx"`, "mcp_config")
+	wantLine(t, string(mcp), `"nod-codex@4.5.6"`, "mcp_config")
+	if strings.Contains(string(mcp), "__NOD_VERSION__") {
+		t.Error("placeholder left in mcp_config.json")
+	}
+	if p, err := os.ReadFile(filepath.Join(dest, "plugin.json")); err != nil || !strings.Contains(string(p), `"nod"`) {
+		t.Errorf("plugin.json = %q, %v", p, err)
+	}
+	for _, stale := range []string{"hooks.json", "hooks"} {
+		if _, err := os.Lstat(filepath.Join(dest, stale)); err == nil {
+			t.Errorf("stale %s survived", stale)
+		}
+	}
+	wantLine(t, stdout, "configured", "result")
+
+	// Idempotent.
+	code, stdout, _ = runSetup([]string{"--agents", "antigravity"}, env, "")
+	if code != 0 {
+		t.Fatalf("rerun exit = %d", code)
+	}
+	wantLine(t, stdout, "already configured", "rerun result")
+	// The temp download dir is gone.
+	for _, line := range strings.Split(agentLog(t, logDir, "npm"), "\n") {
+		if _, dir, ok := strings.Cut(line, "--pack-destination "); ok {
+			if _, err := os.Stat(dir); err == nil {
+				t.Errorf("download dir %s left behind", dir)
+			}
+		}
+	}
+}
+
+func TestSetupFromReleaseAntigravityNeedsNpm(t *testing.T) {
+	env, home, _, _ := releaseEnv(t, "agy")
+	code, stdout, stderr := runSetup([]string{"--agents", "antigravity"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d\n%s\n%s", code, stdout, stderr)
+	}
+	wantLine(t, stdout, "skipped", "result")
+	wantLine(t, stdout, "npm not found on PATH", "reason")
+	if _, err := os.Stat(filepath.Join(home, ".gemini")); err == nil {
+		t.Error("wrote plugin files without npm")
+	}
+}
+
+func TestSetupFromReleaseAntigravityNpmFails(t *testing.T) {
+	env, home, binDir, logDir := releaseEnv(t, "agy")
+	fakeNpm(t, binDir, logDir, agyTarball(t, publishedMCP))
+	if err := os.WriteFile(filepath.Join(logDir, "npm.exit"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, _ := runSetup([]string{"--agents", "antigravity"}, env, "")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1\n%s", code, stdout)
+	}
+	wantLine(t, stdout, "failed", "result")
+	if _, err := os.Stat(filepath.Join(home, ".gemini")); err == nil {
+		t.Error("wrote plugin files after a failed download")
+	}
+}
+
+func TestSetupFromReleaseAntigravityDryRun(t *testing.T) {
+	env, home, _, _ := releaseEnv(t, "agy")
+	code, stdout, _ := runSetup([]string{"--agents", "antigravity", "--dry-run"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	wantLine(t, stdout, "npm pack nod-antigravity@0.1.0", "dry run")
+	if _, err := os.Stat(filepath.Join(home, ".gemini")); err == nil {
+		t.Error("dry run wrote files")
 	}
 }

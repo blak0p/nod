@@ -98,20 +98,22 @@ For scripts: `nod setup --agents codex,claude-code` or
 
 | Agent | What `nod setup` does |
 |-------|-----------------------|
-| Claude Code | `claude plugin marketplace add <repo>/adapters/claude-code`, then `claude plugin install nod@nod-local` |
+| Claude Code | `claude plugin marketplace add blak0p/nod#core-v<version>` (the marketplace `nod` in this repo's `.claude-plugin/`, pinned to the release tag), then `claude plugin install nod@nod` |
 | OpenCode | `opencode plugin add nod-opencode@<version>` |
 | Codex | `codex mcp add nod -- npx -y nod-codex@<version>`, then adds the required settings to `[mcp_servers.nod]` in `~/.codex/config.toml` |
 | Pi | `pi install npm:@blak0p/nod-pi@<version>` |
 | Gentle Shell | `gentle-shell -- install npm:@blak0p/nod-pi@<version>` (the same Pi package, in Gentle Shell's own home) |
-| Antigravity | writes the plugin to `~/.gemini/config/plugins/nod/` |
+| Antigravity | `npm pack nod-antigravity@<version>`, then writes the plugin (MCP server `npx -y nod-codex@<version>`) to `~/.gemini/config/plugins/nod/`; needs `npm` on `PATH` |
 
 Every npm install is pinned to `<version>`, the version of the `nod` binary
 running setup (core and adapters are released together), never to `latest`.
 
-Until the adapters are published (task T5/T7), Claude Code and Antigravity
-install from a nod checkout (`NOD_REPO=/path/to/nod nod setup`; without it
-they are skipped), and the npm-based installs fail because the packages do not
-exist yet.
+Neither Claude Code nor Antigravity needs a nod checkout: both install from
+what a release publishes, pinned to `<version>`. For development, set
+`NOD_REPO=/path/to/nod` and setup installs those two from the checkout instead
+(Claude Code through the local marketplace `nod-local`, Antigravity with the
+checkout's Codex server). Releases are not published yet, so every install here
+fails until the first `core-v` tag.
 
 Pin a version with `--version X.Y.Z` (or `NOD_INSTALL_VERSION`). For offline
 or mirrored installs, set `NOD_INSTALL_BASE_URL` (release downloads) and

@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, mkdirSync, writeFileSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const INSTALL = fileURLToPath(new URL("../install.sh", import.meta.url));
@@ -21,9 +21,10 @@ test("install.sh writes the plugin with the absolute Codex server path and no ho
     assert.ok(!existsSync(join(dest, "hooks")));
     const cfg = JSON.parse(readFileSync(join(dest, "mcp_config.json"), "utf8"));
     const [server] = cfg.mcpServers.nod.args;
+    assert.equal(cfg.mcpServers.nod.command, "node");
     assert.ok(server.startsWith("/") && server.endsWith("/codex/src/server.js"), server);
     assert.ok(existsSync(server), server);
-    assert.ok(!JSON.stringify(cfg).includes("__NOD_CODEX_SERVER__"));
+    assert.ok(!JSON.stringify(cfg).includes("__NOD_VERSION__"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -57,7 +58,27 @@ test("install.sh removes a stale hooks.json and hooks/ left by an older install 
     const cfg = JSON.parse(readFileSync(join(dest, "mcp_config.json"), "utf8"));
     const [server] = cfg.mcpServers.nod.args;
     assert.ok(server.startsWith("/") && server.endsWith("/codex/src/server.js"), server);
-    assert.ok(!JSON.stringify(cfg).includes("__NOD_CODEX_SERVER__"));
+    assert.ok(!JSON.stringify(cfg).includes("__NOD_VERSION__"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The published package has no ../codex: install.sh must still work from it,
+// running nod-codex pinned to the plugin's own version.
+test("install.sh from the published package (no monorepo) pins npx nod-codex to the plugin version", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nod-agy-pkg-"));
+  try {
+    const pkg = join(dir, "package");
+    mkdirSync(pkg);
+    cpSync(join(dirname(INSTALL), "nod"), join(pkg, "nod"), { recursive: true });
+    cpSync(INSTALL, join(pkg, "install.sh"));
+    const plugins = join(dir, "plugins");
+    execFileSync("sh", [join(pkg, "install.sh")], { env: { ...process.env, AGY_PLUGINS_DIR: plugins } });
+    const version = JSON.parse(readFileSync(join(plugins, "nod", "plugin.json"), "utf8")).version;
+    const cfg = JSON.parse(readFileSync(join(plugins, "nod", "mcp_config.json"), "utf8"));
+    assert.equal(cfg.mcpServers.nod.command, "npx");
+    assert.deepEqual(cfg.mcpServers.nod.args, ["-y", `nod-codex@${version}`]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
