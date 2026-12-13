@@ -148,12 +148,16 @@ else is rejected). `.github/workflows/release.yml` then runs, all at the same
 `X.Y.Z`:
 
 1. `version guard`: validates the tag and hands the version to the other jobs.
-2. `core binaries`: builds `nod` for six targets and creates the GitHub Release.
+2. `core binaries`: builds `nod` for six targets and creates the GitHub Release
+   as a **draft** (not visible to `install.sh` or `nod update` yet).
 3. `publish adapters (npm)`: after the binaries exist, sets each adapter's
    `version` to `X.Y.Z`, removes `private: true` (only in the CI checkout; the
    repo keeps it so nothing publishes by accident) and runs
    `npm publish --provenance` for `@blak0p/nod-pi`, `nod-opencode`,
    `nod-codex`, `nod-claude-code` and `nod-antigravity`.
+4. `publish the GitHub Release`: once every adapter is on npm, makes the draft
+   release public and latest. A core is never served before the adapters its
+   `nod setup` pins to exist.
 
 npm uses [trusted publishing](https://docs.npmjs.com/trusted-publishers) (GitHub
 Actions OIDC): there is no `NPM_TOKEN` secret. One-time step for the maintainer,

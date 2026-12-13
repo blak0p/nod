@@ -8,6 +8,12 @@ name: release
 # Release. Pushing the tag is the decision to publish; the npm job also waits
 # for a maintainer's approval in the protected "npm" environment.
 #
+# Order matters: the GitHub Release is created as a draft, the adapters are
+# published to npm, and only then is the release made public. A core binary
+# pins `nod setup`'s npm installs to its own version, so install.sh and
+# `nod update` (which read the latest public release) must never serve a core
+# whose adapters are not on npm yet.
+#
 # The same tag then publishes the five adapters to npm at the same X.Y.Z
 # (core and adapters share one version per release). The npm job lives in
 # this file, not a separate workflow, so it can need the binaries job (npm
@@ -98,6 +104,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "nod core $version" \
             --verify-tag \
+            --draft \
             dist/nod-* dist/checksums.txt
 
   npm:
@@ -152,3 +159,18 @@ jobs:
             (cd "$pkg" && npm publish --provenance --access public)
             echo "::endgroup::"
           done
+
+  publish-release:
+    name: publish the GitHub Release
+    needs: [version, release, npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: make the draft release public and latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
