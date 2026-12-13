@@ -19,7 +19,7 @@ loads plugins from, a `nod update` updater with a new-version notice, and a laun
 - T1 [S6] LICENSE (MIT) + package metadata on the five adapters — done (`private: true` stays until T5/T7 so nothing can be published by accident)
 - T2 [S3] Release workflow: core binaries + checksums on a GitHub Release — done, 7f749a5 (not run: no tag until T7)
 - T3 [S2] install.sh / install.ps1 bootstrap — done, 7f749a5 (test/install/install_test.sh passes locally)
-- T4 [S1] `nod setup`: detect agents, choose, configure each — done, commit `feat(core): add nod setup` (Claude Code and Antigravity install from NOD_REPO until T5 decides their published channel)
+- T4 [S1] `nod setup`: detect agents, choose, configure each — done, befff0c + fix commit `fix(core): harden nod setup config edits` (verifier: header variants, CRLF, /dev/null; review advisories: atomic write, absolute NOD_REPO, CLI timeout, pi idempotency). Claude Code and Antigravity install from NOD_REPO until T5 decides their published channel
 - T5 [S4] npm publish workflow per package; Claude Code + Antigravity distribution (research) — pending
 - T6 [S5] `nod update` + new-version notice — pending
 - T7 [S3-S6] First release (user: version, npm token secret, go-ahead to publish) — pending

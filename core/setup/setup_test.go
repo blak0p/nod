@@ -278,7 +278,7 @@ func TestSetupConfiguresEachAgent(t *testing.T) {
 	}
 
 	// Pi: the published npm package.
-	if got := agentLog(t, logDir, "pi"); got != "install npm:nod-pi\n" {
+	if got := agentLog(t, logDir, "pi"); got != "list\ninstall npm:nod-pi\n" {
 		t.Errorf("pi log = %q", got)
 	}
 	// OpenCode: listed first, then added by its own CLI.
@@ -336,7 +336,7 @@ func TestSetupConfiguresEachAgent(t *testing.T) {
 }
 
 func TestSetupIdempotent(t *testing.T) {
-	env, home, _, _, logDir := setupEnv(t, "claude", "opencode", "codex", "agy")
+	env, home, _, _, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "agy")
 	if code, _, stderr := runSetup([]string{"--all-detected"}, env, ""); code != 0 {
 		t.Fatalf("first run exit = %d: %s", code, stderr)
 	}
@@ -362,7 +362,11 @@ func TestSetupIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, fake := range []string{"claude", "opencode", "codex", "agy"} {
+	// `pi list` prints each configured source indented.
+	if err := os.WriteFile(filepath.Join(logDir, "pi.out"), []byte("User packages:\n  npm:nod-pi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, fake := range []string{"claude", "opencode", "codex", "pi", "agy"} {
 		truncateAgentLog(t, logDir, fake)
 	}
 	code, stdout, stderr := runSetup([]string{"--all-detected"}, env, "")
@@ -374,6 +378,7 @@ func TestSetupIdempotent(t *testing.T) {
 	wantQueries := map[string]string{
 		"claude":   "plugin marketplace list\nplugin list\n",
 		"opencode": "plugin list\n",
+		"pi":       "list\n",
 		"codex":    "",
 		"agy":      "",
 	}
@@ -382,7 +387,9 @@ func TestSetupIdempotent(t *testing.T) {
 			t.Errorf("second run %s log = %q, want %q", fake, got, want)
 		}
 	}
-	wantLine(t, stdout, "already configured", "second run results")
+	for _, name := range []string{"claude-code", "opencode", "codex", "pi", "antigravity"} {
+		wantLine(t, stdout, name+": already configured", "second run results")
+	}
 	for rel, before := range snapshot {
 		after, err := os.ReadFile(filepath.Join(home, rel))
 		if err != nil {
@@ -469,4 +476,107 @@ func TestAddCodexSettingsFillsTheCLITable(t *testing.T) {
 	if again := addCodexSettings(got); again != got {
 		t.Errorf("second pass changed the document:\n%s", again)
 	}
+}
+
+func TestAddCodexSettingsAlternateHeaders(t *testing.T) {
+	// Hand-written headers naming the same table must never get a duplicate.
+	for _, h := range []string{`[mcp_servers.nod] # x`, `[mcp_servers."nod"]`, `[ mcp_servers.nod ]`, `[mcp_servers.'nod']`} {
+		doc := h + "\ncommand = \"npx\"\n"
+		out := addCodexSettings(doc)
+		if strings.Count(out, "mcp_servers") != 1 || !strings.Contains(out, "tool_timeout_sec") || !strings.HasPrefix(out, h+"\n") {
+			t.Errorf("%q -> %q", h, out)
+		}
+		if again := addCodexSettings(out); again != out {
+			t.Errorf("not idempotent for %q: %q", h, again)
+		}
+	}
+	// Other tables are not this one.
+	for _, h := range []string{`[mcp_servers.nod.env]`, `[[mcp_servers.nod]]`, `[mcp_servers.nodx]`, `[mcp_servers."nod.x"]`} {
+		if _, _, found := tomlTable(h+"\n", "mcp_servers", "nod"); found {
+			t.Errorf("%q matched [mcp_servers.nod]", h)
+		}
+	}
+}
+
+func TestAddCodexSettingsCRLFKeepsEndings(t *testing.T) {
+	for _, doc := range []string{"[mcp_servers.nod]\r\ncommand = \"npx\"\r\n", "model = \"o3\"\r\n"} {
+		out := addCodexSettings(doc)
+		if strings.Contains(strings.ReplaceAll(out, "\r\n", ""), "\n") {
+			t.Errorf("mixed endings: %q", out)
+		}
+	}
+}
+
+func TestCodexConfigWriteKeepsModeAndLeavesNoTemp(t *testing.T) {
+	env, home, _, _, _ := setupEnv(t, "codex")
+	dir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(config, []byte("model = \"o3\"\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(config, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := runSetup([]string{"--agents", "codex"}, env, ""); code != 0 {
+		t.Fatalf("exit = %d\n%s%s", code, stdout, stderr)
+	}
+	st, err := os.Stat(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %v, want 0640", st.Mode().Perm())
+	}
+	data, _ := os.ReadFile(config)
+	if !strings.HasPrefix(string(data), "model = \"o3\"\n") || !strings.Contains(string(data), "[mcp_servers.nod]") {
+		t.Errorf("config = %q", data)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Errorf("leftover files in %s: %v", dir, entries)
+	}
+}
+
+func TestSetupDevNullIsNotATerminal(t *testing.T) {
+	env, _, _, _, _ := setupEnv(t, "claude")
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	var out, errOut bytes.Buffer
+	if code := Run(nil, env, null, &out, &errOut); code != 2 {
+		t.Errorf("stdin=/dev/null exit = %d, want 2\n%s", code, out.String())
+	}
+	wantLine(t, errOut.String(), "--agents", "/dev/null output")
+	if strings.Contains(out.String(), "toggle") {
+		t.Errorf("menu shown on /dev/null:\n%s", out.String())
+	}
+}
+
+func TestSetupRelativeRepoIsMadeAbsolute(t *testing.T) {
+	env, home, _, repo, logDir := setupEnv(t, "claude", "agy")
+	rel, err := filepath.Rel(mustGetwd(t), repo)
+	if err != nil {
+		t.Skip("repo not reachable relatively")
+	}
+	env = append(env, "NOD_REPO="+rel)
+	if code, stdout, stderr := runSetup([]string{"--all-detected"}, env, ""); code != 0 {
+		t.Fatalf("exit = %d\n%s%s", code, stdout, stderr)
+	}
+	wantLine(t, agentLog(t, logDir, "claude"), "marketplace add "+filepath.Join(repo, "adapters", "claude-code"), "claude marketplace path")
+	mcp, _ := os.ReadFile(filepath.Join(home, ".gemini", "config", "plugins", "nod", "mcp_config.json"))
+	wantLine(t, string(mcp), filepath.Join(repo, "adapters", "codex", "src", "server.js"), "antigravity server path")
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
 }

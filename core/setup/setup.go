@@ -7,6 +7,7 @@ package setup
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,7 +19,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// cliTimeout bounds one agent CLI call so a CLI waiting on the network or a
+// login can never hang setup.
+const cliTimeout = 5 * time.Minute
 
 // Usage is the help text of `nod setup`.
 const Usage = "usage: nod setup [--agents a,b | --all-detected] [--dry-run]\n" +
@@ -45,7 +51,7 @@ var agents = []agent{
 
 // codexSettings are the keys [mcp_servers.nod] needs beyond the command line
 // `codex mcp add` writes (R1-001), in the order setup writes them.
-var codexSettings = []struct{ key, value string }{
+var codexSettings = []struct{ name, value string }{
 	{"default_tools_approval_mode", `"approve"`},
 	{"tool_timeout_sec", "900"},
 	{"env_vars", `["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"]`},
@@ -100,10 +106,15 @@ func (e env) run(cli string, args ...string) (string, error) {
 		return "", fmt.Errorf("%s not found on PATH", cli)
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(path, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = e.vars
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("%s %s: no answer after %s", cli, strings.Join(args, " "), cliTimeout)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
@@ -263,7 +274,14 @@ func isTerminal(r io.Reader) bool {
 		return false
 	}
 	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
+	if err != nil || st.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	// /dev/null is a character device too, but nobody answers on it.
+	if null, err := os.Stat(os.DevNull); err == nil && os.SameFile(st, null) {
+		return false
+	}
+	return true
 }
 
 // interactiveSelect shows a numbered checklist starting at pre: a number
@@ -336,7 +354,8 @@ func (e env) repo() (string, error) {
 	if r == "" {
 		return "", errSkipped{"installs from a nod checkout: set NOD_REPO to it"}
 	}
-	return r, nil
+	// The agents resolve this path later, from another directory.
+	return filepath.Abs(r)
 }
 
 func (e env) claudeCode() (bool, error) {
@@ -396,7 +415,13 @@ func (e env) pi() (bool, error) {
 		e.plan("pi", "run: pi install npm:nod-pi")
 		return false, nil
 	}
-	// pi's own install is idempotent; it is the source of truth.
+	list, err := e.run("pi", "list")
+	if err != nil {
+		return false, err
+	}
+	if hasWord(list, "npm:nod-pi") {
+		return false, nil
+	}
 	if _, err := e.run("pi", "install", "npm:nod-pi"); err != nil {
 		return false, err
 	}
@@ -415,7 +440,7 @@ func (e env) codex() (bool, error) {
 		return false, err
 	}
 	changed := false
-	if _, _, found := tomlTable(string(data), "mcp_servers.nod"); !found {
+	if _, _, found := tomlTable(string(data), "mcp_servers", "nod"); !found {
 		if _, err := e.run("codex", "mcp", "add", "nod", "--", "npx", "-y", "nod-codex"); err != nil {
 			return false, err
 		}
@@ -428,27 +453,57 @@ func (e env) codex() (bool, error) {
 	if updated == string(data) {
 		return changed, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(config), 0o755); err != nil {
-		return changed, err
-	}
-	if err := os.WriteFile(config, []byte(updated), 0o600); err != nil {
+	if err := writeAtomic(config, []byte(updated), 0o600); err != nil {
 		return changed, err
 	}
 	return true, nil
 }
 
+// writeAtomic replaces path with data through a temp file and a rename in the
+// same directory, so an interruption never leaves a truncated file. An
+// existing file keeps its mode; a new one gets mode.
+func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".nod-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 func settingKeys() string {
 	keys := make([]string, len(codexSettings))
-	for i, s := range codexSettings {
-		keys[i] = s.key
+	for i, set := range codexSettings {
+		keys[i] = set.name
 	}
 	return strings.Join(keys, ", ")
 }
 
 // tomlTable finds the [name] table in a TOML document and returns the byte
 // range of its body (after the header line, up to the next table header).
-func tomlTable(doc, name string) (start, end int, found bool) {
-	header := "[" + name + "]"
+func tomlTable(doc string, name ...string) (start, end int, found bool) {
+	want := strings.Join(name, "\x00")
 	pos := 0
 	for pos <= len(doc) {
 		lineEnd := strings.IndexByte(doc[pos:], '\n')
@@ -460,7 +515,7 @@ func tomlTable(doc, name string) (start, end int, found bool) {
 		if found && strings.HasPrefix(line, "[") {
 			return start, pos, true
 		}
-		if !found && line == header {
+		if path, ok := tableHeader(line); !found && ok && strings.Join(path, "\x00") == want {
 			found, start = true, next
 		}
 		if next >= len(doc) {
@@ -478,27 +533,31 @@ func tomlTable(doc, name string) (start, end int, found bool) {
 // setting: missing keys are inserted right after the table header, and a
 // missing table is appended whole (npx runs the published nod-codex).
 func addCodexSettings(doc string) string {
-	start, end, found := tomlTable(doc, "mcp_servers.nod")
+	nl := "\n"
+	if strings.Contains(doc, "\r\n") {
+		nl = "\r\n" // keep the file's own line endings
+	}
+	start, end, found := tomlTable(doc, "mcp_servers", "nod")
 	if !found {
 		var b strings.Builder
 		b.WriteString(doc)
 		if doc != "" && !strings.HasSuffix(doc, "\n") {
-			b.WriteString("\n")
+			b.WriteString(nl)
 		}
 		if doc != "" {
-			b.WriteString("\n")
+			b.WriteString(nl)
 		}
-		b.WriteString("[mcp_servers.nod]\ncommand = \"npx\"\nargs = [\"-y\", \"nod-codex\"]\n")
-		for _, s := range codexSettings {
-			fmt.Fprintf(&b, "%s = %s\n", s.key, s.value)
+		b.WriteString("[mcp_servers.nod]" + nl + `command = "npx"` + nl + `args = ["-y", "nod-codex"]` + nl)
+		for _, set := range codexSettings {
+			fmt.Fprintf(&b, "%s = %s%s", set.name, set.value, nl)
 		}
 		return b.String()
 	}
 	body := doc[start:end]
 	var missing strings.Builder
-	for _, s := range codexSettings {
-		if !hasTomlKey(body, s.key) {
-			fmt.Fprintf(&missing, "%s = %s\n", s.key, s.value)
+	for _, set := range codexSettings {
+		if !hasTomlKey(body, set.name) {
+			fmt.Fprintf(&missing, "%s = %s%s", set.name, set.value, nl)
 		}
 	}
 	if missing.Len() == 0 {
@@ -506,9 +565,53 @@ func addCodexSettings(doc string) string {
 	}
 	prefix := doc[:start]
 	if !strings.HasSuffix(prefix, "\n") {
-		prefix += "\n"
+		prefix += nl
 	}
 	return prefix + missing.String() + doc[start:]
+}
+
+// tableHeader parses a TOML [table] header line into its key path, so
+// `[ mcp_servers."nod" ] # note` and `[mcp_servers.nod]` name the same table.
+// Array-of-tables headers ([[x]]) and malformed lines are not tables.
+func tableHeader(line string) ([]string, bool) {
+	if !strings.HasPrefix(line, "[") || strings.HasPrefix(line, "[[") {
+		return nil, false
+	}
+	var path []string
+	var part strings.Builder
+	quote, inPart := byte(0), false
+	for i := 1; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0:
+			if c == '\\' && quote == '"' && i+1 < len(line) {
+				i++
+				part.WriteByte(line[i])
+			} else if c == quote {
+				quote = 0
+			} else {
+				part.WriteByte(c)
+			}
+		case c == '"' || c == '\'':
+			quote, inPart = c, true
+		case c == '.' || c == ']':
+			if !inPart {
+				return nil, false
+			}
+			path = append(path, part.String())
+			part.Reset()
+			inPart = false
+			if c == ']' {
+				rest := strings.TrimSpace(line[i+1:])
+				return path, rest == "" || strings.HasPrefix(rest, "#")
+			}
+		case c == ' ' || c == '\t':
+		default:
+			part.WriteByte(c)
+			inPart = true
+		}
+	}
+	return nil, false
 }
 
 func hasTomlKey(body, key string) bool {
