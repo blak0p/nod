@@ -357,7 +357,14 @@ exit 1
 		cmd := exec.Command(bin, "frobnicate")
 		out, err := cmd.CombinedOutput()
 		ee, ok := err.(*exec.ExitError)
-		if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "usage: nod <version|exec>") {
+		if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "usage: nod <version|exec|setup>") {
+			t.Fatalf("err=%v out=%q", err, out)
+		}
+	})
+
+	t.Run("setup is routed to the setup command", func(t *testing.T) {
+		out, err := exec.Command(bin, "setup", "--help").CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "usage: nod setup") {
 			t.Fatalf("err=%v out=%q", err, out)
 		}
 	})

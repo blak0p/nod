@@ -12,6 +12,7 @@ import (
 
 	"nod/core/protocol"
 	"nod/core/runner"
+	"nod/core/setup"
 )
 
 // nodVersion is the release of this binary, independent of the protocol.
@@ -21,9 +22,10 @@ var nodVersion = "0.1.0"
 // maxRequestBytes bounds the request read from stdin.
 const maxRequestBytes = 1 << 20
 
-const usage = "usage: nod <version|exec>\n" +
+const usage = "usage: nod <version|exec|setup>\n" +
 	"  version  print the binary and protocol versions as JSON\n" +
-	"  exec     read one JSON request on stdin, run it, print one JSON response\n"
+	"  exec     read one JSON request on stdin, run it, print one JSON response\n" +
+	"  setup    detect installed agents and configure the nod adapter for the chosen ones\n"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -35,6 +37,8 @@ func main() {
 		writeJSON(map[string]any{"nod": nodVersion, "protocol": protocol.Version})
 	case "exec":
 		writeJSON(execRequest(os.Stdin))
+	case "setup":
+		os.Exit(setup.Run(os.Args[2:], os.Environ(), os.Stdin, os.Stdout, os.Stderr))
 	case "askpass": // internal: SUDO_ASKPASS helper spawned by sudo
 		os.Exit(askpass(os.Args[2:]))
 	default:

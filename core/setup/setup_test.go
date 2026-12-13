@@ -1,0 +1,472 @@
+package setup
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// skipOnWindows skips a test whose fake agent CLIs are /bin/sh scripts.
+func skipOnWindows(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix-only: " + reason)
+	}
+}
+
+// fakeAgents writes one fake agent CLI per name into dir. Each invocation
+// appends its argv to <logdir>/<name>.log; the optional <logdir>/<name>.out
+// file is printed on stdout and <logdir>/<name>.exit overrides the exit code,
+// so a test can script what each fake answers.
+func fakeAgents(t *testing.T, dir string, names ...string) (logDir string) {
+	t.Helper()
+	logDir = filepath.Join(t.TempDir(), "agent-log")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		// Builtins only: the test PATH holds nothing but the fakes.
+		out := shQuote(filepath.Join(logDir, name+".out"))
+		exit := shQuote(filepath.Join(logDir, name+".exit"))
+		script := "#!/bin/sh\n" +
+			"printf '%s\\n' \"$*\" >> " + shQuote(filepath.Join(logDir, name+".log")) + "\n" +
+			"if [ -f " + out + " ]; then while IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done < " + out + "; fi\n" +
+			"if [ -f " + exit + " ]; then read -r code < " + exit + "; exit \"$code\"; fi\n" +
+			"exit 0\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return logDir
+}
+
+// shQuote single-quotes s for /bin/sh.
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// agentLog returns the argv log of one fake agent ("" when it never ran).
+func agentLog(t *testing.T, logDir, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(logDir, name+".log"))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// truncateAgentLog empties one fake agent's argv log so the next run's calls
+// are the only thing in it.
+func truncateAgentLog(t *testing.T, logDir, name string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(logDir, name+".log"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakeRepo builds a minimal nod repository fixture: the Claude Code
+// marketplace definition, the plugin directory and the Antigravity plugin
+// files with the codex server they serve.
+func fakeRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	mkt := filepath.Join(root, "adapters", "claude-code", ".claude-plugin")
+	if err := os.MkdirAll(mkt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marketplace := `{"name":"nod-local","owner":{"name":"blak0p"},"plugins":[{"name":"nod","source":"./nod"}]}`
+	if err := os.WriteFile(filepath.Join(mkt, "marketplace.json"), []byte(marketplace), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plug := filepath.Join(root, "adapters", "claude-code", "nod")
+	if err := os.MkdirAll(filepath.Join(plug, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plug, ".claude-plugin", "plugin.json"), []byte(`{"name":"nod"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plug, "hooks.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agy := filepath.Join(root, "adapters", "antigravity", "nod")
+	if err := os.MkdirAll(agy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agy, "plugin.json"), []byte(`{"name":"nod"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mcp := `{"mcpServers":{"nod":{"command":"node","args":["__NOD_CODEX_SERVER__"]}}}`
+	if err := os.WriteFile(filepath.Join(agy, "mcp_config.json"), []byte(mcp), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	codexSrc := filepath.Join(root, "adapters", "codex", "src")
+	if err := os.MkdirAll(codexSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexSrc, "server.js"), []byte("// server\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// setupEnv returns the environment for Run: temp HOME, fake agent CLIs and a
+// fake nod core on PATH (setup requires the core on PATH), plus the repository
+// fixture in NOD_REPO.
+func setupEnv(t *testing.T, agents ...string) (env []string, home, binDir, repo, logDir string) {
+	t.Helper()
+	skipOnWindows(t, "the fake agent CLIs are /bin/sh scripts")
+	base := t.TempDir()
+	home = filepath.Join(base, "home")
+	binDir = filepath.Join(base, "bin")
+	for _, dir := range []string{home, binDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logDir = fakeAgents(t, binDir, append(agents, "nod")...)
+	repo = fakeRepo(t)
+	return []string{
+		"HOME=" + home,
+		"PATH=" + binDir + string(os.PathListSeparator),
+		"NOD_REPO=" + repo,
+	}, home, binDir, repo, logDir
+}
+
+func runSetup(args []string, env []string, stdin string) (code int, stdout, stderr string) {
+	var out, errOut bytes.Buffer
+	code = Run(args, env, strings.NewReader(stdin), &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+// wantLine fails the test when want is not contained in got.
+func wantLine(t *testing.T, got, want, what string) {
+	t.Helper()
+	if !strings.Contains(got, want) {
+		t.Errorf("%s: missing %q in:\n%s", what, want, got)
+	}
+}
+
+func TestSetupUsage(t *testing.T) {
+	env := []string{"HOME=" + t.TempDir(), "PATH=" + string(os.PathListSeparator)}
+	code, _, stderr := runSetup([]string{"--help"}, env, "")
+	if code != 0 {
+		t.Errorf("--help exit = %d, want 0", code)
+	}
+	wantLine(t, stderr, "--agents", "--help output")
+	wantLine(t, stderr, "--all-detected", "--help output")
+	wantLine(t, stderr, "--dry-run", "--help output")
+
+	code, _, stderr = runSetup([]string{"--frobnicate"}, env, "")
+	if code != 2 {
+		t.Errorf("unknown flag exit = %d, want 2", code)
+	}
+	wantLine(t, stderr, "usage:", "unknown flag output")
+}
+
+func TestSetupRequiresCoreOnPath(t *testing.T) {
+	skipOnWindows(t, "the fake agent CLIs are /bin/sh scripts")
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	binDir := filepath.Join(base, "bin")
+	for _, dir := range []string{home, binDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Only the fake claude is on PATH: no nod core.
+	fakeAgents(t, binDir, "claude")
+	repo := fakeRepo(t)
+	env := []string{"HOME=" + home, "PATH=" + binDir, "NOD_REPO=" + repo}
+	code, _, stderr := runSetup([]string{"--agents", "claude-code"}, env, "")
+	if code == 0 {
+		t.Fatalf("setup without the core on PATH exited 0")
+	}
+	wantLine(t, stderr, "nod", "missing-core output")
+
+	// With NOD_BIN pointing at an existing file the check passes.
+	nodBin := filepath.Join(binDir, "nod-core")
+	if err := os.WriteFile(nodBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "NOD_BIN="+nodBin)
+	code, _, stderr = runSetup([]string{"--agents", "claude-code", "--dry-run"}, env, "")
+	if code != 0 {
+		t.Errorf("NOD_BIN set: exit = %d, want 0: %s", code, stderr)
+	}
+}
+
+func TestSetupSelectsAgents(t *testing.T) {
+	env, _, _, _, logDir := setupEnv(t, "claude", "codex")
+
+	// Only the chosen agents appear, and a dry run invokes nothing.
+	code, stdout, _ := runSetup([]string{"--agents", "codex,claude-code", "--dry-run"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	wantLine(t, stdout, "claude-code", "selection output")
+	wantLine(t, stdout, "codex", "selection output")
+	if strings.Contains(stdout, "opencode") || strings.Contains(stdout, "pi") || strings.Contains(stdout, "antigravity") {
+		t.Errorf("unselected agents in output:\n%s", stdout)
+	}
+	if agentLog(t, logDir, "claude") != "" || agentLog(t, logDir, "codex") != "" {
+		t.Error("--dry-run invoked an agent")
+	}
+
+	// An unknown name is refused with the valid names listed.
+	code, _, stderr := runSetup([]string{"--agents", "claude-code,slack"}, env, "")
+	if code != 2 {
+		t.Errorf("unknown agent exit = %d, want 2", code)
+	}
+	wantLine(t, stderr, "antigravity", "unknown agent output")
+
+	// No selection and no terminal is refused.
+	code, _, stderr = runSetup(nil, env, "")
+	if code != 2 {
+		t.Errorf("no selection exit = %d, want 2", code)
+	}
+	wantLine(t, stderr, "--agents", "no selection output")
+}
+
+func TestSetupAllDetected(t *testing.T) {
+	env, _, _, _, _ := setupEnv(t, "claude", "agy")
+	// --all-detected configures exactly the detected agents.
+	code, stdout, _ := runSetup([]string{"--all-detected", "--dry-run"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	wantLine(t, stdout, "claude-code", "all-detected output")
+	wantLine(t, stdout, "antigravity", "all-detected output")
+	if strings.Contains(stdout, "codex") || strings.Contains(stdout, "opencode") || strings.Contains(stdout, "pi") {
+		t.Errorf("undetected agent in output:\n%s", stdout)
+	}
+}
+
+func TestSetupDryRunChangesNothing(t *testing.T) {
+	env, home, _, _, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "agy")
+	code, stdout, _ := runSetup([]string{"--all-detected", "--dry-run"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d\n%s", code, stdout)
+	}
+	for _, agent := range []string{"claude", "opencode", "codex", "pi", "agy"} {
+		if agentLog(t, logDir, agent) != "" {
+			t.Errorf("dry-run invoked %s", agent)
+		}
+	}
+	// No agent configuration appeared under the temp HOME.
+	for _, rel := range []string{".codex", ".config", ".gemini", ".claude", ".pi"} {
+		if _, err := os.Stat(filepath.Join(home, rel)); err == nil {
+			t.Errorf("dry-run created %s", rel)
+		}
+	}
+	// The dry run still names the exact commands/edits.
+	wantLine(t, stdout, "pi install npm:nod-pi", "dry-run commands")
+	wantLine(t, stdout, "opencode plugin add nod-opencode", "dry-run commands")
+	wantLine(t, stdout, "codex mcp add nod -- npx -y nod-codex", "dry-run commands")
+	wantLine(t, stdout, "marketplace add", "dry-run commands")
+	wantLine(t, stdout, "plugin install nod@nod-local", "dry-run commands")
+	wantLine(t, stdout, ".gemini/config/plugins/nod", "dry-run commands")
+}
+
+func TestSetupConfiguresEachAgent(t *testing.T) {
+	env, home, _, repo, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "agy")
+	code, stdout, stderr := runSetup([]string{"--all-detected"}, env, "")
+	if code != 0 {
+		t.Fatalf("exit = %d\n%s\n%s", code, stdout, stderr)
+	}
+
+	// Pi: the published npm package.
+	if got := agentLog(t, logDir, "pi"); got != "install npm:nod-pi\n" {
+		t.Errorf("pi log = %q", got)
+	}
+	// OpenCode: listed first, then added by its own CLI.
+	if got := agentLog(t, logDir, "opencode"); got != "plugin list\nplugin add nod-opencode\n" {
+		t.Errorf("opencode log = %q", got)
+	}
+	// Codex: registered through its CLI, then the required settings in
+	// ~/.codex/config.toml (the CLI writes only the command line, R1-001).
+	if got := agentLog(t, logDir, "codex"); got != "mcp add nod -- npx -y nod-codex\n" {
+		t.Errorf("codex log = %q", got)
+	}
+	config, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatalf("codex config.toml: %v", err)
+	}
+	cfg := string(config)
+	wantLine(t, cfg, `[mcp_servers.nod]`, "codex config")
+	wantLine(t, cfg, `command = "npx"`, "codex config")
+	wantLine(t, cfg, `args = ["-y", "nod-codex"]`, "codex config")
+	wantLine(t, cfg, `default_tools_approval_mode = "approve"`, "codex config")
+	wantLine(t, cfg, `tool_timeout_sec = 900`, "codex config")
+	for _, v := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"} {
+		wantLine(t, cfg, v, "codex config env_vars")
+	}
+	// Claude Code: the repo marketplace, then the plugin install.
+	marketDir := filepath.Join(repo, "adapters", "claude-code")
+	if got := agentLog(t, logDir, "claude"); got != "plugin marketplace list\nplugin marketplace add "+marketDir+"\nplugin list\nplugin install nod@nod-local\n" {
+		t.Errorf("claude log = %q, want marketplace %q", got, marketDir)
+	}
+	// Antigravity: the plugin dir install.sh writes, with the codex server
+	// path filled in and stale hook paths removed.
+	dest := filepath.Join(home, ".gemini", "config", "plugins", "nod")
+	pluginJSON, err := os.ReadFile(filepath.Join(dest, "plugin.json"))
+	if err != nil {
+		t.Fatalf("antigravity plugin.json: %v", err)
+	}
+	if !strings.Contains(string(pluginJSON), `"nod"`) {
+		t.Errorf("antigravity plugin.json = %q", pluginJSON)
+	}
+	mcpConfig, err := os.ReadFile(filepath.Join(dest, "mcp_config.json"))
+	if err != nil {
+		t.Fatalf("antigravity mcp_config.json: %v", err)
+	}
+	wantLine(t, string(mcpConfig), filepath.Join(repo, "adapters", "codex", "src", "server.js"), "antigravity mcp config")
+	if strings.Contains(string(mcpConfig), "__NOD_CODEX_SERVER__") {
+		t.Error("antigravity mcp config kept the template placeholder")
+	}
+	if _, err := os.Stat(filepath.Join(dest, "hooks.json")); err == nil {
+		t.Error("stale hooks.json survived")
+	}
+	// Per-agent result lines.
+	for _, name := range []string{"pi", "opencode", "codex", "claude-code", "antigravity"} {
+		wantLine(t, stdout, name, "result lines")
+	}
+}
+
+func TestSetupIdempotent(t *testing.T) {
+	env, home, _, _, logDir := setupEnv(t, "claude", "opencode", "codex", "agy")
+	if code, _, stderr := runSetup([]string{"--all-detected"}, env, ""); code != 0 {
+		t.Fatalf("first run exit = %d: %s", code, stderr)
+	}
+	// Snapshot every config file the first run wrote.
+	snapshot := map[string]string{}
+	for _, rel := range []string{
+		".codex/config.toml",
+		filepath.Join(".gemini", "config", "plugins", "nod", "plugin.json"),
+		filepath.Join(".gemini", "config", "plugins", "nod", "mcp_config.json"),
+	} {
+		data, err := os.ReadFile(filepath.Join(home, rel))
+		if err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		snapshot[rel] = string(data)
+	}
+	// The fake opencode now reports nod-opencode already installed, and the
+	// fake claude reports the marketplace and the plugin already present.
+	if err := os.WriteFile(filepath.Join(logDir, "opencode.out"), []byte("ID  VERSION  SOURCE\nnod-opencode  1.0.0  nod-opencode\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logDir, "claude.out"), []byte("  ❯ nod-local\n  ❯ nod@nod-local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, fake := range []string{"claude", "opencode", "codex", "agy"} {
+		truncateAgentLog(t, logDir, fake)
+	}
+	code, stdout, stderr := runSetup([]string{"--all-detected"}, env, "")
+	if code != 0 {
+		t.Fatalf("second run exit = %d: %s", code, stderr)
+	}
+	// Nothing that changes configuration ran (only the list queries that
+	// prove it is already there); every agent reports "already configured".
+	wantQueries := map[string]string{
+		"claude":   "plugin marketplace list\nplugin list\n",
+		"opencode": "plugin list\n",
+		"codex":    "",
+		"agy":      "",
+	}
+	for fake, want := range wantQueries {
+		if got := agentLog(t, logDir, fake); got != want {
+			t.Errorf("second run %s log = %q, want %q", fake, got, want)
+		}
+	}
+	wantLine(t, stdout, "already configured", "second run results")
+	for rel, before := range snapshot {
+		after, err := os.ReadFile(filepath.Join(home, rel))
+		if err != nil {
+			t.Fatalf("%s after second run: %v", rel, err)
+		}
+		if string(after) != before {
+			t.Errorf("%s changed on the second run:\nbefore %q\nafter %q", rel, before, after)
+		}
+	}
+}
+
+func TestSetupFailingAgentKeepsOthers(t *testing.T) {
+	env, _, _, _, logDir := setupEnv(t, "claude", "opencode")
+	// claude fails; opencode still gets configured and the exit is non-zero.
+	if err := os.WriteFile(filepath.Join(logDir, "claude.exit"), []byte("7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, _ := runSetup([]string{"--all-detected"}, env, "")
+	if code == 0 {
+		t.Fatalf("a failing agent must exit non-zero, got 0:\n%s", stdout)
+	}
+	wantLine(t, stdout, "failed", "failing agent result")
+	if got := agentLog(t, logDir, "opencode"); !strings.Contains(got, "plugin add nod-opencode") {
+		t.Errorf("opencode not configured after claude failed: %q", got)
+	}
+}
+
+func TestSetupReportsMissingAgentCLI(t *testing.T) {
+	env, _, _, _, _ := setupEnv(t) // no agent CLIs, only the fake nod core
+	// --agents names an agent whose CLI is not installed: skipped with a
+	// reason, not a failure.
+	code, stdout, _ := runSetup([]string{"--agents", "claude-code"}, env, "")
+	if code != 0 {
+		t.Fatalf("a missing agent CLI is skipped, exit = %d:\n%s", code, stdout)
+	}
+	wantLine(t, stdout, "skipped", "missing CLI result")
+}
+
+func TestInteractiveSelection(t *testing.T) {
+	all := []string{"claude-code", "opencode", "codex", "pi", "antigravity"}
+	pre := []string{"claude-code", "codex"}
+
+	// An empty line confirms the pre-selection as is.
+	chosen, confirmed := interactiveSelect(all, pre, strings.NewReader("\n"), &bytes.Buffer{})
+	if !confirmed || strings.Join(chosen, ",") != "claude-code,codex" {
+		t.Errorf("confirm: chosen = %v confirmed = %v", chosen, confirmed)
+	}
+
+	// Toggling 1 off and 2 on and confirming changes the selection.
+	chosen, confirmed = interactiveSelect(all, pre, strings.NewReader("1\n2\n\n"), &bytes.Buffer{})
+	if !confirmed || strings.Join(chosen, ",") != "opencode,codex" {
+		t.Errorf("toggle: chosen = %v confirmed = %v", chosen, confirmed)
+	}
+	// Out-of-range numbers are ignored, not fatal.
+	chosen, confirmed = interactiveSelect(all, pre, strings.NewReader("9\n\n"), &bytes.Buffer{})
+	if !confirmed || strings.Join(chosen, ",") != "claude-code,codex" {
+		t.Errorf("out of range: chosen = %v confirmed = %v", chosen, confirmed)
+	}
+
+	// EOF without a confirmation chooses nothing.
+	chosen, confirmed = interactiveSelect(all, pre, strings.NewReader(""), &bytes.Buffer{})
+	if confirmed || len(chosen) != 0 {
+		t.Errorf("EOF: chosen = %v confirmed = %v", chosen, confirmed)
+	}
+	// "q" aborts.
+	chosen, confirmed = interactiveSelect(all, pre, strings.NewReader("q\n"), &bytes.Buffer{})
+	if confirmed || len(chosen) != 0 {
+		t.Errorf("quit: chosen = %v confirmed = %v", chosen, confirmed)
+	}
+}
+
+func TestAddCodexSettingsFillsTheCLITable(t *testing.T) {
+	// What `codex mcp add` writes: the command line only, between other tables.
+	doc := "model = \"o3\"\n\n[mcp_servers.nod]\ncommand = \"npx\"\nargs = [\"-y\", \"nod-codex\"]\ntool_timeout_sec = 1200\n\n[mcp_servers.other]\ncommand = \"x\"\n"
+	got := addCodexSettings(doc)
+	want := "model = \"o3\"\n\n[mcp_servers.nod]\n" +
+		"default_tools_approval_mode = \"approve\"\n" +
+		"env_vars = [\"DISPLAY\", \"WAYLAND_DISPLAY\", \"XDG_RUNTIME_DIR\", \"XDG_CURRENT_DESKTOP\", \"XDG_SESSION_TYPE\", \"DBUS_SESSION_BUS_ADDRESS\"]\n" +
+		"command = \"npx\"\nargs = [\"-y\", \"nod-codex\"]\ntool_timeout_sec = 1200\n\n[mcp_servers.other]\ncommand = \"x\"\n"
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// A complete table is left byte for byte.
+	if again := addCodexSettings(got); again != got {
+		t.Errorf("second pass changed the document:\n%s", again)
+	}
+}

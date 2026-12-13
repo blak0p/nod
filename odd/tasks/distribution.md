@@ -17,9 +17,9 @@ loads plugins from, a `nod update` updater with a new-version notice, and a laun
 ## Tasks
 
 - T1 [S6] LICENSE (MIT) + package metadata on the five adapters — done (`private: true` stays until T5/T7 so nothing can be published by accident)
-- T2 [S3] Release workflow: core binaries + checksums on a GitHub Release — pending
-- T3 [S2] install.sh / install.ps1 bootstrap — pending
-- T4 [S1] `nod setup`: detect agents, choose, configure each (research each agent's install command) — pending
+- T2 [S3] Release workflow: core binaries + checksums on a GitHub Release — done, 7f749a5 (not run: no tag until T7)
+- T3 [S2] install.sh / install.ps1 bootstrap — done, 7f749a5 (test/install/install_test.sh passes locally)
+- T4 [S1] `nod setup`: detect agents, choose, configure each — done, commit `feat(core): add nod setup` (Claude Code and Antigravity install from NOD_REPO until T5 decides their published channel)
 - T5 [S4] npm publish workflow per package; Claude Code + Antigravity distribution (research) — pending
 - T6 [S5] `nod update` + new-version notice — pending
 - T7 [S3-S6] First release (user: version, npm token secret, go-ahead to publish) — pending
@@ -32,3 +32,4 @@ loads plugins from, a `nod update` updater with a new-version notice, and a laun
 - L3 (context): npm names nod-pi, nod-opencode, nod-codex, nod-claude-code, nod-antigravity free on 2026-12-12; `nod` and `nod-cli` taken. Prior plan: memory `nod/distribution-plan` (monorepo, npm from subdirectories, GitHub Releases for the core, per-package tags).
 - L4 (user, verbatim): «la publicacion de los paquetes lo ultimo para asegurarnos d etodo» — workflows and scripts are built and tested, but nothing is tagged, released or published until T7 with the user's go-ahead.
 - L5 (user, verbatim): «me tengo que ir para todo prfa» — both workers cancelled mid-run; their unverified partial work is in git stash "distribution WIP…" (not committed).
+- L6 (user, verbatim, 2026-12-13): «sigue lo que teniamos que hascer» — T2/T3 had been finished and committed in 7f749a5; T4 had only its test. Its idempotency check contradicted its first-run expectations (list queries) and its fakes used `cat` off the test PATH; both fixed, implementation written.

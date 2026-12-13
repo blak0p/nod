@@ -10,6 +10,7 @@ request and die with the process.
 |---------|--------------|
 | `nod version` | Prints `{"nod":"0.1.0","protocol":1}` |
 | `nod exec` | Reads one JSON request on stdin, runs it, prints one JSON response |
+| `nod setup` | Detects installed agents and configures the nod adapter for the chosen ones (`--agents a,b`, `--all-detected`, `--dry-run`; see the top-level README). Exit 0 success, 1 an agent failed, 2 usage error |
 
 Any other argument prints the usage to stderr and exits with code 2.
 

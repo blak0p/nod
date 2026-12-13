@@ -1,0 +1,610 @@
+// Package setup implements `nod setup`: it detects which agents are installed,
+// lets the user choose which ones to configure, and installs the nod adapter
+// for each one with that agent's own install mechanism. Re-running it is safe:
+// every step first checks whether nod is already there.
+package setup
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+)
+
+// Usage is the help text of `nod setup`.
+const Usage = "usage: nod setup [--agents a,b | --all-detected] [--dry-run]\n" +
+	"  --agents a,b    configure these agents: claude-code, opencode, codex, pi, antigravity\n" +
+	"  --all-detected  configure every agent whose CLI is on PATH\n" +
+	"  --dry-run       print what would run or change, change nothing\n" +
+	"Without --agents or --all-detected, setup asks interactively (needs a terminal).\n" +
+	"Claude Code and Antigravity are installed from a nod checkout: set NOD_REPO to it.\n"
+
+// agent is one supported agent: its setup name and the CLI that proves it is installed.
+type agent struct {
+	name string
+	cli  string
+}
+
+// agents lists every supported agent in the order setup reports them.
+var agents = []agent{
+	{"claude-code", "claude"},
+	{"opencode", "opencode"},
+	{"codex", "codex"},
+	{"pi", "pi"},
+	{"antigravity", "agy"},
+}
+
+// codexSettings are the keys [mcp_servers.nod] needs beyond the command line
+// `codex mcp add` writes (R1-001), in the order setup writes them.
+var codexSettings = []struct{ key, value string }{
+	{"default_tools_approval_mode", `"approve"`},
+	{"tool_timeout_sec", "900"},
+	{"env_vars", `["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"]`},
+}
+
+// errSkipped marks an agent setup leaves alone, with the reason.
+type errSkipped struct{ reason string }
+
+func (e errSkipped) Error() string { return e.reason }
+
+// env is the environment setup runs with (never the process's own, so tests
+// can isolate HOME and PATH).
+type env struct {
+	vars   []string
+	dryRun bool
+	out    io.Writer
+}
+
+func (e env) get(key string) string {
+	for i := len(e.vars) - 1; i >= 0; i-- {
+		if k, v, ok := strings.Cut(e.vars[i], "="); ok && k == key {
+			return v
+		}
+	}
+	return ""
+}
+
+// lookPath finds name on this environment's PATH.
+func (e env) lookPath(name string) (string, bool) {
+	exts := []string{""}
+	if runtime.GOOS == "windows" {
+		exts = []string{".exe", ".cmd", ".bat", ""}
+	}
+	for _, dir := range filepath.SplitList(e.get("PATH")) {
+		if dir == "" {
+			continue
+		}
+		for _, ext := range exts {
+			p := filepath.Join(dir, name+ext)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() && (runtime.GOOS == "windows" || st.Mode()&0o111 != 0) {
+				return p, true
+			}
+		}
+	}
+	return "", false
+}
+
+// run executes one agent CLI command and returns its stdout.
+func (e env) run(cli string, args ...string) (string, error) {
+	path, ok := e.lookPath(cli)
+	if !ok {
+		return "", fmt.Errorf("%s not found on PATH", cli)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command(path, args...)
+	cmd.Env = e.vars
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("%s %s: %s", cli, strings.Join(args, " "), msg)
+	}
+	return stdout.String(), nil
+}
+
+// Run executes `nod setup` with args and returns the process exit code:
+// 0 success, 1 an agent failed, 2 usage error.
+func Run(args []string, vars []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	agentList := fs.String("agents", "", "")
+	allDetected := fs.Bool("all-detected", false, "")
+	dryRun := fs.Bool("dry-run", false, "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, Usage)
+			return 0
+		}
+		fmt.Fprintf(stderr, "nod setup: %v\n%s", err, Usage)
+		return 2
+	}
+	if fs.NArg() > 0 || (*agentList != "" && *allDetected) {
+		fmt.Fprint(stderr, Usage)
+		return 2
+	}
+	e := env{vars: vars, dryRun: *dryRun, out: stdout}
+
+	if !e.dryRun {
+		if err := e.checkCore(); err != nil {
+			fmt.Fprintf(stderr, "nod setup: %v\n", err)
+			return 1
+		}
+	}
+
+	var detected []string
+	for _, a := range agents {
+		if _, ok := e.lookPath(a.cli); ok {
+			detected = append(detected, a.name)
+		}
+	}
+
+	var chosen []string
+	switch {
+	case *agentList != "":
+		var err error
+		if chosen, err = parseAgents(*agentList); err != nil {
+			fmt.Fprintf(stderr, "nod setup: %v\n", err)
+			return 2
+		}
+	case *allDetected:
+		chosen = detected
+		if len(chosen) == 0 {
+			fmt.Fprintln(stdout, "no supported agent found on PATH")
+			return 0
+		}
+	default:
+		if !isTerminal(stdin) {
+			fmt.Fprint(stderr, "nod setup: no terminal to ask on: pass --agents a,b or --all-detected\n"+Usage)
+			return 2
+		}
+		var ok bool
+		chosen, ok = interactiveSelect(names(), detected, stdin, stdout)
+		if !ok || len(chosen) == 0 {
+			fmt.Fprintln(stdout, "nothing chosen, nothing changed")
+			return 0
+		}
+	}
+
+	code := 0
+	for _, a := range agents {
+		if !contains(chosen, a.name) {
+			continue
+		}
+		if _, ok := e.lookPath(a.cli); !ok {
+			fmt.Fprintf(stdout, "%s: skipped (%s not found on PATH)\n", a.name, a.cli)
+			continue
+		}
+		changed, err := e.configure(a.name)
+		var skip errSkipped
+		switch {
+		case errors.As(err, &skip):
+			fmt.Fprintf(stdout, "%s: skipped (%s)\n", a.name, skip.reason)
+		case err != nil:
+			fmt.Fprintf(stdout, "%s: failed: %v\n", a.name, err)
+			code = 1
+		case e.dryRun:
+		case changed:
+			fmt.Fprintf(stdout, "%s: configured\n", a.name)
+		default:
+			fmt.Fprintf(stdout, "%s: already configured\n", a.name)
+		}
+	}
+	if e.dryRun {
+		fmt.Fprintln(stdout, "dry run: nothing changed")
+	}
+	return code
+}
+
+// checkCore requires the nod core every adapter calls: NOD_BIN or nod on PATH.
+func (e env) checkCore() error {
+	if bin := e.get("NOD_BIN"); bin != "" {
+		if _, err := os.Stat(bin); err != nil {
+			return fmt.Errorf("NOD_BIN=%s: %v", bin, err)
+		}
+		return nil
+	}
+	if _, ok := e.lookPath("nod"); !ok {
+		return errors.New("the nod core is not on PATH (adapters call it): install it first or set NOD_BIN")
+	}
+	return nil
+}
+
+func names() []string {
+	out := make([]string, len(agents))
+	for i, a := range agents {
+		out[i] = a.name
+	}
+	return out
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// parseAgents validates a comma-separated agent list.
+func parseAgents(list string) ([]string, error) {
+	var out []string
+	for _, n := range strings.Split(list, ",") {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if !contains(names(), n) {
+			return nil, fmt.Errorf("unknown agent %q (valid: %s)", n, strings.Join(names(), ", "))
+		}
+		out = append(out, n)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--agents is empty (valid: %s)", strings.Join(names(), ", "))
+	}
+	return out, nil
+}
+
+// isTerminal reports whether r is an interactive terminal.
+func isTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// interactiveSelect shows a numbered checklist starting at pre: a number
+// toggles that entry, an empty line confirms, "q" or end of input aborts.
+// The result keeps the order of all.
+func interactiveSelect(all, pre []string, in io.Reader, out io.Writer) ([]string, bool) {
+	sel := make([]bool, len(all))
+	for i, n := range all {
+		sel[i] = contains(pre, n)
+	}
+	sc := bufio.NewScanner(in)
+	for {
+		fmt.Fprintln(out, "Agents to configure (detected ones are preselected):")
+		for i, n := range all {
+			mark := " "
+			if sel[i] {
+				mark = "x"
+			}
+			fmt.Fprintf(out, "  %d) [%s] %s\n", i+1, mark, n)
+		}
+		fmt.Fprint(out, "Number to toggle, Enter to confirm, q to quit: ")
+		if !sc.Scan() {
+			fmt.Fprintln(out)
+			return nil, false
+		}
+		line := strings.TrimSpace(sc.Text())
+		switch line {
+		case "":
+			var chosen []string
+			for i, n := range all {
+				if sel[i] {
+					chosen = append(chosen, n)
+				}
+			}
+			return chosen, true
+		case "q", "Q":
+			return nil, false
+		}
+		if i, err := strconv.Atoi(line); err == nil && i >= 1 && i <= len(all) {
+			sel[i-1] = !sel[i-1]
+		}
+	}
+}
+
+// configure sets up one agent and reports whether anything changed.
+func (e env) configure(name string) (bool, error) {
+	switch name {
+	case "claude-code":
+		return e.claudeCode()
+	case "opencode":
+		return e.opencode()
+	case "codex":
+		return e.codex()
+	case "pi":
+		return e.pi()
+	case "antigravity":
+		return e.antigravity()
+	}
+	return false, fmt.Errorf("unknown agent %q", name)
+}
+
+// plan prints one dry-run step.
+func (e env) plan(name, format string, a ...any) {
+	fmt.Fprintf(e.out, "%s: would %s\n", name, fmt.Sprintf(format, a...))
+}
+
+// repo returns the nod checkout the repo-based installs read from.
+func (e env) repo() (string, error) {
+	r := e.get("NOD_REPO")
+	if r == "" {
+		return "", errSkipped{"installs from a nod checkout: set NOD_REPO to it"}
+	}
+	return r, nil
+}
+
+func (e env) claudeCode() (bool, error) {
+	repo, err := e.repo()
+	if err != nil {
+		return false, err
+	}
+	market := filepath.Join(repo, "adapters", "claude-code")
+	if e.dryRun {
+		e.plan("claude-code", "run: claude plugin marketplace add %s", market)
+		e.plan("claude-code", "run: claude plugin install nod@nod-local")
+		return false, nil
+	}
+	changed := false
+	list, err := e.run("claude", "plugin", "marketplace", "list")
+	if err != nil {
+		return false, err
+	}
+	if !hasWord(list, "nod-local") {
+		if _, err := e.run("claude", "plugin", "marketplace", "add", market); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if list, err = e.run("claude", "plugin", "list"); err != nil {
+		return changed, err
+	}
+	if !hasWord(list, "nod@nod-local") {
+		if _, err := e.run("claude", "plugin", "install", "nod@nod-local"); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+func (e env) opencode() (bool, error) {
+	if e.dryRun {
+		e.plan("opencode", "run: opencode plugin add nod-opencode")
+		return false, nil
+	}
+	list, err := e.run("opencode", "plugin", "list")
+	if err != nil {
+		return false, err
+	}
+	if hasWord(list, "nod-opencode") {
+		return false, nil
+	}
+	if _, err := e.run("opencode", "plugin", "add", "nod-opencode"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (e env) pi() (bool, error) {
+	if e.dryRun {
+		e.plan("pi", "run: pi install npm:nod-pi")
+		return false, nil
+	}
+	// pi's own install is idempotent; it is the source of truth.
+	if _, err := e.run("pi", "install", "npm:nod-pi"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (e env) codex() (bool, error) {
+	config := filepath.Join(e.get("HOME"), ".codex", "config.toml")
+	if e.dryRun {
+		e.plan("codex", "run: codex mcp add nod -- npx -y nod-codex")
+		e.plan("codex", "add to [mcp_servers.nod] in %s: %s", config, settingKeys())
+		return false, nil
+	}
+	data, err := os.ReadFile(config)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	changed := false
+	if _, _, found := tomlTable(string(data), "mcp_servers.nod"); !found {
+		if _, err := e.run("codex", "mcp", "add", "nod", "--", "npx", "-y", "nod-codex"); err != nil {
+			return false, err
+		}
+		changed = true
+		if data, err = os.ReadFile(config); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return changed, err
+		}
+	}
+	updated := addCodexSettings(string(data))
+	if updated == string(data) {
+		return changed, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(config), 0o755); err != nil {
+		return changed, err
+	}
+	if err := os.WriteFile(config, []byte(updated), 0o600); err != nil {
+		return changed, err
+	}
+	return true, nil
+}
+
+func settingKeys() string {
+	keys := make([]string, len(codexSettings))
+	for i, s := range codexSettings {
+		keys[i] = s.key
+	}
+	return strings.Join(keys, ", ")
+}
+
+// tomlTable finds the [name] table in a TOML document and returns the byte
+// range of its body (after the header line, up to the next table header).
+func tomlTable(doc, name string) (start, end int, found bool) {
+	header := "[" + name + "]"
+	pos := 0
+	for pos <= len(doc) {
+		lineEnd := strings.IndexByte(doc[pos:], '\n')
+		next := len(doc)
+		if lineEnd >= 0 {
+			next = pos + lineEnd + 1
+		}
+		line := strings.TrimSpace(doc[pos:next])
+		if found && strings.HasPrefix(line, "[") {
+			return start, pos, true
+		}
+		if !found && line == header {
+			found, start = true, next
+		}
+		if next >= len(doc) {
+			break
+		}
+		pos = next
+	}
+	if found {
+		return start, len(doc), true
+	}
+	return 0, 0, false
+}
+
+// addCodexSettings returns doc with [mcp_servers.nod] holding every required
+// setting: missing keys are inserted right after the table header, and a
+// missing table is appended whole (npx runs the published nod-codex).
+func addCodexSettings(doc string) string {
+	start, end, found := tomlTable(doc, "mcp_servers.nod")
+	if !found {
+		var b strings.Builder
+		b.WriteString(doc)
+		if doc != "" && !strings.HasSuffix(doc, "\n") {
+			b.WriteString("\n")
+		}
+		if doc != "" {
+			b.WriteString("\n")
+		}
+		b.WriteString("[mcp_servers.nod]\ncommand = \"npx\"\nargs = [\"-y\", \"nod-codex\"]\n")
+		for _, s := range codexSettings {
+			fmt.Fprintf(&b, "%s = %s\n", s.key, s.value)
+		}
+		return b.String()
+	}
+	body := doc[start:end]
+	var missing strings.Builder
+	for _, s := range codexSettings {
+		if !hasTomlKey(body, s.key) {
+			fmt.Fprintf(&missing, "%s = %s\n", s.key, s.value)
+		}
+	}
+	if missing.Len() == 0 {
+		return doc
+	}
+	prefix := doc[:start]
+	if !strings.HasSuffix(prefix, "\n") {
+		prefix += "\n"
+	}
+	return prefix + missing.String() + doc[start:]
+}
+
+func hasTomlKey(body, key string) bool {
+	for _, line := range strings.Split(body, "\n") {
+		k, _, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(k) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// hasWord reports whether word appears in out as a whole whitespace-separated field.
+func hasWord(out, word string) bool {
+	for _, f := range strings.Fields(out) {
+		if f == word {
+			return true
+		}
+	}
+	return false
+}
+
+func (e env) antigravity() (bool, error) {
+	repo, err := e.repo()
+	if err != nil {
+		return false, err
+	}
+	dest := e.get("AGY_PLUGINS_DIR")
+	if dest == "" {
+		dest = filepath.Join(e.get("HOME"), ".gemini", "config", "plugins")
+	}
+	dest = filepath.Join(dest, "nod")
+	if e.dryRun {
+		e.plan("antigravity", "write plugin.json and mcp_config.json to %s", dest)
+		return false, nil
+	}
+	src := filepath.Join(repo, "adapters", "antigravity", "nod")
+	server := filepath.Join(repo, "adapters", "codex", "src", "server.js")
+	if _, err := os.Stat(server); err != nil {
+		return false, fmt.Errorf("missing %s", server)
+	}
+	plugin, err := os.ReadFile(filepath.Join(src, "plugin.json"))
+	if err != nil {
+		return false, err
+	}
+	mcp, err := renderAgyMCP(filepath.Join(src, "mcp_config.json"), server)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	// An older install shipped a force_ask hook; only those two paths go.
+	for _, stale := range []string{"hooks.json", "hooks"} {
+		p := filepath.Join(dest, stale)
+		if _, err := os.Lstat(p); err == nil {
+			if err := os.RemoveAll(p); err != nil {
+				return changed, err
+			}
+			changed = true
+		}
+	}
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return changed, err
+	}
+	for file, content := range map[string][]byte{"plugin.json": plugin, "mcp_config.json": mcp} {
+		p := filepath.Join(dest, file)
+		if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, content) {
+			continue
+		}
+		if err := os.WriteFile(p, content, 0o644); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// renderAgyMCP fills the codex server path into the plugin's mcp_config.json,
+// as adapters/antigravity/install.sh does.
+func renderAgyMCP(path, server string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	servers, _ := cfg["mcpServers"].(map[string]any)
+	nod, _ := servers["nod"].(map[string]any)
+	if nod == nil {
+		return nil, fmt.Errorf("%s: no mcpServers.nod", path)
+	}
+	nod["args"] = []string{server}
+	out, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
+}
