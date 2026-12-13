@@ -2,10 +2,11 @@ name: release
 
 # Core binary releases and adapter publishing (odd/tasks/distribution.md
 # T2/S3, T5/S4): a tag of the form core-vX.Y.Z builds nod for
-# linux/darwin/windows x amd64/arm64 (CGO off, cross-compiled from one runner), names the assets nod-<goos>-<goarch>
-# (.exe on windows), writes checksums.txt (sha256sum format) and attaches
-# everything to a GitHub Release. Nothing is published until the first
-# release is made by hand, after the maintainer decides to publish.
+# linux/darwin/windows x amd64/arm64 (CGO off, cross-compiled from one
+# runner), names the assets nod-<goos>-<goarch> (.exe on windows), writes
+# checksums.txt (sha256sum format) and attaches everything to a GitHub
+# Release. Pushing the tag is the decision to publish; the npm job also waits
+# for a maintainer's approval in the protected "npm" environment.
 #
 # The same tag then publishes the five adapters to npm at the same X.Y.Z
 # (core and adapters share one version per release). The npm job lives in
@@ -104,6 +105,10 @@ jobs:
     needs: [version, release]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # A protected environment (required reviewers, core-v* tags only): an npm
+    # publish waits for a maintainer's approval, and each npm trusted
+    # publisher names this environment, so no other job can publish.
+    environment: npm
     permissions:
       contents: read
       id-token: write # npm trusted publishing (OIDC) and provenance
@@ -137,6 +142,12 @@ jobs:
               fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
             ' "$pkg" "$VERSION"
             name=$(node -p 'require("./'"$pkg"'/package.json").name')
+            # A re-run after a partial failure skips what is already out
+            # (an npm version can never be republished), so it converges.
+            if [ "$(npm view "$name@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
+              echo "$name@$VERSION is already published; skipping"
+              continue
+            fi
             echo "::group::publish $name@$VERSION"
             (cd "$pkg" && npm publish --provenance --access public)
             echo "::endgroup::"

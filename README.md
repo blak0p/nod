@@ -159,11 +159,17 @@ npm uses [trusted publishing](https://docs.npmjs.com/trusted-publishers) (GitHub
 Actions OIDC): there is no `NPM_TOKEN` secret. One-time step for the maintainer,
 for **each of the five packages** on npmjs.com (package > Settings > Trusted
 Publisher > GitHub Actions): organization/user `blak0p`, repository `nod`,
-workflow filename `release.yml`, environment empty. The packages already exist
+workflow filename `release.yml`, environment `npm`. The packages already exist
 (reserved at `0.0.0-reserved.0`), so this can be done before the first tag.
+
+Also once, on GitHub (repo > Settings > Environments > New environment `npm`):
+add yourself as a required reviewer and limit deployments to tags matching
+`core-v*`. Every npm publish then waits for your approval in the run.
+
 If a package is not configured, its `npm publish` fails with a 404/401 and the
-job stops; fix the setting and re-run the failed job (already published
-packages need a new tag, since a version can only be published once).
+job stops; fix the setting and re-run the failed job. The re-run skips the
+adapters already published at `X.Y.Z` (a version can only be published once)
+and continues with the rest.
 
 ## License
 
