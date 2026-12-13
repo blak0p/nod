@@ -245,7 +245,7 @@ func TestSetupAllDetected(t *testing.T) {
 }
 
 func TestSetupDryRunChangesNothing(t *testing.T) {
-	env, home, _, _, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "agy")
+	env, home, _, _, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "gentle-shell", "agy")
 	code, stdout, _ := runSetup([]string{"--all-detected", "--dry-run"}, env, "")
 	if code != 0 {
 		t.Fatalf("exit = %d\n%s", code, stdout)
@@ -263,6 +263,7 @@ func TestSetupDryRunChangesNothing(t *testing.T) {
 	}
 	// The dry run still names the exact commands/edits.
 	wantLine(t, stdout, "pi install npm:nod-pi", "dry-run commands")
+	wantLine(t, stdout, "gentle-shell -- install npm:nod-pi", "dry-run commands")
 	wantLine(t, stdout, "opencode plugin add nod-opencode", "dry-run commands")
 	wantLine(t, stdout, "codex mcp add nod -- npx -y nod-codex", "dry-run commands")
 	wantLine(t, stdout, "marketplace add", "dry-run commands")
@@ -271,13 +272,17 @@ func TestSetupDryRunChangesNothing(t *testing.T) {
 }
 
 func TestSetupConfiguresEachAgent(t *testing.T) {
-	env, home, _, repo, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "agy")
+	env, home, _, repo, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "gentle-shell", "agy")
 	code, stdout, stderr := runSetup([]string{"--all-detected"}, env, "")
 	if code != 0 {
 		t.Fatalf("exit = %d\n%s\n%s", code, stdout, stderr)
 	}
 
 	// Pi: the published npm package.
+	// Gentle Shell: the same package, through the Pi it wraps.
+	if got := agentLog(t, logDir, "gentle-shell"); got != "-- list\n-- install npm:nod-pi\n" {
+		t.Errorf("gentle-shell log = %q", got)
+	}
 	if got := agentLog(t, logDir, "pi"); got != "list\ninstall npm:nod-pi\n" {
 		t.Errorf("pi log = %q", got)
 	}
@@ -330,13 +335,13 @@ func TestSetupConfiguresEachAgent(t *testing.T) {
 		t.Error("stale hooks.json survived")
 	}
 	// Per-agent result lines.
-	for _, name := range []string{"pi", "opencode", "codex", "claude-code", "antigravity"} {
+	for _, name := range []string{"pi", "gentle-shell", "opencode", "codex", "claude-code", "antigravity"} {
 		wantLine(t, stdout, name, "result lines")
 	}
 }
 
 func TestSetupIdempotent(t *testing.T) {
-	env, home, _, _, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "agy")
+	env, home, _, _, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "gentle-shell", "agy")
 	if code, _, stderr := runSetup([]string{"--all-detected"}, env, ""); code != 0 {
 		t.Fatalf("first run exit = %d: %s", code, stderr)
 	}
@@ -366,7 +371,10 @@ func TestSetupIdempotent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(logDir, "pi.out"), []byte("User packages:\n  npm:nod-pi\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, fake := range []string{"claude", "opencode", "codex", "pi", "agy"} {
+	if err := os.WriteFile(filepath.Join(logDir, "gentle-shell.out"), []byte("User packages:\n  npm:nod-pi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, fake := range []string{"claude", "opencode", "codex", "pi", "gentle-shell", "agy"} {
 		truncateAgentLog(t, logDir, fake)
 	}
 	code, stdout, stderr := runSetup([]string{"--all-detected"}, env, "")
@@ -376,18 +384,19 @@ func TestSetupIdempotent(t *testing.T) {
 	// Nothing that changes configuration ran (only the list queries that
 	// prove it is already there); every agent reports "already configured".
 	wantQueries := map[string]string{
-		"claude":   "plugin marketplace list\nplugin list\n",
-		"opencode": "plugin list\n",
-		"pi":       "list\n",
-		"codex":    "",
-		"agy":      "",
+		"claude":       "plugin marketplace list\nplugin list\n",
+		"opencode":     "plugin list\n",
+		"pi":           "list\n",
+		"gentle-shell": "-- list\n",
+		"codex":        "",
+		"agy":          "",
 	}
 	for fake, want := range wantQueries {
 		if got := agentLog(t, logDir, fake); got != want {
 			t.Errorf("second run %s log = %q, want %q", fake, got, want)
 		}
 	}
-	for _, name := range []string{"claude-code", "opencode", "codex", "pi", "antigravity"} {
+	for _, name := range []string{"claude-code", "opencode", "codex", "pi", "gentle-shell", "antigravity"} {
 		wantLine(t, stdout, name+": already configured", "second run results")
 	}
 	for rel, before := range snapshot {
@@ -428,39 +437,84 @@ func TestSetupReportsMissingAgentCLI(t *testing.T) {
 	wantLine(t, stdout, "skipped", "missing CLI result")
 }
 
-func TestInteractiveSelection(t *testing.T) {
-	all := []string{"claude-code", "opencode", "codex", "pi", "antigravity"}
-	pre := []string{"claude-code", "codex"}
+func press(p picker, keys ...string) picker {
+	for _, k := range keys {
+		p = p.handle(k)
+	}
+	return p
+}
 
-	// An empty line confirms the pre-selection as is.
-	chosen, confirmed := interactiveSelect(all, pre, strings.NewReader("\n"), &bytes.Buffer{})
-	if !confirmed || strings.Join(chosen, ",") != "claude-code,codex" {
-		t.Errorf("confirm: chosen = %v confirmed = %v", chosen, confirmed)
+func TestDecodeKey(t *testing.T) {
+	for raw, want := range map[string]string{
+		"\x1b[A": "up", "\x1b[B": "down", "\x1bOA": "up", "\x1b[H": "home", "\x1b[F": "end",
+		"\x1b": "esc", "\x03": "ctrl+c", "\r": "enter", "\n": "enter", " ": " ", "j": "j", "k": "k", "q": "q",
+	} {
+		if got := decodeKey([]byte(raw)); got != want {
+			t.Errorf("decodeKey(%q) = %q, want %q", raw, got, want)
+		}
 	}
-
-	// Toggling 1 off and 2 on and confirming changes the selection.
-	chosen, confirmed = interactiveSelect(all, pre, strings.NewReader("1\n2\n\n"), &bytes.Buffer{})
-	if !confirmed || strings.Join(chosen, ",") != "opencode,codex" {
-		t.Errorf("toggle: chosen = %v confirmed = %v", chosen, confirmed)
-	}
-	// Out-of-range numbers are ignored, not fatal.
-	chosen, confirmed = interactiveSelect(all, pre, strings.NewReader("9\n\n"), &bytes.Buffer{})
-	if !confirmed || strings.Join(chosen, ",") != "claude-code,codex" {
-		t.Errorf("out of range: chosen = %v confirmed = %v", chosen, confirmed)
-	}
-
-	// EOF without a confirmation chooses nothing.
-	chosen, confirmed = interactiveSelect(all, pre, strings.NewReader(""), &bytes.Buffer{})
-	if confirmed || len(chosen) != 0 {
-		t.Errorf("EOF: chosen = %v confirmed = %v", chosen, confirmed)
-	}
-	// "q" aborts.
-	chosen, confirmed = interactiveSelect(all, pre, strings.NewReader("q\n"), &bytes.Buffer{})
-	if confirmed || len(chosen) != 0 {
-		t.Errorf("quit: chosen = %v confirmed = %v", chosen, confirmed)
+	if got := strings.Join(decodeKeys([]byte("jj k")), ","); got != "j,j, ,k" {
+		t.Errorf("decodeKeys(jj k) = %q", got)
 	}
 }
 
+func TestPicker(t *testing.T) {
+	all := []string{"claude-code", "opencode", "codex", "pi", "gentle-shell", "antigravity"}
+	detected := []string{"claude-code", "opencode", "codex"}
+
+	// Detected agents start selected; enter confirms them.
+	p := press(newPicker(all, detected), "enter")
+	if !p.done || strings.Join(p.chosen(), ",") != "claude-code,opencode,codex" {
+		t.Errorf("confirm: done=%v chosen=%v", p.done, p.chosen())
+	}
+
+	// j/k and the arrows move; space toggles the agent under the cursor.
+	p = press(newPicker(all, detected), "j", " ", "down", "k", "up", " ", "enter")
+	if strings.Join(p.chosen(), ",") != "codex" {
+		t.Errorf("j/k/arrows + space: chosen=%v", p.chosen())
+	}
+	// The cursor wraps around both ends.
+	if p := press(newPicker(all, detected), "k"); p.cursor != len(all)-1 {
+		t.Errorf("k at the top: cursor=%d", p.cursor)
+	}
+	if p := press(newPicker(all, detected), "up", "j"); p.cursor != 0 {
+		t.Errorf("j at the bottom: cursor=%d", p.cursor)
+	}
+
+	// An agent that is not installed cannot be selected, and says why.
+	p = press(newPicker(all, detected), "j", "j", "j", " ")
+	if p.selected["pi"] || !strings.Contains(p.notice, "not installed") {
+		t.Errorf("pi toggled: selected=%v notice=%q", p.selected["pi"], p.notice)
+	}
+
+	// a clears every installed agent, a again selects them all.
+	if p := press(newPicker(all, detected), "a"); len(p.chosen()) != 0 {
+		t.Errorf("a: chosen=%v", p.chosen())
+	}
+	if p := press(newPicker(all, detected), "a", "a"); len(p.chosen()) != 3 {
+		t.Errorf("a a: chosen=%v", p.chosen())
+	}
+
+	// enter with nothing selected does not confirm.
+	if p := press(newPicker(all, detected), "a", "enter"); p.done || p.notice == "" {
+		t.Errorf("empty enter: done=%v notice=%q", p.done, p.notice)
+	}
+
+	// q and esc abort.
+	for _, k := range []string{"q", "esc"} {
+		if p := press(newPicker(all, detected), k); !p.quit || p.done {
+			t.Errorf("%s: quit=%v done=%v", k, p.quit, p.done)
+		}
+	}
+
+	// The view lists every agent with its state and the key help.
+	view := newPicker(all, detected).View()
+	for _, want := range []string{"Claude Code", "Antigravity", "detected", "not installed", "j", "space", "enter"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view misses %q:\n%s", want, view)
+		}
+	}
+}
 func TestAddCodexSettingsFillsTheCLITable(t *testing.T) {
 	// What `codex mcp add` writes: the command line only, between other tables.
 	doc := "model = \"o3\"\n\n[mcp_servers.nod]\ncommand = \"npx\"\nargs = [\"-y\", \"nod-codex\"]\ntool_timeout_sec = 1200\n\n[mcp_servers.other]\ncommand = \"x\"\n"

@@ -89,8 +89,9 @@ nod setup
 ```
 
 `nod setup` detects which agents are installed (Claude Code, OpenCode, Codex,
-Pi, Antigravity), lets you choose which ones to configure (detected ones are
-preselected) and installs the nod adapter for each with that agent's own
+Pi, Gentle Shell, Antigravity), opens a picker to choose which ones to
+configure (detected ones are preselected; `↑/k` `↓/j` move, `space` toggles,
+`a` all, `enter` installs, `q` quits) and installs the nod adapter for each with that agent's own
 mechanism. Re-running it is safe: anything already configured is left as is.
 For scripts: `nod setup --agents codex,claude-code` or
 `nod setup --all-detected`; add `--dry-run` to see what would change.
@@ -101,6 +102,7 @@ For scripts: `nod setup --agents codex,claude-code` or
 | OpenCode | `opencode plugin add nod-opencode` |
 | Codex | `codex mcp add nod -- npx -y nod-codex`, then adds the required settings to `[mcp_servers.nod]` in `~/.codex/config.toml` |
 | Pi | `pi install npm:nod-pi` |
+| Gentle Shell | `gentle-shell -- install npm:nod-pi` (the same Pi package, in Gentle Shell's own home) |
 | Antigravity | writes the plugin to `~/.gemini/config/plugins/nod/` |
 
 Until the adapters are published (task T5/T7), Claude Code and Antigravity

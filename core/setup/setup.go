@@ -5,7 +5,6 @@
 package setup
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -28,10 +26,11 @@ const cliTimeout = 5 * time.Minute
 
 // Usage is the help text of `nod setup`.
 const Usage = "usage: nod setup [--agents a,b | --all-detected] [--dry-run]\n" +
-	"  --agents a,b    configure these agents: claude-code, opencode, codex, pi, antigravity\n" +
+	"  --agents a,b    configure these agents: claude-code, opencode, codex, pi, gentle-shell, antigravity\n" +
 	"  --all-detected  configure every agent whose CLI is on PATH\n" +
 	"  --dry-run       print what would run or change, change nothing\n" +
-	"Without --agents or --all-detected, setup asks interactively (needs a terminal).\n" +
+	"Without --agents or --all-detected, setup opens a picker (needs a terminal):\n" +
+	"  up/k down/j move, space toggle, a all, enter install, q quit.\n" +
 	"Claude Code and Antigravity are installed from a nod checkout: set NOD_REPO to it.\n"
 
 // agent is one supported agent: its setup name and the CLI that proves it is installed.
@@ -46,6 +45,7 @@ var agents = []agent{
 	{"opencode", "opencode"},
 	{"codex", "codex"},
 	{"pi", "pi"},
+	{"gentle-shell", "gentle-shell"},
 	{"antigravity", "agy"},
 }
 
@@ -67,6 +67,7 @@ func (e errSkipped) Error() string { return e.reason }
 type env struct {
 	vars   []string
 	dryRun bool
+	styled bool // icons, colour and spinners after the interactive picker
 	out    io.Writer
 }
 
@@ -164,6 +165,7 @@ func Run(args []string, vars []string, stdin io.Reader, stdout, stderr io.Writer
 	}
 
 	var chosen []string
+	styled := false // results get icons and colour after the interactive picker
 	switch {
 	case *agentList != "":
 		var err error
@@ -183,40 +185,61 @@ func Run(args []string, vars []string, stdin io.Reader, stdout, stderr io.Writer
 			return 2
 		}
 		var ok bool
-		chosen, ok = interactiveSelect(names(), detected, stdin, stdout)
+		var err error
+		chosen, ok, err = runPicker(names(), detected, stdin, stdout)
+		if err != nil {
+			fmt.Fprintf(stderr, "nod setup: %v\n", err)
+			return 1
+		}
 		if !ok || len(chosen) == 0 {
 			fmt.Fprintln(stdout, "nothing chosen, nothing changed")
 			return 0
 		}
+		styled = true
+		e.styled = true
+		fmt.Fprintln(stdout, titleStyle.Render("nod setup"))
 	}
 
 	code := 0
+	result := func(name, status, detail string) {
+		fmt.Fprintln(stdout, resultLine(styled, name, status, detail))
+	}
 	for _, a := range agents {
 		if !contains(chosen, a.name) {
 			continue
 		}
 		if _, ok := e.lookPath(a.cli); !ok {
-			fmt.Fprintf(stdout, "%s: skipped (%s not found on PATH)\n", a.name, a.cli)
+			result(a.name, "skipped", a.cli+" not found on PATH")
 			continue
 		}
-		changed, err := e.configure(a.name)
+		var changed bool
+		var err error
+		if styled && !e.dryRun {
+			spin(stdout, a.name, "installing…", func() { changed, err = e.configure(a.name) })
+		} else {
+			changed, err = e.configure(a.name)
+		}
 		var skip errSkipped
 		switch {
 		case errors.As(err, &skip):
-			fmt.Fprintf(stdout, "%s: skipped (%s)\n", a.name, skip.reason)
+			result(a.name, "skipped", skip.reason)
 		case err != nil:
-			fmt.Fprintf(stdout, "%s: failed: %v\n", a.name, err)
+			result(a.name, "failed", err.Error())
 			code = 1
 		case e.dryRun:
 			// configure already printed this agent's plan.
 		case changed:
-			fmt.Fprintf(stdout, "%s: configured\n", a.name)
+			result(a.name, "configured", "")
 		default:
-			fmt.Fprintf(stdout, "%s: already configured\n", a.name)
+			result(a.name, "already configured", "")
 		}
 	}
 	if e.dryRun {
-		fmt.Fprintln(stdout, "dry run: nothing changed")
+		msg := "dry run: nothing changed"
+		if styled {
+			msg = subStyle.Render("Dry run: nothing changed. Run without --dry-run to install.")
+		}
+		fmt.Fprintln(stdout, msg)
 	}
 	return code
 }
@@ -288,48 +311,6 @@ func isTerminal(r io.Reader) bool {
 	return true
 }
 
-// interactiveSelect shows a numbered checklist starting at pre: a number
-// toggles that entry, an empty line confirms, "q" or end of input aborts.
-// The result keeps the order of all.
-func interactiveSelect(all, pre []string, in io.Reader, out io.Writer) ([]string, bool) {
-	sel := make([]bool, len(all))
-	for i, n := range all {
-		sel[i] = contains(pre, n)
-	}
-	sc := bufio.NewScanner(in)
-	for {
-		fmt.Fprintln(out, "Agents to configure (detected ones are preselected):")
-		for i, n := range all {
-			mark := " "
-			if sel[i] {
-				mark = "x"
-			}
-			fmt.Fprintf(out, "  %d) [%s] %s\n", i+1, mark, n)
-		}
-		fmt.Fprint(out, "Number to toggle, Enter to confirm, q to quit: ")
-		if !sc.Scan() {
-			fmt.Fprintln(out)
-			return nil, false
-		}
-		line := strings.TrimSpace(sc.Text())
-		switch line {
-		case "":
-			var chosen []string
-			for i, n := range all {
-				if sel[i] {
-					chosen = append(chosen, n)
-				}
-			}
-			return chosen, true
-		case "q", "Q":
-			return nil, false
-		}
-		if i, err := strconv.Atoi(line); err == nil && i >= 1 && i <= len(all) {
-			sel[i-1] = !sel[i-1]
-		}
-	}
-}
-
 // configure sets up one agent and reports whether anything changed.
 func (e env) configure(name string) (bool, error) {
 	switch name {
@@ -340,7 +321,11 @@ func (e env) configure(name string) (bool, error) {
 	case "codex":
 		return e.codex()
 	case "pi":
-		return e.pi()
+		return e.piPackage("pi", "pi")
+	case "gentle-shell":
+		// Gentle Shell runs Pi with its own agent home; `gentle-shell -- <args>`
+		// hands the arguments to that Pi.
+		return e.piPackage("gentle-shell", "gentle-shell", "--")
 	case "antigravity":
 		return e.antigravity()
 	}
@@ -349,7 +334,7 @@ func (e env) configure(name string) (bool, error) {
 
 // plan prints one dry-run step.
 func (e env) plan(name, format string, a ...any) {
-	fmt.Fprintf(e.out, "%s: would %s\n", name, fmt.Sprintf(format, a...))
+	fmt.Fprintln(e.out, planLine(e.styled, name, fmt.Sprintf(format, a...)))
 }
 
 // repo returns the nod checkout the repo-based installs read from.
@@ -414,19 +399,22 @@ func (e env) opencode() (bool, error) {
 	return true, nil
 }
 
-func (e env) pi() (bool, error) {
+// piPackage installs the nod-pi package into a Pi home through cli (plus
+// any prefix arguments), after checking its package list.
+func (e env) piPackage(name, cli string, prefix ...string) (bool, error) {
+	args := func(a ...string) []string { return append(append([]string{}, prefix...), a...) }
 	if e.dryRun {
-		e.plan("pi", "run: pi install npm:nod-pi")
+		e.plan(name, "run: %s %s", cli, strings.Join(args("install", "npm:nod-pi"), " "))
 		return false, nil
 	}
-	list, err := e.run("pi", "list")
+	list, err := e.run(cli, args("list")...)
 	if err != nil {
 		return false, err
 	}
 	if hasWord(list, "npm:nod-pi") {
 		return false, nil
 	}
-	if _, err := e.run("pi", "install", "npm:nod-pi"); err != nil {
+	if _, err := e.run(cli, args("install", "npm:nod-pi")...); err != nil {
 		return false, err
 	}
 	return true, nil
