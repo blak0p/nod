@@ -1,7 +1,10 @@
 {
-  "name": "nod-pi",
+  "name": "@blak0p/nod-pi",
   "description": "nod extension for Pi: run commands with sudo or named secrets behind nod's native approval window",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/blak0p/nod.git",

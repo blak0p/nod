@@ -408,22 +408,22 @@ func (e env) opencode() (bool, error) {
 	return true, nil
 }
 
-// piPackage installs the nod-pi package into a Pi home through cli (plus
+// piPackage installs the @blak0p/nod-pi package into a Pi home through cli (plus
 // any prefix arguments), after checking its package list.
 func (e env) piPackage(name, cli string, prefix ...string) (bool, error) {
 	args := func(a ...string) []string { return append(append([]string{}, prefix...), a...) }
 	if e.dryRun {
-		e.plan(name, "run: %s %s", cli, strings.Join(args("install", "npm:"+pkg("nod-pi")), " "))
+		e.plan(name, "run: %s %s", cli, strings.Join(args("install", "npm:"+pkg("@blak0p/nod-pi")), " "))
 		return false, nil
 	}
 	list, err := e.run(cli, args("list")...)
 	if err != nil {
 		return false, err
 	}
-	if hasPackage(list, "npm:nod-pi") {
+	if hasPackage(list, "npm:@blak0p/nod-pi") {
 		return false, nil
 	}
-	if _, err := e.run(cli, args("install", "npm:"+pkg("nod-pi"))...); err != nil {
+	if _, err := e.run(cli, args("install", "npm:"+pkg("@blak0p/nod-pi"))...); err != nil {
 		return false, err
 	}
 	return true, nil

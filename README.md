@@ -101,8 +101,8 @@ For scripts: `nod setup --agents codex,claude-code` or
 | Claude Code | `claude plugin marketplace add <repo>/adapters/claude-code`, then `claude plugin install nod@nod-local` |
 | OpenCode | `opencode plugin add nod-opencode@<version>` |
 | Codex | `codex mcp add nod -- npx -y nod-codex@<version>`, then adds the required settings to `[mcp_servers.nod]` in `~/.codex/config.toml` |
-| Pi | `pi install npm:nod-pi@<version>` |
-| Gentle Shell | `gentle-shell -- install npm:nod-pi@<version>` (the same Pi package, in Gentle Shell's own home) |
+| Pi | `pi install npm:@blak0p/nod-pi@<version>` |
+| Gentle Shell | `gentle-shell -- install npm:@blak0p/nod-pi@<version>` (the same Pi package, in Gentle Shell's own home) |
 | Antigravity | writes the plugin to `~/.gemini/config/plugins/nod/` |
 
 Every npm install is pinned to `<version>`, the version of the `nod` binary

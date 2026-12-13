@@ -262,8 +262,8 @@ func TestSetupDryRunChangesNothing(t *testing.T) {
 		}
 	}
 	// The dry run still names the exact commands/edits.
-	wantLine(t, stdout, "pi install npm:nod-pi@0.1.0", "dry-run commands")
-	wantLine(t, stdout, "gentle-shell -- install npm:nod-pi@0.1.0", "dry-run commands")
+	wantLine(t, stdout, "pi install npm:@blak0p/nod-pi@0.1.0", "dry-run commands")
+	wantLine(t, stdout, "gentle-shell -- install npm:@blak0p/nod-pi@0.1.0", "dry-run commands")
 	wantLine(t, stdout, "opencode plugin add nod-opencode@0.1.0", "dry-run commands")
 	wantLine(t, stdout, "codex mcp add nod -- npx -y nod-codex@0.1.0", "dry-run commands")
 	wantLine(t, stdout, "marketplace add", "dry-run commands")
@@ -280,10 +280,10 @@ func TestSetupConfiguresEachAgent(t *testing.T) {
 
 	// Pi: the published npm package.
 	// Gentle Shell: the same package, through the Pi it wraps.
-	if got := agentLog(t, logDir, "gentle-shell"); got != "-- list\n-- install npm:nod-pi@0.1.0\n" {
+	if got := agentLog(t, logDir, "gentle-shell"); got != "-- list\n-- install npm:@blak0p/nod-pi@0.1.0\n" {
 		t.Errorf("gentle-shell log = %q", got)
 	}
-	if got := agentLog(t, logDir, "pi"); got != "list\ninstall npm:nod-pi@0.1.0\n" {
+	if got := agentLog(t, logDir, "pi"); got != "list\ninstall npm:@blak0p/nod-pi@0.1.0\n" {
 		t.Errorf("pi log = %q", got)
 	}
 	// OpenCode: listed first, then added by its own CLI.
@@ -368,10 +368,10 @@ func TestSetupIdempotent(t *testing.T) {
 	}
 
 	// `pi list` prints each configured source indented.
-	if err := os.WriteFile(filepath.Join(logDir, "pi.out"), []byte("User packages:\n  npm:nod-pi\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(logDir, "pi.out"), []byte("User packages:\n  npm:@blak0p/nod-pi\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(logDir, "gentle-shell.out"), []byte("User packages:\n  npm:nod-pi\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(logDir, "gentle-shell.out"), []byte("User packages:\n  npm:@blak0p/nod-pi\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, fake := range []string{"claude", "opencode", "codex", "pi", "gentle-shell", "agy"} {
@@ -673,11 +673,11 @@ func TestNpmInstallsArePinnedToTheCoreVersion(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d", code)
 	}
-	for _, want := range []string{"nod-opencode@9.9.9", "nod-codex@9.9.9", "pi install npm:nod-pi@9.9.9", "gentle-shell -- install npm:nod-pi@9.9.9"} {
+	for _, want := range []string{"nod-opencode@9.9.9", "nod-codex@9.9.9", "pi install npm:@blak0p/nod-pi@9.9.9", "gentle-shell -- install npm:@blak0p/nod-pi@9.9.9"} {
 		wantLine(t, stdout, want, "pinned commands")
 	}
 	// An installed nod package at any version counts as present.
-	if !hasPackage("  npm:nod-pi@0.1.0\n", "npm:nod-pi") || !hasPackage("-  1.0.0  nod-opencode\n", "nod-opencode") || hasPackage("nod-opencodex@1", "nod-opencode") {
+	if !hasPackage("  npm:@blak0p/nod-pi@0.1.0\n", "npm:@blak0p/nod-pi") || !hasPackage("-  1.0.0  nod-opencode\n", "nod-opencode") || hasPackage("nod-opencodex@1", "nod-opencode") {
 		t.Error("hasPackage")
 	}
 }

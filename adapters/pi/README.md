@@ -1,4 +1,4 @@
-# nod-pi — Pi adapter for nod
+# @blak0p/nod-pi — Pi adapter for nod
 
 nod exposes **two** Pi tools:
 
