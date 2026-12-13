@@ -141,6 +141,30 @@ adapter, [adapters/codex/README.md](adapters/codex/README.md) for the Codex
 adapter and [adapters/antigravity/README.md](adapters/antigravity/README.md) for
 the Antigravity plugin.
 
+## Releasing
+
+Releases are made by hand: push a tag `core-vX.Y.Z` (plain semver; anything
+else is rejected). `.github/workflows/release.yml` then runs, all at the same
+`X.Y.Z`:
+
+1. `version guard`: validates the tag and hands the version to the other jobs.
+2. `core binaries`: builds `nod` for six targets and creates the GitHub Release.
+3. `publish adapters (npm)`: after the binaries exist, sets each adapter's
+   `version` to `X.Y.Z`, removes `private: true` (only in the CI checkout; the
+   repo keeps it so nothing publishes by accident) and runs
+   `npm publish --provenance` for `@blak0p/nod-pi`, `nod-opencode`,
+   `nod-codex`, `nod-claude-code` and `nod-antigravity`.
+
+npm uses [trusted publishing](https://docs.npmjs.com/trusted-publishers) (GitHub
+Actions OIDC): there is no `NPM_TOKEN` secret. One-time step for the maintainer,
+for **each of the five packages** on npmjs.com (package > Settings > Trusted
+Publisher > GitHub Actions): organization/user `blak0p`, repository `nod`,
+workflow filename `release.yml`, environment empty. The packages already exist
+(reserved at `0.0.0-reserved.0`), so this can be done before the first tag.
+If a package is not configured, its `npm publish` fails with a 404/401 and the
+job stops; fix the setting and re-run the failed job (already published
+packages need a new tag, since a version can only be published once).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

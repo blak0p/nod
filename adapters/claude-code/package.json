@@ -2,6 +2,10 @@
   "name": "nod-claude-code",
   "description": "nod plugin for Claude Code: run commands with sudo or named secrets behind nod's native approval window",
   "license": "MIT",
+  "files": [
+    "nod",
+    ".claude-plugin"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/blak0p/nod.git",

@@ -2,6 +2,10 @@
   "name": "@blak0p/nod-pi",
   "description": "nod extension for Pi: run commands with sudo or named secrets behind nod's native approval window",
   "license": "MIT",
+  "files": [
+    "src",
+    "!src/**/*.test.*"
+  ],
   "publishConfig": {
     "access": "public"
   },

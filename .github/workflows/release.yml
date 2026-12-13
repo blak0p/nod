@@ -1,28 +1,58 @@
 name: release
 
-# Core binary releases (odd/tasks/distribution.md T2/S3): a tag of the form
-# core-vX.Y.Z builds nod for linux/darwin/windows x amd64/arm64 (CGO off,
-# cross-compiled from one runner), names the assets nod-<goos>-<goarch>
+# Core binary releases and adapter publishing (odd/tasks/distribution.md
+# T2/S3, T5/S4): a tag of the form core-vX.Y.Z builds nod for
+# linux/darwin/windows x amd64/arm64 (CGO off, cross-compiled from one runner), names the assets nod-<goos>-<goarch>
 # (.exe on windows), writes checksums.txt (sha256sum format) and attaches
 # everything to a GitHub Release. Nothing is published until the first
 # release is made by hand, after the maintainer decides to publish.
+#
+# The same tag then publishes the five adapters to npm at the same X.Y.Z
+# (core and adapters share one version per release). The npm job lives in
+# this file, not a separate workflow, so it can need the binaries job (npm
+# packages are pinned by `nod setup` to a version whose binaries exist) and
+# so npm trusted publishing has a single workflow filename to trust:
+# release.yml. It authenticates with GitHub OIDC; there is no NPM_TOKEN.
 on:
   push:
     tags:
       - "core-v*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  version:
+    name: version guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#core-v}"
+          # Plain semver only: no prerelease, build metadata or leading zeros.
+          if ! printf '%s' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "tag $TAG is not core-vX.Y.Z with plain semver X.Y.Z" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   release:
     name: core binaries
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,13 +67,9 @@ jobs:
         shell: bash
         env:
           # Tag core-vX.Y.Z -> version X.Y.Z injected into main.nodVersion.
-          NOD_VERSION: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          case "$NOD_VERSION" in
-            core-v*) VERSION="${NOD_VERSION#core-v}" ;;
-            *) echo "tag $NOD_VERSION does not start with core-v" >&2; exit 1 ;;
-          esac
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
@@ -66,9 +92,52 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#core-v}"
+          version="${{ needs.version.outputs.version }}"
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --title "nod core $version" \
             --verify-tag \
             dist/nod-* dist/checksums.txt
+
+  npm:
+    name: publish adapters (npm)
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24" # npm >= 11.5.1 is required for trusted publishing
+          registry-url: https://registry.npmjs.org
+      - name: publish the five adapters at the tag version
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm --version
+          for dir in pi opencode codex claude-code antigravity; do
+            pkg="adapters/$dir"
+            # The repo keeps private:true so nothing publishes by accident;
+            # it is dropped here only, in this CI checkout, with the version.
+            # LICENSE is copied in because npm ships the one in the package dir.
+            cp LICENSE "$pkg/LICENSE"
+            node -e '
+              const fs = require("fs");
+              const f = process.argv[1] + "/package.json";
+              const j = JSON.parse(fs.readFileSync(f, "utf8"));
+              delete j.private;
+              j.version = process.argv[2];
+              fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+            ' "$pkg" "$VERSION"
+            name=$(node -p 'require("./'"$pkg"'/package.json").name')
+            echo "::group::publish $name@$VERSION"
+            (cd "$pkg" && npm publish --provenance --access public)
+            echo "::endgroup::"
+          done

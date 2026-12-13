@@ -2,6 +2,12 @@
   "name": "nod-codex",
   "description": "nod MCP server for Codex CLI: run commands with sudo or named secrets behind nod's native approval window",
   "license": "MIT",
+  "bin": {
+    "nod-codex": "src/server.js"
+  },
+  "files": [
+    "src"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/blak0p/nod.git",

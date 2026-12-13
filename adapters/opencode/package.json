@@ -2,6 +2,10 @@
   "name": "nod-opencode",
   "description": "nod plugin for OpenCode: run commands with sudo or named secrets behind nod's native approval window",
   "license": "MIT",
+  "main": "nod/index.js",
+  "files": [
+    "nod"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/blak0p/nod.git",

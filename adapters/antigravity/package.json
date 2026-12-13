@@ -2,6 +2,10 @@
   "name": "nod-antigravity",
   "description": "nod plugin for Antigravity (agy): run commands with sudo or named secrets behind nod's native approval window",
   "license": "MIT",
+  "files": [
+    "nod",
+    "install.sh"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/blak0p/nod.git",
