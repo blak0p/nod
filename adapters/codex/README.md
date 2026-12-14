@@ -20,11 +20,13 @@ or a stray `sudo` on `secrets` can never be silently dropped. A plain command
 belongs in Codex's normal shell tool: nod refuses a request that needs neither
 sudo nor a secret.
 
+Most users should run `nod setup` instead (see the [main README](../../README.md#connect-your-agents) and [docs/adapters.md](../../docs/adapters.md)); the steps below are for installing from a checkout.
+
 ## Install
 
 Requirements: Node 20+ and the `nod` core binary **on the `PATH` of the Codex
-process** (or `NOD_BIN` set in its environment). The adapter never writes
-Codex config for you.
+process** (or `NOD_BIN` set in its environment). `nod setup --agents codex` writes this config for you;
+the steps below are the manual equivalent.
 
 Add the server to `~/.codex/config.toml` (or to a project's
 `.codex/config.toml`):

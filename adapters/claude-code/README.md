@@ -28,6 +28,8 @@ adapters/claude-code/
   spike/                      throwaway research spike (reference evidence, T1)
 ```
 
+Most users should run `nod setup` instead (see the [main README](../../README.md#connect-your-agents) and [docs/adapters.md](../../docs/adapters.md)); the steps below are for installing from a checkout.
+
 ## Install the core
 
 The mod needs the `nod` core binary (protocol v1). From the repository root:

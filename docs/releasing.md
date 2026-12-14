@@ -1,0 +1,44 @@
+# Releasing
+
+For maintainers. A release is made by pushing a tag `core-vX.Y.Z` (plain
+semver; anything else is rejected). Core and the five adapters share that one
+version. `.github/workflows/release.yml` does the rest.
+
+## What the workflow does
+
+| Job | What happens |
+|-----|--------------|
+| `version guard` | Checks the tag is `core-vX.Y.Z` with plain semver (no prerelease, no leading zeros) and passes `X.Y.Z` on |
+| `core binaries` | Builds `nod` for linux, darwin and windows on amd64 and arm64 (`-ldflags "-X main.nodVersion=X.Y.Z"`), writes `checksums.txt` (sha256), creates the GitHub Release as a **draft** (invisible to `install.sh` and `nod update`) |
+| `publish adapters (npm)` | Waits for approval in the `npm` environment, then sets each adapter's `version` to `X.Y.Z`, drops `private: true` (CI checkout only) and runs `npm publish --provenance --access public` for `@blak0p/nod-pi`, `nod-opencode`, `nod-codex`, `nod-claude-code`, `nod-antigravity`. Versions already on npm are skipped, so a re-run converges |
+| `publish the GitHub Release` | Once every adapter is on npm, makes the draft public and latest. A core is never served before the adapters its `nod setup` pins exist |
+
+Assets are raw binaries named `nod-<goos>-<goarch>` (`.exe` on Windows) plus
+`checksums.txt`. "Latest" means GitHub's latest release whose tag starts with `core-v`.
+
+npm uses [trusted publishing](https://docs.npmjs.com/trusted-publishers)
+(GitHub Actions OIDC): there is no `NPM_TOKEN`.
+
+## Maintainer checklist (before the first tag)
+
+- [ ] On GitHub, create the environment `npm`: add yourself as required
+      reviewer and limit deployments to tags matching `core-v*`. Without this
+      GitHub auto-creates it unprotected.
+- [ ] On npmjs.com, for **each of the five packages** (Settings > Trusted
+      Publisher > GitHub Actions): owner `blak0p`, repository `nod`, workflow
+      `release.yml`, environment `npm`. The packages already exist (reserved
+      at `0.0.0-reserved.0`).
+- [ ] Protect `core-v*` tags on GitHub. Claude Code is pinned to the git tag
+      `core-v<version>`, which must not be movable.
+- [ ] Choose the version `X.Y.Z`.
+- [ ] CI is green on `main` (see [development.md](development.md)).
+- [ ] Get the go-ahead, then push the tag: `git tag core-vX.Y.Z && git push origin core-vX.Y.Z`.
+
+## After the tag
+
+1. Approve the `npm` deployment in the workflow run.
+2. If a package is not configured, its publish fails with 404/401 and the job
+   stops: fix the setting and re-run the failed job.
+3. Check the release is public, `checksums.txt` is attached, and
+   `curl -fsSL https://raw.githubusercontent.com/blak0p/nod/main/install.sh | sh`
+   then `nod version` report `X.Y.Z`.
