@@ -36,11 +36,11 @@ Run what CI runs, from the repo root.
 | Codex adapter | `cd adapters/codex && npm test` |
 | Claude Code adapter | `cd adapters/claude-code && npm test` |
 | Antigravity adapter | `cd adapters/antigravity && npm test` |
+| Release scripts | `sh test/release/versions_test.sh` |
 
 CI (`.github/workflows/ci.yml`) runs the core on Ubuntu, Windows, Fedora, Arch
-and WSL, the installer on Ubuntu and macOS, and the Pi and Antigravity tests.
-The OpenCode, Codex and Claude Code adapter tests are not in CI: run them
-yourself before a PR that touches them. macOS has only the cross-build
+and WSL, the installer on Ubuntu and macOS, the release version scripts, and
+the five adapters' tests (the Codex one runs with `CI=1`, see below). macOS has only the cross-build
 (`GOOS=darwin go build ./...`).
 
 ## The fake-sudo caveat
@@ -55,7 +55,8 @@ The Codex adapter's integration test does the same with a stub `sudo` first on
 
 That Codex test (`real nod: cancel kills the command's process tree`) also needs
 a real `nod` on `PATH` and a human to approve the native window. It is skipped
-without `nod` and cannot be verified in unattended runs.
+without `nod`, and whenever the `CI` environment variable is set (as in CI), so
+it only runs locally.
 
 ## Next
 

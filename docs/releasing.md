@@ -8,7 +8,8 @@ version. `.github/workflows/release.yml` does the rest.
 
 | Job | What happens |
 |-----|--------------|
-| `version guard` | Checks the tag is `core-vX.Y.Z` with plain semver (no prerelease, no leading zeros) and passes `X.Y.Z` on |
+| `version guard` | Checks the tag is `core-vX.Y.Z` with plain semver (no prerelease, no leading zeros), that the tagged commit is an ancestor of `origin/main`, and that every hard-coded version equals `X.Y.Z` (`scripts/check-versions.sh`); passes `X.Y.Z` on |
+| `core tests` | Runs `go test ./...` in `core`; the build waits for it |
 | `core binaries` | Builds `nod` for linux, darwin and windows on amd64 and arm64 (`-ldflags "-X main.nodVersion=X.Y.Z"`), writes `checksums.txt` (sha256), creates the GitHub Release as a **draft** (invisible to `install.sh` and `nod update`) |
 | `publish adapters (npm)` | Waits for approval in the `npm` environment, then sets each adapter's `version` to `X.Y.Z`, drops `private: true` (CI checkout only) and runs `npm publish --provenance --access public` for `@blak0p/nod-pi`, `nod-opencode`, `nod-codex`, `nod-claude-code`, `nod-antigravity`. Versions already on npm are skipped, so a re-run converges |
 | `publish the GitHub Release` | Once every adapter is on npm, makes the draft public and latest. A core is never served before the adapters its `nod setup` pins exist |
@@ -30,7 +31,11 @@ npm uses [trusted publishing](https://docs.npmjs.com/trusted-publishers)
       at `0.0.0-reserved.0`).
 - [ ] Protect `core-v*` tags on GitHub. Claude Code is pinned to the git tag
       `core-v<version>`, which must not be movable.
-- [ ] Choose the version `X.Y.Z`.
+- [ ] Choose the version `X.Y.Z` and bump every hard-coded version first:
+      `sh scripts/bump-version.sh X.Y.Z`, then `sh scripts/check-versions.sh X.Y.Z`.
+      Commit it and merge to `main`.
+- [ ] Tag **from `main`**, after that merge: the version guard rejects a tag
+      whose commit is not on `main`.
 - [ ] CI is green on `main` (see [development.md](development.md)).
 - [ ] Get the go-ahead, then push the tag: `git tag core-vX.Y.Z && git push origin core-vX.Y.Z`.
 
@@ -42,3 +47,18 @@ npm uses [trusted publishing](https://docs.npmjs.com/trusted-publishers)
 3. Check the release is public, `checksums.txt` is attached, and
    `curl -fsSL https://raw.githubusercontent.com/blak0p/nod/main/install.sh | sh`
    then `nod version` report `X.Y.Z`.
+
+## If a run is rejected or fails midway
+
+A rejected `npm` approval (or any failure after `core binaries`) leaves a
+**draft** GitHub Release and the tag behind. Nothing public was served, but a
+re-run would hit "release already exists". Clean up, then retry:
+
+1. Delete the draft release: `gh release delete core-vX.Y.Z --yes` (leave the
+   tag if you only want to re-run).
+2. If the cause was in the code, also delete the tag
+   (`git push origin :refs/tags/core-vX.Y.Z && git tag -d core-vX.Y.Z`), fix,
+   and tag again from `main`.
+3. If the cause was external (approval, npm trusted-publisher setting), keep
+   the tag and re-run **only the failed jobs** from the Actions UI. Versions
+   already on npm are skipped.
