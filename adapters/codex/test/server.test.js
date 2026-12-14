@@ -388,6 +388,11 @@ test("the server writes nothing to stderr and ignores malformed lines", T, async
 const FAKE_SUDO_STUB = "#!/bin/sh\nif [ \"$1\" = -A ]; then shift; fi\nprintf '%s\\n' \"$*\" >> \"$SUDO_LOG\"\nexec \"$@\"\n";
 
 test("real nod: cancel kills the command's process tree (grandchild dies)", { timeout: 30000 }, async (t) => {
+  // Needs a human to approve nod's native window: never in CI.
+  if (process.env.CI) {
+    t.skip("needs a human to approve a native window (CI is set)");
+    return;
+  }
   const found = spawnSync("sh", ["-c", "command -v nod"], { encoding: "utf8" });
   if (found.status !== 0 || !found.stdout.trim()) {
     t.skip("no real nod on PATH");

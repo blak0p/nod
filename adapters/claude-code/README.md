@@ -25,8 +25,9 @@ adapters/claude-code/
     hooks/register.js         all mod logic (pure + thin glue, unit-tested)
   .claude-plugin/marketplace.json   local marketplace definition
   test/register.test.mjs      unit tests with a fake $ (node --test, no deps)
-  spike/                      throwaway research spike (reference evidence, T1)
 ```
+
+Most users should run `nod setup` instead (see the [main README](../../README.md#connect-your-agents) and [docs/adapters.md](../../docs/adapters.md)); the steps below are for installing from a checkout.
 
 ## Install the core
 
@@ -41,14 +42,29 @@ refuses to run anything unless `nod version` reports protocol 1.
 
 ## Install the mod
 
+Published install (what `nod setup` runs, no checkout): the repository root
+holds the marketplace `nod` (`.claude-plugin/marketplace.json`), whose plugin
+source is the relative path `./adapters/claude-code/nod`. Adding it at a tag
+pins the plugin to that release:
+
+```sh
+claude plugin marketplace add blak0p/nod#core-v0.1.0
+claude plugin install nod@nod
+```
+
+To move to a newer release, run `nod update` (or `nod setup --upgrade`): it
+removes the marketplace and adds it again at the new tag
+(`claude plugin marketplace remove nod`, then `add blak0p/nod#core-v<new>`),
+and reinstalls `nod@nod` if the removal dropped it. Nothing changes when the
+marketplace is already at the running version.
+
 Option 1 — one session only, no install:
 
 ```bash
 claude --plugin-dir ./adapters/claude-code/nod
 ```
 
-Option 2 — local marketplace, persists across sessions (same pattern as the
-spike README, `spike/README.md`):
+Option 2 — local marketplace, persists across sessions:
 
 1. Create a marketplace directory outside the repo:
 
@@ -63,7 +79,7 @@ spike README, `spike/README.md`):
    {
      "name": "cc-nod-market",
      "description": "Local nod marketplace",
-     "owner": { "name": "alejandro" },
+     "owner": { "name": "you" },
      "plugins": [
        { "name": "nod", "source": "./plugins/nod", "description": "nod Claude Code adapter" }
      ]

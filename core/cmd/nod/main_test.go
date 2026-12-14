@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -357,8 +360,54 @@ exit 1
 		cmd := exec.Command(bin, "frobnicate")
 		out, err := cmd.CombinedOutput()
 		ee, ok := err.(*exec.ExitError)
-		if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "usage: nod <version|exec>") {
+		if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "usage: nod <version|exec|setup|update>") {
 			t.Fatalf("err=%v out=%q", err, out)
 		}
 	})
+
+	t.Run("update is routed and the notice stays off exec/version", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `[{"tag_name":"core-v99.0.0"}]`)
+		}))
+		defer srv.Close()
+		env := append(os.Environ(), "NOD_NO_UPDATE_NOTIFIER=", "NOD_UPDATE_API_URL="+srv.URL, "XDG_CACHE_HOME="+t.TempDir(), "HOME="+t.TempDir(), "LOCALAPPDATA="+t.TempDir())
+		run := func(extra string, args ...string) (string, string, error) {
+			cmd := exec.Command(bin, args...)
+			cmd.Env = append(env, extra)
+			var o, e strings.Builder
+			cmd.Stdout, cmd.Stderr = &o, &e
+			err := cmd.Run()
+			return o.String(), e.String(), err
+		}
+		o, _, err := run("X=1", "update", "--check")
+		if err != nil || !strings.Contains(o, "99.0.0") {
+			t.Fatalf("update --check: err=%v out=%q", err, o)
+		}
+		o, e, err := run("X=1", "version")
+		if err != nil || e != "" || !strings.HasPrefix(o, `{"nod":`) {
+			t.Fatalf("version: err=%v out=%q err=%q", err, o, e)
+		}
+		_, e, _ = run("X=1", "frobnicate")
+		if !strings.Contains(e, "99.0.0 is available") {
+			t.Fatalf("usage notice missing: %q", e)
+		}
+		_, e, _ = run("NOD_NO_UPDATE_NOTIFIER=1", "frobnicate")
+		if strings.Contains(e, "available") {
+			t.Fatalf("opt-out ignored: %q", e)
+		}
+	})
+
+	t.Run("setup is routed to the setup command", func(t *testing.T) {
+		out, err := exec.Command(bin, "setup", "--help").CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "usage: nod setup") {
+			t.Fatalf("err=%v out=%q", err, out)
+		}
+	})
+}
+
+// init keeps every subprocess off the network and the real user cache: the
+// new-version notice runs on the usage screen and after setup. The notice
+// test re-enables it against a local server and temp cache dirs.
+func init() {
+	os.Setenv("NOD_NO_UPDATE_NOTIFIER", "1")
 }

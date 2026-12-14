@@ -18,6 +18,8 @@ plugin sends only secret NAMES and flags (`collect_secrets` /
 `collect_sudo_password`, protocol v1); the core collects the values itself in a
 native masked dialog before running the command.
 
+Most users should run `nod setup` instead (see the [main README](../../README.md#connect-your-agents) and [docs/adapters.md](../../docs/adapters.md)); the steps below are for installing from a checkout.
+
 ## Install the core
 
 The plugin needs the `nod` core binary (protocol v1). From the repository root:
@@ -114,7 +116,6 @@ adapters/opencode/
     src/core.js               core detection (nod version) and nod exec
     src/request.js            protocol v1 request (names/flags only) + result
   test/                       unit tests with a fake ctx (node --test, no deps)
-  spike/NOTES.md              T1 spike evidence against OpenCode v2.5.0
   package.json                test harness only (npm test)
 ```
 

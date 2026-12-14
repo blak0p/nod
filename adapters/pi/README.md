@@ -1,4 +1,4 @@
-# nod-pi — Pi adapter for nod
+# @blak0p/nod-pi — Pi adapter for nod
 
 nod exposes **two** Pi tools:
 
@@ -43,6 +43,8 @@ Unicode are rejected before anything spawns, as in the Claude Code adapter
 (`src/safety.ts`); so are invalid secret names (bad characters, the reserved
 `NOD_` prefix, duplicates — the same rules the core enforces), with errors that
 never echo the raw name.
+
+Most users should run `nod setup` instead (see the [main README](../../README.md#connect-your-agents) and [docs/adapters.md](../../docs/adapters.md)); the steps below are for installing from a checkout.
 
 ## Install the core
 

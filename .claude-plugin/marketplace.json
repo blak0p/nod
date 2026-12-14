@@ -1,0 +1,13 @@
+{
+  "name": "nod",
+  "owner": { "name": "blak0p" },
+  "description": "nod: native Run/Deny approval for sudo and secrets in Claude Code",
+  "plugins": [
+    {
+      "name": "nod",
+      "author": { "name": "blak0p" },
+      "source": "./adapters/claude-code/nod",
+      "description": "nod Claude Code adapter: the nod_sudo and nod_secrets tools; nod's native Run/Deny window is the only approval, with out-of-band secret entry"
+    }
+  ]
+}

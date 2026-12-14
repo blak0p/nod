@@ -1,4 +1,0 @@
-{
-  "description": "The nod-spike hooks module",
-  "modules": ["./register.js"]
-}

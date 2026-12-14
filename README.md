@@ -1,84 +1,159 @@
 # nod
 
-A secrets broker for coding agents. The agent asks to run a command that needs
-`sudo` or a secret; you approve the exact command inside the agent's own UI and
-type the secret into a masked field; the core runs it and hands the agent only
-the redacted output and an exit status. The agent never sees the value.
+**nod lets an AI coding agent run `sudo` commands and use secrets without ever seeing your password or your secrets.**
 
-Threat model (v1): **accidental leakage**. Approval lives in the agent UI and the
-adapter talks to the core over a local pipe. It does not defend against a
-malicious agent or prompt injection.
+Coding agents (Claude Code, OpenCode, Codex, Pi, Antigravity) sometimes need
+root to install a package, or an API token to call a service. Giving the agent
+your password or your token is risky. nod is the middle step: the agent asks,
+a native window shows you the exact command, you type the secret there and
+press **Run** or **Deny**. The agent gets back only the command's output, with
+every secret replaced by `[REDACTED]`.
 
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant N as nod
+    participant Y as You
+    A->>N: run this command as root / with secret API_TOKEN
+    N->>Y: window: exact command, Run or Deny, masked field
+    Y->>N: Run + the secret value
+    N->>N: runs the command
+    N->>A: exit code + output (secrets shown as [REDACTED])
 ```
-agent ──tool call──▶ adapter (approve + masked secret)
-                        │ stdin: JSON request (protocol v1)
-                        ▼
-                     nod exec ──runs──▶ the OS shell, "<command>"
-                        │ stdout: JSON response (redacted output)
-                        ▼
-agent ◀── ok / exit code / redacted output
+
+The agent only ever sends the command and the secret *names*. The values go
+from your keyboard to nod, never through the agent.
+
+## Install
+
+One step. Linux, macOS and WSL:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/blak0p/nod/main/install.sh | sh
 ```
 
-## Layout
+Windows (PowerShell):
 
-| Path | What |
-|------|------|
-| `core/` | Go core, binary `nod` |
-| `adapters/pi/` | Pi extension (also covers Gentle Shell) |
-| `adapters/claude-code/` | Claude Code mod (`nod_run` tool, approval in the chat with Deny first; secrets and the sudo password collected by the core in a native dialog) |
-| `adapters/opencode/` | OpenCode 2.x plugin (`nod_run` tool, approval through OpenCode's permission prompt on every call — "always" saves nothing; secrets and the sudo password collected by the core in a native dialog) |
-| `adapters/codex/` | Codex CLI MCP server (`nod_run` tool, approval through Codex's own tool prompt on every call in `prompt` mode, Allow/Cancel only, nothing remembered; values and the sudo password collected by the core in a native dialog) |
-| `adapters/antigravity/` | Antigravity (`agy`) plugin: the Codex MCP server (`nod_run` tool) plus a `PreToolUse` hook that forces Antigravity to ask on every call; values and the sudo password collected by the core in a native dialog |
-| `odd/tasks/` | Feature specifications and task tracking |
+```powershell
+irm https://raw.githubusercontent.com/blak0p/nod/main/install.ps1 | iex
+```
+
+> **No release is published yet.** These lines start working with the first
+> `core-v*` release. Until then, build from source: see
+> [docs/development.md](docs/development.md).
+
+The installer downloads the right binary from GitHub Releases, checks its
+SHA-256 checksum and puts `nod` in `~/.local/bin` (Windows:
+`%LOCALAPPDATA%\nod\bin`, added to your user PATH). Open a new terminal if
+`nod` is not found.
+
+## Connect your agents
+
+```sh
+nod setup
+```
+
+nod looks for the agents installed on your machine and opens a picker. The
+ones it finds are preselected.
+
+| Key | Action |
+|-----|--------|
+| `↑`/`k`, `↓`/`j` | move |
+| `space` | toggle an agent |
+| `a` | select all |
+| `enter` | install |
+| `q` | quit |
+
+Then it configures each chosen agent with that agent's own plugin mechanism
+and shows a spinner and a result line per agent. Running it again is safe:
+what is already set up is left alone.
+
+In scripts: `nod setup --agents codex,claude-code`, `nod setup --all-detected`,
+and `--dry-run` to preview. Start a new agent session afterwards so it loads nod.
+
+| Agent | Needs on `PATH` | Tools the agent gets |
+|-------|-----------------|----------------------|
+| Claude Code | `claude` | `nod_sudo`, `nod_secrets` |
+| OpenCode | `opencode` | `nod_sudo`, `nod_secrets` |
+| Codex | `codex` (and Node 20+) | `sudo`, `secrets` |
+| Pi | `pi` | `nod_sudo`, `nod_secrets` |
+| Gentle Shell | `gentle-shell` (uses the Pi package) | `nod_sudo`, `nod_secrets` |
+| Antigravity | `agy`, `npm` (and Node 20+) | `sudo`, `secrets` |
+
+How each one is wired: [docs/adapters.md](docs/adapters.md).
+
+## Try it
+
+Ask your agent, in plain words:
+
+- *"Use nod to run `apt update` as root."* A window shows the command with a root warning. Press **Run** and enter your sudo password.
+- *"Use nod to call my API with the secret `API_TOKEN`."* The agent writes the command with `$API_TOKEN`. nod asks you for the value and fills it in.
+
+Everything that needs neither root nor a secret keeps using the agent's normal
+shell tool. nod refuses those on purpose.
 
 ## Supported platforms
 
-Linux, macOS, Windows and WSL. The core detects the platform once and hands
-every OS-specific step to that platform's adapter.
+| Platform | Secret / password window |
+|----------|--------------------------|
+| Linux | pinentry, kdialog or zenity, else a terminal prompt (`systemd-ask-password`) |
+| macOS | system dialog (`osascript`) |
+| Windows | PowerShell credential dialog; `sudo` runs through Windows 11 `sudo` or `gsudo` and UAC confirms |
+| WSL | the Windows dialog, else the Linux ones |
 
-| Platform | Shell | Process-tree kill | `sudo: true` | Default secret dialog |
-|----------|-------|-------------------|--------------|-----------------------|
-| Linux | `/bin/sh -c` | process group | `sudo -A` with nod's askpass | pinentry → kdialog/zenity → systemd-ask-password |
-| macOS | `/bin/sh -c` | process group | `sudo -A` with nod's askpass | osascript |
-| Windows | `pwsh` if on `PATH`, else `powershell.exe` (`-NoProfile -NonInteractive -Command`) | `taskkill /T /F` | Windows 11 `sudo`, else `gsudo`, else a clear error and the command is not run; UAC confirms, nod collects no password | `powershell.exe` credential dialog |
-| WSL | `/bin/sh -c` | process group | `sudo -A` with nod's askpass | the Windows dialog via `powershell.exe` interop, falling back to the Linux chain |
+The native windows on macOS, Windows and WSL have not been tried on real
+machines yet. If something fails, please open an issue with your OS version
+and the error. Details: [docs/architecture.md](docs/architecture.md).
 
-`NOD_ASKPASS_PROGRAM` overrides the dialog on every platform. Details:
-[core/README.md](core/README.md).
-
-### Known limitations
-
-- On Windows an unelevated `taskkill` may not stop an elevated command. nod
-  reports it in the error ("could not stop the … it may still be running").
-
-### Testing status
-
-CI runs the test suite on Linux (Ubuntu, Fedora, Arch), Windows and
-WSL. macOS is covered by the darwin cross-build (`GOOS=darwin go build ./...`)
-until a macOS runner is available. The native dialogs, UAC elevation and killing
-elevated commands on Windows, WSL and macOS have **not** been tested on real
-machines yet. If something fails for you, please open an issue with your OS
-version and the error.
-
-## Build and install the core
+## Update
 
 ```sh
-cd core
-go test ./...
-go build -o ~/.local/bin/nod ./cmd/nod
-nod version
+nod update            # download, verify and replace the binary, then re-pin the adapters
+nod update --check    # only say whether a newer release exists
 ```
 
-Adapters look for `nod` on `PATH`, or at the path in `NOD_BIN`.
+nod also prints a one-line notice on stderr after `nod setup` and on the usage
+screen when a newer version exists. It never updates on its own, checks at most
+once a day and stays silent on errors. Turn it off with
+`NOD_NO_UPDATE_NOTIFIER=1`.
 
-CI (`.github/workflows/ci.yml`) runs five `core (<platform>)` jobs — ubuntu,
-windows, fedora, arch and wsl — on every PR and every push to main.
+## Uninstall
 
-See [core/README.md](core/README.md) for the protocol,
-[adapters/pi/README.md](adapters/pi/README.md) for the Pi adapter,
-[adapters/claude-code/README.md](adapters/claude-code/README.md) for the
-Claude Code adapter and
-[adapters/opencode/README.md](adapters/opencode/README.md) for the OpenCode
-adapter, [adapters/codex/README.md](adapters/codex/README.md) for the Codex
-adapter and [adapters/antigravity/README.md](adapters/antigravity/README.md) for
-the Antigravity plugin.
+nod has no uninstall command. Remove it by hand:
+
+1. Remove the plugin with each agent's own plugin command, or delete what
+   `nod setup` wrote: for Codex the `[mcp_servers.nod]` table in
+   `~/.codex/config.toml`; for Antigravity the folder
+   `~/.gemini/config/plugins/nod/`.
+2. Delete the binary (`~/.local/bin/nod`, or `%LOCALAPPDATA%\nod\bin\nod.exe`)
+   and the update-check cache (the `nod` folder in your user cache directory).
+
+## FAQ
+
+**Is it safe?** nod protects against *accidental* leakage: secrets staying out
+of the chat, the logs and the transcript. It does not defend against a
+malicious agent or a prompt injection that tricks you into pressing Run. Always
+read the command in the window before you approve.
+
+**Does the agent see my password or secrets?** No. The window is opened by
+nod, not by the agent, and the output is redacted before it goes back. The
+exception is Pi in its terminal mode, where Pi's own masked modal collects the
+value for nod; Pi never stores it and redacts it again.
+
+**What if I have no desktop (SSH, server)?** On Linux nod falls back to
+`systemd-ask-password` in the terminal. If no prompt program exists, the
+command is not run and the error says which to install. You can also point
+`NOD_ASKPASS_PROGRAM` at your own program.
+
+**`nod: command not found`.** Open a new terminal, or add `~/.local/bin` to your `PATH`.
+
+**`nod setup` skipped an agent.** Its command (`claude`, `codex`…) was not
+found on `PATH`, or `npm` is missing for Antigravity.
+
+## Learn more
+
+- [docs/](docs/README.md): architecture, development, adapters, releasing.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to help.
+- [LICENSE](LICENSE): MIT.

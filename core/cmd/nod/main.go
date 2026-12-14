@@ -9,24 +9,32 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 
 	"nod/core/protocol"
 	"nod/core/runner"
+	"nod/core/setup"
+	"nod/core/update"
 )
 
 // nodVersion is the release of this binary, independent of the protocol.
-const nodVersion = "0.1.0"
+// It is a var so release builds can set it with -ldflags "-X main.nodVersion=X.Y.Z".
+var nodVersion = "0.1.0"
 
 // maxRequestBytes bounds the request read from stdin.
 const maxRequestBytes = 1 << 20
 
-const usage = "usage: nod <version|exec>\n" +
+const usage = "usage: nod <version|exec|setup|update>\n" +
 	"  version  print the binary and protocol versions as JSON\n" +
-	"  exec     read one JSON request on stdin, run it, print one JSON response\n"
+	"  exec     read one JSON request on stdin, run it, print one JSON response\n" +
+	"  setup    detect installed agents and configure the nod adapter for the chosen ones\n" +
+	"  update   update the nod binary and the adapters installed by setup (--check, --version X.Y.Z)\n"
 
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
+		notify()
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -34,12 +42,49 @@ func main() {
 		writeJSON(map[string]any{"nod": nodVersion, "protocol": protocol.Version})
 	case "exec":
 		writeJSON(execRequest(os.Stdin))
+	case "setup":
+		setup.AdapterVersion = nodVersion // adapters ship with the core's version
+		code := setup.Run(os.Args[2:], os.Environ(), os.Stdin, os.Stdout, os.Stderr)
+		notify()
+		os.Exit(code)
+	case "update":
+		os.Exit(runUpdate(os.Args[2:]))
 	case "askpass": // internal: SUDO_ASKPASS helper spawned by sudo
 		os.Exit(askpass(os.Args[2:]))
 	default:
 		fmt.Fprint(os.Stderr, usage)
+		notify()
 		os.Exit(2)
 	}
+}
+
+func runUpdate(args []string) int {
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nod update: cannot locate the running binary:", err)
+		return 1
+	}
+	return update.Run(args, update.Config{
+		Exe: exe, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Current: nodVersion,
+		APIURL: os.Getenv("NOD_UPDATE_API_URL"), BaseURL: os.Getenv("NOD_UPDATE_BASE_URL"),
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+	})
+}
+
+// notify prints the new-version hint on stderr. Only setup and the usage
+// screen call it: exec, askpass and version output is parsed by adapters.
+func notify() {
+	dir, _ := os.UserCacheDir()
+	if dir != "" {
+		dir = filepath.Join(dir, "nod")
+	}
+	update.Notice(update.NoticeConfig{
+		Current: nodVersion, APIURL: os.Getenv("NOD_UPDATE_API_URL"), CacheDir: dir,
+		Stderr: os.Stderr, Disabled: os.Getenv("NOD_NO_UPDATE_NOTIFIER") == "1",
+	})
 }
 
 func execRequest(r io.Reader) protocol.Response {

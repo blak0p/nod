@@ -1,8 +1,8 @@
 # nod adapter for Antigravity (agy CLI)
 
 A native Antigravity plugin that gives `agy` two MCP tools, `sudo` and
-`secrets`, served by the existing nod MCP server of the Codex adapter
-(`adapters/codex/src/server.js`, not a copy):
+`secrets`, served by the existing nod MCP server of the Codex adapter (the published
+`nod-codex` package, not a copy):
 
 - `sudo` — run a shell command as root.
 - `secrets` — run a shell command with the named secrets injected.
@@ -21,20 +21,28 @@ refuses a request that needs neither sudo nor a secret.
 Requirements: `agy`, Node 20+ and the `nod` core binary **on the `PATH` of the
 agy process** (or `NOD_BIN` set in its environment).
 
+Normally `nod setup` does this (`nod setup --agents antigravity`): it downloads
+`nod-antigravity@<version>` with `npm pack` (needs `npm` on `PATH`; without it
+the agent is skipped), writes `plugin.json` and `mcp_config.json` into
+`~/.gemini/config/plugins/nod/` and pins the MCP server to the same version
+(`npx -y nod-codex@<version>`). No checkout needed.
+
+From a checkout (development), run the script instead:
+
 ```sh
-adapters/antigravity/install.sh
+adapters/antigravity/install.sh       # or: NOD_REPO=/path/to/nod nod setup --agents antigravity
 agy plugin list                       # nod (enabled) — 1 MCP server
 agy plugin validate --strict ~/.gemini/config/plugins/nod
 ```
 
-The script copies the plugin into `~/.gemini/config/plugins/nod/` and writes
-`mcp_config.json` there with the absolute path of this checkout's
-`adapters/codex/src/server.js` filled in. Plugin-relative paths in
-`mcp_config.json` are undocumented, so the committed
-`adapters/antigravity/nod/mcp_config.json` is a template
-(`__NOD_CODEX_SERVER__`). Re-run the script after pulling to update the copy; an
-older install that still ships `hooks.json`/`hooks/` is replaced by the current
-files.
+The script writes the same two files with the absolute path of this checkout's
+`adapters/codex/src/server.js` (run with `node`) instead of npx. The committed
+`adapters/antigravity/nod/mcp_config.json` is a template whose
+`__NOD_VERSION__` is filled in by the installer, because plugin-relative paths
+in `mcp_config.json` are undocumented. Run from the published package (no
+`../codex`), the script falls back to `npx -y nod-codex@<plugin version>`.
+Re-run after pulling to update the copy; an older install that still ships
+`hooks.json`/`hooks/` is replaced by the current files.
 
 If you registered nod globally before (`agy mcp add nod …`), remove that entry:
 `agy mcp remove nod`.

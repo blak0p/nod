@@ -1,0 +1,211 @@
+name: release
+
+# Core binary releases and adapter publishing (odd/tasks/distribution.md
+# T2/S3, T5/S4): a tag of the form core-vX.Y.Z builds nod for
+# linux/darwin/windows x amd64/arm64 (CGO off, cross-compiled from one
+# runner), names the assets nod-<goos>-<goarch> (.exe on windows), writes
+# checksums.txt (sha256sum format) and attaches everything to a GitHub
+# Release. Pushing the tag is the decision to publish; the npm job also waits
+# for a maintainer's approval in the protected "npm" environment.
+#
+# Order matters: the GitHub Release is created as a draft, the adapters are
+# published to npm, and only then is the release made public. A core binary
+# pins `nod setup`'s npm installs to its own version, so install.sh and
+# `nod update` (which read the latest public release) must never serve a core
+# whose adapters are not on npm yet.
+#
+# The same tag then publishes the five adapters to npm at the same X.Y.Z
+# (core and adapters share one version per release). The npm job lives in
+# this file, not a separate workflow, so it can need the binaries job (npm
+# packages are pinned by `nod setup` to a version whose binaries exist) and
+# so npm trusted publishing has a single workflow filename to trust:
+# release.yml. It authenticates with GitHub OIDC; there is no NPM_TOKEN.
+on:
+  push:
+    tags:
+      - "core-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: version guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the ancestry check below needs history
+      - id: v
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#core-v}"
+          # Plain semver only: no prerelease, build metadata or leading zeros.
+          if ! printf '%s' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "tag $TAG is not core-vX.Y.Z with plain semver X.Y.Z" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: tag must be on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "tag $GITHUB_REF_NAME ($GITHUB_SHA) is not reachable from origin/main: merge to main first and tag from main" >&2
+            exit 1
+          fi
+      - name: hard-coded versions match the tag
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: sh scripts/check-versions.sh "$VERSION"
+
+  test:
+    name: core tests
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: go test
+        working-directory: core
+        run: go test ./...
+
+  release:
+    name: core binaries
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: hashFiles('core/go.mod') != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: build all targets
+        working-directory: core
+        shell: bash
+        env:
+          # Tag core-vX.Y.Z -> version X.Y.Z injected into main.nodVersion.
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            ext=""
+            [ "$GOOS" = windows ] && ext=".exe"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+              go build -trimpath -ldflags "-X main.nodVersion=${VERSION}" \
+                -o "../dist/nod-${GOOS}-${GOARCH}${ext}" ./cmd/nod
+          done
+          ls -la ../dist
+      - name: write checksums.txt
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          ls nod-* >/dev/null 2>&1 || { echo "no nod-* assets found" >&2; exit 1; }
+          sha256sum nod-* > checksums.txt
+          cat checksums.txt
+      - name: create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ needs.version.outputs.version }}"
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "nod core $version" \
+            --verify-tag \
+            --draft \
+            dist/nod-* dist/checksums.txt
+
+  npm:
+    name: publish adapters (npm)
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # A protected environment (required reviewers, core-v* tags only): an npm
+    # publish waits for a maintainer's approval, and each npm trusted
+    # publisher names this environment, so no other job can publish.
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24" # npm >= 11.5.1 is required for trusted publishing
+          registry-url: https://registry.npmjs.org
+      - name: publish the five adapters at the tag version
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm --version
+          for dir in pi opencode codex claude-code antigravity; do
+            pkg="adapters/$dir"
+            # The repo keeps private:true so nothing publishes by accident;
+            # it is dropped here only, in this CI checkout, with the version.
+            # LICENSE is copied in because npm ships the one in the package dir.
+            cp LICENSE "$pkg/LICENSE"
+            node -e '
+              const fs = require("fs");
+              const f = process.argv[1] + "/package.json";
+              const j = JSON.parse(fs.readFileSync(f, "utf8"));
+              delete j.private;
+              j.version = process.argv[2];
+              fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+            ' "$pkg" "$VERSION"
+            name=$(node -p 'require("./'"$pkg"'/package.json").name')
+            # A re-run after a partial failure skips what is already out
+            # (an npm version can never be republished), so it converges.
+            # Ask anonymously: setup-node's .npmrc carries a placeholder token
+            # the registry may answer with 401, which would hide the version.
+            if [ "$(NPM_CONFIG_USERCONFIG=/dev/null npm view "$name@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
+              echo "$name@$VERSION is already published; skipping"
+              continue
+            fi
+            echo "::group::publish $name@$VERSION"
+            (cd "$pkg" && npm publish --provenance --access public)
+            echo "::endgroup::"
+          done
+
+  publish-release:
+    name: publish the GitHub Release
+    needs: [version, release, npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: make the draft release public and latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
