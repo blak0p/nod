@@ -50,15 +50,20 @@ npm uses [trusted publishing](https://docs.npmjs.com/trusted-publishers)
 
 ## If a run is rejected or fails midway
 
-A rejected `npm` approval (or any failure after `core binaries`) leaves a
-**draft** GitHub Release and the tag behind. Nothing public was served, but a
-re-run would hit "release already exists". Clean up, then retry:
+A rejected `npm` approval, or any failure after `core binaries`, leaves a
+**draft** GitHub Release and the tag behind. Nothing has been served to users
+yet: `install.sh` and `nod update` only see published releases.
 
-1. Delete the draft release: `gh release delete core-vX.Y.Z --yes` (leave the
-   tag if you only want to re-run).
-2. If the cause was in the code, also delete the tag
-   (`git push origin :refs/tags/core-vX.Y.Z && git tag -d core-vX.Y.Z`), fix,
-   and tag again from `main`.
-3. If the cause was external (approval, npm trusted-publisher setting), keep
-   the tag and re-run **only the failed jobs** from the Actions UI. Versions
-   already on npm are skipped.
+- **The cause is external** (the approval was rejected, a trusted-publisher
+  setting was missing): fix it, keep the draft and the tag, and re-run **only
+  the failed jobs** from the Actions UI. Adapters already on npm are skipped
+  and the final job publishes the existing draft. Do not re-run all jobs:
+  `core binaries` would fail with "release already exists".
+- **The cause is in the code and no adapter reached npm yet:** delete the draft
+  (`gh release delete core-vX.Y.Z --yes`) and the tag
+  (`git push origin :refs/tags/core-vX.Y.Z && git tag -d core-vX.Y.Z`), fix the
+  code on `main`, and tag the same version again.
+- **The cause is in the code and some adapter already reached npm:** npm
+  versions are immutable, so never reuse that version. Delete the draft, leave
+  the tag alone, fix the code, run `scripts/bump-version.sh` to the next patch
+  version (X.Y.Z+1) and release that one.
