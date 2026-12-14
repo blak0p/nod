@@ -120,6 +120,25 @@ or mirrored installs, set `NOD_INSTALL_BASE_URL` (release downloads) and
 `NOD_INSTALL_API_URL` (release list); `NOD_INSTALL_DIR` overrides the install
 directory.
 
+### Updating
+
+```sh
+nod update            # download, verify (sha256) and replace the binary, then run `nod setup --upgrade`
+nod update --check    # only report whether a newer release exists
+nod update --version X.Y.Z
+```
+
+`nod update` resolves the latest `core-v*` release exactly like `install.sh`,
+fails closed on a checksum mismatch (the installed binary is left untouched),
+and then re-pins the adapters that `nod setup` installed. `NOD_UPDATE_API_URL`
+and `NOD_UPDATE_BASE_URL` override the GitHub endpoints.
+
+After `nod setup` and on the usage screen, nod prints a one-line notice on
+stderr when a newer release exists (it never updates on its own). It checks at
+most once every 24 hours (cached in your user cache directory under `nod`),
+times out after 2 seconds and stays silent on errors. `nod exec`, `nod version`
+and `nod askpass` never print it. Opt out with `NOD_NO_UPDATE_NOTIFIER=1`.
+
 ## Build and install the core
 
 ```sh
