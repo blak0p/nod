@@ -59,11 +59,9 @@ yet: `install.sh` and `nod update` only see published releases.
   the failed jobs** from the Actions UI. Adapters already on npm are skipped
   and the final job publishes the existing draft. Do not re-run all jobs:
   `core binaries` would fail with "release already exists".
-- **The cause is in the code and no adapter reached npm yet:** delete the draft
-  (`gh release delete core-vX.Y.Z --yes`) and the tag
-  (`git push origin :refs/tags/core-vX.Y.Z && git tag -d core-vX.Y.Z`), fix the
-  code on `main`, and tag the same version again.
-- **The cause is in the code and some adapter already reached npm:** npm
-  versions are immutable, so never reuse that version. Delete the draft, leave
-  the tag alone, fix the code, run `scripts/bump-version.sh` to the next patch
-  version (X.Y.Z+1) and release that one.
+- **The cause is in the code:** `core-v*` tags are protected (they cannot be
+  deleted or moved, so nobody can repoint a released version), and npm versions
+  are immutable. Never reuse the version: delete the draft
+  (`gh release delete core-vX.Y.Z --yes`), fix the code on `main`, run
+  `scripts/bump-version.sh` to the next patch version (X.Y.Z+1) and release
+  that one.
