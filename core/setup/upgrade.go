@@ -68,10 +68,11 @@ func (e env) claudeCodeUpgrade() (bool, error) {
 		return false, err
 	}
 	id := "nod@" + name
-	if !hasWord(plugins, id) {
-		return false, errNotConfigured
-	}
+	installed := hasWord(plugins, id)
 	if local {
+		if !installed {
+			return false, errNotConfigured
+		}
 		return false, nil // a checkout has no tag to pin
 	}
 	list, err := e.run("claude", "plugin", "marketplace", "list", "--json")
@@ -82,20 +83,40 @@ func (e env) claudeCodeUpgrade() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if present && current.Repo == "blak0p/nod" && current.Ref == "core-v"+AdapterVersion {
+	// Without the plugin, only a surviving nod marketplace (a failed earlier
+	// upgrade) counts as configured and gets repaired.
+	if !installed && !(present && current.Repo == "blak0p/nod") {
+		return false, errNotConfigured
+	}
+	atPin := present && current.Repo == "blak0p/nod" && current.Ref == "core-v"+AdapterVersion
+	if installed && atPin {
 		return false, nil
 	}
 	if e.dryRun {
 		e.plan("claude-code", "run: claude plugin marketplace remove %s, then add %s", name, market)
 		return false, nil
 	}
-	if present {
-		if _, err := e.run("claude", "plugin", "marketplace", "remove", name); err != nil {
-			return false, err
+	if !atPin {
+		if present {
+			if _, err := e.run("claude", "plugin", "marketplace", "remove", name); err != nil {
+				return false, err
+			}
 		}
-	}
-	if _, err := e.run("claude", "plugin", "marketplace", "add", market); err != nil {
-		return true, err
+		if _, err := e.run("claude", "plugin", "marketplace", "add", market); err != nil {
+			if present {
+				// Put the previous source back so nod is not lost.
+				previous := current.Repo
+				if current.Ref != "" {
+					previous += "#" + current.Ref
+				}
+				if _, rerr := e.run("claude", "plugin", "marketplace", "add", previous); rerr == nil && installed {
+					if out, lerr := e.run("claude", "plugin", "list"); lerr == nil && !hasWord(out, id) {
+						_, _ = e.run("claude", "plugin", "install", id)
+					}
+				}
+			}
+			return true, err
+		}
 	}
 	// Removing a marketplace can uninstall its plugins: restore the install.
 	if plugins, err = e.run("claude", "plugin", "list"); err != nil {

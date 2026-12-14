@@ -125,9 +125,9 @@ func TestUpgradeClaudeCode(t *testing.T) {
 
 	// Installed without nod: left alone.
 	truncateAgentLog(t, logDir, "claude")
-	claudeUpgradeOut(logDir, "  ❯ other@other\n")
+	claudeUpgradeOut(logDir, "  ❯ other@other\n[]\n")
 	code, stdout, _ = runSetup([]string{"--upgrade"}, env, "")
-	if got := agentLog(t, logDir, "claude"); code != 0 || got != "plugin list\n" || stdout != "claude-code: skipped (nod not configured)\n" {
+	if got := agentLog(t, logDir, "claude"); code != 0 || got != "plugin list\nplugin marketplace list --json\n" || stdout != "claude-code: skipped (nod not configured)\n" {
 		t.Errorf("unconfigured: code %d log %q stdout %q", code, got, stdout)
 	}
 }
@@ -309,5 +309,61 @@ func TestUpgradeReadsOpencodeColumns(t *testing.T) {
 	code, stdout, _ = runSetup([]string{"--upgrade"}, env, "")
 	if code != 0 || stdout != "opencode: configured\n" || agentLog(t, logDir, "opencode") != "plugin list\nplugin add nod-opencode@2.0.0\n" {
 		t.Errorf("older: code %d stdout %q log %q", code, stdout, agentLog(t, logDir, "opencode"))
+	}
+}
+
+func TestUpgradeClaudeCodeAddFailureKeepsNod(t *testing.T) {
+	withVersion(t, "9.9.9")
+	for _, c := range []struct{ entry, previous string }{
+		{`{"name":"nod","repo":"blak0p/nod","ref":"core-v0.1.0"}`, "blak0p/nod#core-v0.1.0"},
+		{`{"name":"nod","repo":"blak0p/nod"}`, "blak0p/nod"},
+	} {
+		env, _, _, logDir := releaseEnv(t, "claude")
+		claudeUpgradeOut(logDir, "  ❯ nod@nod\n["+c.entry+"]\n")
+		writeFile(t, filepath.Join(logDir, "claude.out2"), "  ❯ other@other\n")
+		writeFile(t, filepath.Join(logDir, "claude.fail"), "plugin marketplace add blak0p/nod#core-v9.9.9\n")
+		code, stdout, _ := runSetup([]string{"--upgrade"}, env, "")
+		want := "plugin list\nplugin marketplace list --json\nplugin marketplace remove nod\n" +
+			"plugin marketplace add blak0p/nod#core-v9.9.9\nplugin marketplace add " + c.previous + "\nplugin list\nplugin install nod@nod\n"
+		if got := agentLog(t, logDir, "claude"); got != want {
+			t.Errorf("log = %q, want %q", got, want)
+		}
+		if code != 1 || !strings.HasPrefix(stdout, "claude-code: failed: ") {
+			t.Errorf("code %d stdout %q", code, stdout)
+		}
+	}
+}
+
+func TestUpgradeClaudeCodeRepairsMissingPlugin(t *testing.T) {
+	withVersion(t, "9.9.9")
+	env, _, _, logDir := releaseEnv(t, "claude")
+	claudeUpgradeOut(logDir, "  ❯ other@other\n[{\"name\":\"nod\",\"repo\":\"blak0p/nod\",\"ref\":\"core-v0.1.0\"}]\n")
+	code, stdout, _ := runSetup([]string{"--upgrade"}, env, "")
+	want := "plugin list\nplugin marketplace list --json\nplugin marketplace remove nod\n" +
+		"plugin marketplace add blak0p/nod#core-v9.9.9\nplugin list\nplugin install nod@nod\n"
+	if got := agentLog(t, logDir, "claude"); code != 0 || got != want || stdout != "claude-code: configured\n" {
+		t.Errorf("stale pin: code %d log %q stdout %q", code, got, stdout)
+	}
+
+	truncateAgentLog(t, logDir, "claude")
+	claudeUpgradeOut(logDir, "  ❯ other@other\n[{\"name\":\"nod\",\"repo\":\"blak0p/nod\",\"ref\":\"core-v9.9.9\"}]\n")
+	code, stdout, _ = runSetup([]string{"--upgrade"}, env, "")
+	want = "plugin list\nplugin marketplace list --json\nplugin list\nplugin install nod@nod\n"
+	if got := agentLog(t, logDir, "claude"); code != 0 || got != want || stdout != "claude-code: configured\n" {
+		t.Errorf("at pin: code %d log %q stdout %q", code, got, stdout)
+	}
+
+	truncateAgentLog(t, logDir, "claude")
+	claudeUpgradeOut(logDir, "  ❯ other@other\n[{\"name\":\"nod\",\"repo\":\"someone/else\"}]\n")
+	code, stdout, _ = runSetup([]string{"--upgrade"}, env, "")
+	if got := agentLog(t, logDir, "claude"); code != 0 || got != "plugin list\nplugin marketplace list --json\n" || stdout != "claude-code: skipped (nod not configured)\n" {
+		t.Errorf("foreign: code %d log %q stdout %q", code, got, stdout)
+	}
+}
+
+func TestHasMarketplaceRealOutput(t *testing.T) {
+	out := "Configured marketplaces:\n\n  ❯ claude-plugins-official\n    Source: GitHub (anthropics/claude-plugins-official)\n\n  ❯ nod-local\n    Source: Folder (/x)\n"
+	if !hasMarketplace(out, "nod-local") || hasMarketplace(out, "nod") {
+		t.Error("hasMarketplace on real CLI output")
 	}
 }

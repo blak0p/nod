@@ -36,7 +36,12 @@ func fakeAgents(t *testing.T, dir string, names ...string) (logDir string) {
 		exit := shQuote(filepath.Join(logDir, name+".exit"))
 		script := "#!/bin/sh\n" +
 			"printf '%s\\n' \"$*\" >> " + shQuote(filepath.Join(logDir, name+".log")) + "\n" +
-			"if [ -f " + out + " ]; then while IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done < " + out + "; fi\n" +
+			"fail=" + shQuote(filepath.Join(logDir, name+".fail")) + "; failed=" + shQuote(filepath.Join(logDir, name+".failed")) + "; out2=" + shQuote(filepath.Join(logDir, name+".out2")) + "\n" +
+			// <name>.fail holds an argv prefix: a matching call exits 1 and, from
+			// then on, <name>.out2 (when present) replaces <name>.out.
+			"if [ -f \"$fail\" ]; then read -r p < \"$fail\"; case \"$*\" in \"$p\"*) : > \"$failed\"; echo boom >&2; exit 1;; esac; fi\n" +
+			"if [ -f \"$failed\" ] && [ -f \"$out2\" ]; then out=\"$out2\"; else out=" + out + "; fi\n" +
+			"if [ -f \"$out\" ]; then while IFS= read -r l || [ -n \"$l\" ]; do printf '%s\\n' \"$l\"; done < \"$out\"; fi\n" +
 			"if [ -f " + exit + " ]; then read -r code < " + exit + "; exit \"$code\"; fi\n" +
 			"exit 0\n"
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
