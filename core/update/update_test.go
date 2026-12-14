@@ -136,10 +136,14 @@ func TestUpdateReplacesAndRunsSetupUpgrade(t *testing.T) {
 	}
 	logf := filepath.Join(t.TempDir(), "argv")
 	f := newFake(t, "#!/bin/sh\necho \"$@\" > "+logf+"\nexit 7\n")
-	cfg, exe, _, _ := setup(t, f, "1.4.0")
+	cfg, exe, _, errb := setup(t, f, "1.4.0")
 	code := Run(nil, cfg)
 	if code != 7 {
 		t.Fatalf("code %d, want setup's 7", code)
+	}
+	// The core is already replaced: the user must be told how to finish.
+	if want := "nod update: the core is now 1.5.0 but re-pinning the agents failed; run `nod setup --upgrade` to retry\n"; !strings.HasSuffix(errb.String(), want) {
+		t.Fatalf("stderr %q, want suffix %q", errb.String(), want)
 	}
 	if read(t, exe) != string(f.bin) {
 		t.Fatal("binary not replaced")
@@ -223,5 +227,15 @@ func TestNoticeSilentCases(t *testing.T) {
 	Notice(cfg)
 	if errb.Len() != 0 {
 		t.Fatalf("network error printed %q", errb.String())
+	}
+}
+
+// Without a cache directory there is no throttle: no request is made at all.
+func TestNoticeWithoutCacheDirMakesNoRequest(t *testing.T) {
+	f := newFake(t, "NEW")
+	cfg, errb := noticeCfg(f, "", time.Now())
+	Notice(cfg)
+	if errb.Len() != 0 || atomic.LoadInt32(&f.requests) != 0 {
+		t.Fatalf("stderr %q requests %d", errb.String(), atomic.LoadInt32(&f.requests))
 	}
 }

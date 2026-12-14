@@ -370,7 +370,7 @@ exit 1
 			fmt.Fprint(w, `[{"tag_name":"core-v99.0.0"}]`)
 		}))
 		defer srv.Close()
-		env := append(os.Environ(), "NOD_UPDATE_API_URL="+srv.URL, "XDG_CACHE_HOME="+t.TempDir(), "HOME="+t.TempDir(), "LOCALAPPDATA="+t.TempDir())
+		env := append(os.Environ(), "NOD_NO_UPDATE_NOTIFIER=", "NOD_UPDATE_API_URL="+srv.URL, "XDG_CACHE_HOME="+t.TempDir(), "HOME="+t.TempDir(), "LOCALAPPDATA="+t.TempDir())
 		run := func(extra string, args ...string) (string, string, error) {
 			cmd := exec.Command(bin, args...)
 			cmd.Env = append(env, extra)
@@ -403,4 +403,11 @@ exit 1
 			t.Fatalf("err=%v out=%q", err, out)
 		}
 	})
+}
+
+// init keeps every subprocess off the network and the real user cache: the
+// new-version notice runs on the usage screen and after setup. The notice
+// test re-enables it against a local server and temp cache dirs.
+func init() {
+	os.Setenv("NOD_NO_UPDATE_NOTIFIER", "1")
 }

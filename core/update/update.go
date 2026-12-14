@@ -219,11 +219,14 @@ func Run(args []string, cfg Config) int {
 	cmd := exec.Command(cfg.Exe, "setup", "--upgrade")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = cfg.Stdin, cfg.Stdout, cfg.Stderr
 	if err := cmd.Run(); err != nil {
+		// The core is already replaced and a re-run of `nod update` would say
+		// it is up to date, so tell the user how to finish the re-pin.
+		hint := "the core is now " + target + " but re-pinning the agents failed; run `nod setup --upgrade` to retry"
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return ee.ExitCode()
+			return fail(ee.ExitCode(), "%s", hint)
 		}
-		return fail(1, "running setup --upgrade: %v", err)
+		return fail(1, "running setup --upgrade: %v\nnod update: %s", err, hint)
 	}
 	return 0
 }
@@ -292,7 +295,9 @@ type cacheFile struct {
 // Notice prints a one-line hint on stderr when a newer release exists. It
 // checks the network at most once per 24h and is silent on any error.
 func Notice(cfg NoticeConfig) {
-	if cfg.Disabled || cfg.Stderr == nil {
+	// Without a cache there is no 24h throttle: skip rather than query
+	// GitHub on every run.
+	if cfg.Disabled || cfg.Stderr == nil || cfg.CacheDir == "" {
 		return
 	}
 	if cfg.Now == nil {
