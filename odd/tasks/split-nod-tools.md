@@ -33,7 +33,7 @@ prompt, because every call of either tool opens nod's native window with Run/Den
 
 ## Log
 
-- L1 (user, verbatim, 2026-12-12): «quiero que simplemente partas en dos tools una para sudo y comando y otra para secretos nada mas y quitamos esto mira [Image #1: OpenCode "Permission required · Call tool nod_run · Tool: nod_run · Allow once / Reject"] porque si te das cuenta aqui lo volvemos a decir [Image #2: nod's native window "sudo password · Command: whoami · cwd: /home/alejandro/dev/dotfiles · secrets: none · sudo: yes · ⚠ runs as root · Contraseña · Deny / Run"] y asi es mas autonomo»
+- L1 (user, verbatim, 2026-12-12): «quiero que simplemente partas en dos tools una para sudo y comando y otra para secretos nada mas y quitamos esto mira [Image #1: OpenCode "Permission required · Call tool nod_run · Tool: nod_run · Allow once / Reject"] porque si te das cuenta aqui lo volvemos a decir [Image #2: nod's native window "sudo password · Command: whoami · cwd: ~/dev/dotfiles · secrets: none · sudo: yes · ⚠ runs as root · Contraseña · Deny / Run"] y asi es mas autonomo»
 - L2 (user, verbatim, earlier in the same decision): «digo que lo de la tool que pregunta denyo run eso es una gilipollez ya que la propia ventana de nod ya tiene deny o run»; scope answer: «Todos (Recomendada)» (all harnesses).
 - L3 (user, verbatim): «osea como un mcp que tiene sub tools pues aqui lo mismo o eso no se puede? o si no se» — yes: one MCP server with two tools; plugins register two prefixed tools.
 - L4 (user decision, verbatim choice): «nod los rechaza (Recomendada)» — nod_run only accepts requests with secrets or sudo, so nod's window with Deny/Run always appears; a plain command goes through the agent's normal shell.

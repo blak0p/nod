@@ -25,7 +25,6 @@ adapters/claude-code/
     hooks/register.js         all mod logic (pure + thin glue, unit-tested)
   .claude-plugin/marketplace.json   local marketplace definition
   test/register.test.mjs      unit tests with a fake $ (node --test, no deps)
-  spike/                      throwaway research spike (reference evidence, T1)
 ```
 
 Most users should run `nod setup` instead (see the [main README](../../README.md#connect-your-agents) and [docs/adapters.md](../../docs/adapters.md)); the steps below are for installing from a checkout.
@@ -65,8 +64,7 @@ Option 1 — one session only, no install:
 claude --plugin-dir ./adapters/claude-code/nod
 ```
 
-Option 2 — local marketplace, persists across sessions (same pattern as the
-spike README, `spike/README.md`):
+Option 2 — local marketplace, persists across sessions:
 
 1. Create a marketplace directory outside the repo:
 
@@ -81,7 +79,7 @@ spike README, `spike/README.md`):
    {
      "name": "cc-nod-market",
      "description": "Local nod marketplace",
-     "owner": { "name": "alejandro" },
+     "owner": { "name": "you" },
      "plugins": [
        { "name": "nod", "source": "./plugins/nod", "description": "nod Claude Code adapter" }
      ]

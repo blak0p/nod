@@ -116,7 +116,6 @@ adapters/opencode/
     src/core.js               core detection (nod version) and nod exec
     src/request.js            protocol v1 request (names/flags only) + result
   test/                       unit tests with a fake ctx (node --test, no deps)
-  spike/NOTES.md              T1 spike evidence against OpenCode v2.5.0
   package.json                test harness only (npm test)
 ```
 
