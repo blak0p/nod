@@ -41,10 +41,15 @@ npm uses [trusted publishing](https://docs.npmjs.com/trusted-publishers)
 
 ## After the tag
 
-1. Approve the `npm` deployment in the workflow run.
-2. If a package is not configured, its publish fails with 404/401 and the job
+1. Before approving, put the release notes on the draft. Write them in
+   `docs/release-notes/X.Y.Z.md` (merged to `main` before tagging), then:
+   `gh release edit core-vX.Y.Z --notes-file docs/release-notes/X.Y.Z.md`.
+   The workflow creates the release with a title only; the final job publishes
+   whatever notes the draft has.
+2. Approve the `npm` deployment in the workflow run.
+3. If a package is not configured, its publish fails with 404/401 and the job
    stops: fix the setting and re-run the failed job.
-3. Check the release is public, `checksums.txt` is attached, and
+4. Check the release is public, `checksums.txt` is attached, and
    `curl -fsSL https://raw.githubusercontent.com/blak0p/nod/main/install.sh | sh`
    then `nod version` report `X.Y.Z`.
 
