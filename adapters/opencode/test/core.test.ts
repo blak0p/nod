@@ -242,7 +242,7 @@ test("runExec: a valid JSON response is returned as-is", async (t) => {
   const wrapper = join(dir, "nod-wrapper");
   writeFileSync(
     wrapper,
-    `#!/bin/sh\necho '{"version":1,"ok":true,"exit_code":0,"output":"hi\\n"}'\n`,
+    `#!/bin/sh\nprintf '%s\\n' '{"version":1,"ok":true,"exit_code":0,"output":"hi\\n"}'\n`,
   );
   chmodSync(wrapper, 0o755);
   const resp = await runExec(wrapper, { version: 1, command: "true" });
