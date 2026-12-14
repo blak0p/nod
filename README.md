@@ -40,10 +40,6 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/blak0p/nod/main/install.ps1 | iex
 ```
 
-> **No release is published yet.** These lines start working with the first
-> `core-v*` release. Until then, build from source: see
-> [docs/development.md](docs/development.md).
-
 The installer downloads the right binary from GitHub Releases, checks its
 SHA-256 checksum and puts `nod` in `~/.local/bin` (Windows:
 `%LOCALAPPDATA%\nod\bin`, added to your user PATH). Open a new terminal if
