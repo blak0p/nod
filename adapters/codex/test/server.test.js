@@ -49,11 +49,11 @@ echo $$ > "${dir}/pid"
 cmd=$(sed -n 's/.*"command":"\\([^"]*\\)".*/\\1/p' "${dir}/request.json")
 case "$cmd" in
   sleep) exec sleep 30 ;;
-  fail) echo '{"version":1,"ok":false,"exit_code":3,"output":"boom [REDACTED]\\n","truncated":false,"error":""}' ;;
+  fail) printf '%s\\n' '{"version":1,"ok":false,"exit_code":3,"output":"boom [REDACTED]\\n","truncated":false,"error":""}' ;;
   err) echo '{"version":1,"ok":false,"exit_code":-1,"output":"","truncated":false,"error":"timed out"}' ;;
   garbage) echo 'not json' ;;
   trunc) echo '{"version":1,"ok":true,"exit_code":0,"output":"tail","truncated":true,"error":""}' ;;
-  *) echo '{"version":1,"ok":true,"exit_code":0,"output":"hello [REDACTED]\\n","truncated":false,"error":""}' ;;
+  *) printf '%s\\n' '{"version":1,"ok":true,"exit_code":0,"output":"hello [REDACTED]\\n","truncated":false,"error":""}' ;;
 esac
 `;
   if (!noCore) {
