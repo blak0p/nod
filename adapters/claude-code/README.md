@@ -51,6 +51,12 @@ claude plugin marketplace add blak0p/nod#core-v0.1.0
 claude plugin install nod@nod
 ```
 
+To move to a newer release, run `nod update` (or `nod setup --upgrade`): it
+removes the marketplace and adds it again at the new tag
+(`claude plugin marketplace remove nod`, then `add blak0p/nod#core-v<new>`),
+and reinstalls `nod@nod` if the removal dropped it. Nothing changes when the
+marketplace is already at the running version.
+
 Option 1 — one session only, no install:
 
 ```bash

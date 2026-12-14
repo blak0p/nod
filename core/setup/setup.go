@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -28,9 +29,13 @@ const cliTimeout = 5 * time.Minute
 
 // Usage is the help text of `nod setup`.
 const Usage = "usage: nod setup [--agents a,b | --all-detected] [--dry-run]\n" +
+	"       nod setup --upgrade [--agents a,b] [--dry-run]\n" +
 	"  --agents a,b    configure these agents: claude-code, opencode, codex, pi, gentle-shell, antigravity\n" +
 	"  --all-detected  configure every agent whose CLI is on PATH\n" +
 	"  --dry-run       print what would run or change, change nothing\n" +
+	"  --upgrade       non-interactive (no picker, no prompt): re-pin nod to this version in every\n" +
+	"                  agent that already has it; agents without nod are left alone. With --agents,\n" +
+	"                  only those; --all-detected is the default. Exits 1 if any agent failed.\n" +
 	"Without --agents or --all-detected, setup opens a picker (needs a terminal):\n" +
 	"  up/k down/j move, space toggle, a all, enter install, q quit.\n" +
 	"Claude Code and Antigravity install from the release (pinned to this nod's version);\n" +
@@ -44,6 +49,13 @@ var AdapterVersion = "0.1.0"
 
 // pkg returns name pinned to AdapterVersion ("nod-codex@0.1.0").
 func pkg(name string) string { return name + "@" + AdapterVersion }
+
+// semverRe is a release version as release.yml accepts it: X.Y.Z, no
+// prerelease, no build metadata, no leading zeros.
+var semverRe = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// errNotConfigured marks an agent where --upgrade finds no nod to upgrade.
+var errNotConfigured = errSkipped{"nod not configured"}
 
 // agent is one supported agent: its setup name and the CLI that proves it is installed.
 type agent struct {
@@ -148,6 +160,7 @@ func Run(args []string, vars []string, stdin io.Reader, stdout, stderr io.Writer
 	agentList := fs.String("agents", "", "")
 	allDetected := fs.Bool("all-detected", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
+	upgrade := fs.Bool("upgrade", false, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stderr, Usage)
@@ -160,9 +173,13 @@ func Run(args []string, vars []string, stdin io.Reader, stdout, stderr io.Writer
 		fmt.Fprint(stderr, Usage)
 		return 2
 	}
+	if !semverRe.MatchString(AdapterVersion) {
+		fmt.Fprintf(stderr, "nod setup: invalid adapter version %q (want X.Y.Z, e.g. 1.2.3)\n", AdapterVersion)
+		return 1
+	}
 	e := env{vars: vars, dryRun: *dryRun, out: stdout}
 
-	if !e.dryRun {
+	if !e.dryRun && !*upgrade {
 		if err := e.checkCore(); err != nil {
 			fmt.Fprintf(stderr, "nod setup: %v\n", err)
 			return 1
@@ -179,6 +196,12 @@ func Run(args []string, vars []string, stdin io.Reader, stdout, stderr io.Writer
 	var chosen []string
 	styled := false // results get icons and colour after the interactive picker
 	switch {
+	case *upgrade && *agentList == "":
+		chosen = detected
+		if len(chosen) == 0 {
+			fmt.Fprintln(stdout, "no supported agent found on PATH")
+			return 0
+		}
 	case *agentList != "":
 		var err error
 		if chosen, err = parseAgents(*agentList); err != nil {
@@ -227,9 +250,9 @@ func Run(args []string, vars []string, stdin io.Reader, stdout, stderr io.Writer
 		var changed bool
 		var err error
 		if styled && !e.dryRun {
-			spin(stdout, a.name, "installing…", func() { changed, err = e.configure(a.name) })
+			spin(stdout, a.name, "installing…", func() { changed, err = e.apply(a.name, *upgrade) })
 		} else {
-			changed, err = e.configure(a.name)
+			changed, err = e.apply(a.name, *upgrade)
 		}
 		var skip errSkipped
 		switch {
@@ -323,6 +346,14 @@ func isTerminal(r io.Reader) bool {
 	return true
 }
 
+// apply configures one agent, or with upgrade re-pins an existing install.
+func (e env) apply(name string, upgrade bool) (bool, error) {
+	if upgrade {
+		return e.upgradeAgent(name)
+	}
+	return e.configure(name)
+}
+
 // configure sets up one agent and reports whether anything changed.
 func (e env) configure(name string) (bool, error) {
 	switch name {
@@ -385,7 +416,7 @@ func (e env) claudeCode() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !hasWord(list, name) {
+	if !hasMarketplace(list, name) {
 		if _, err := e.run("claude", "plugin", "marketplace", "add", market); err != nil {
 			return false, err
 		}
@@ -652,6 +683,55 @@ func hasPackage(out, name string) bool {
 		}
 	}
 	return false
+}
+
+// hasMarketplace reports whether a `claude plugin marketplace list` output has
+// an entry named name: a line that starts with it (after list markers), not a
+// word that merely appears in another entry's details.
+func hasMarketplace(out, name string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		for len(f) > 0 && (f[0] == "❯" || f[0] == "-" || f[0] == "•" || f[0] == "*" || f[0] == ">") {
+			f = f[1:]
+		}
+		if len(f) > 0 && f[0] == name {
+			return true
+		}
+	}
+	return false
+}
+
+// installedVersion returns the version a package list shows for name
+// ("name@1.2.3", "name  1.2.3" or opencode's "-  1.2.3  name" columns), and
+// whether name is listed at all.
+func installedVersion(out, name string) (version string, present bool) {
+	for _, line := range strings.Split(out, "\n") {
+		if v, ok := lineVersion(strings.Fields(line), name); ok {
+			if v != "" {
+				return v, true
+			}
+			present = true
+		}
+	}
+	return "", present
+}
+
+// lineVersion looks for name in one list line and the version next to it.
+func lineVersion(fields []string, name string) (version string, present bool) {
+	for i, f := range fields {
+		if f == name {
+			present = true
+			if i+1 < len(fields) && semverRe.MatchString(fields[i+1]) {
+				return fields[i+1], true
+			}
+			if i > 0 && semverRe.MatchString(fields[i-1]) {
+				return fields[i-1], true
+			}
+		} else if v, ok := strings.CutPrefix(f, name+"@"); ok {
+			return v, true
+		}
+	}
+	return "", present
 }
 
 // hasWord reports whether word appears in out as a whole whitespace-separated field.
