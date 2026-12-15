@@ -42,7 +42,8 @@ func windowLockDir() (string, error) {
 func lockFile(ctx context.Context, f *os.File) error {
 	handle := windows.Handle(f.Fd())
 	for {
-		err := windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 0, 0, nil)
+		// LockFileEx needs a non-nil OVERLAPPED and a non-empty range.
+		err := windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, new(windows.Overlapped))
 		if err == nil {
 			return nil
 		}
@@ -61,5 +62,5 @@ func lockFile(ctx context.Context, f *os.File) error {
 
 // unlockFile releases the LockFileEx lock on f.
 func unlockFile(f *os.File) {
-	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 0, 0, nil)
+	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, new(windows.Overlapped))
 }
