@@ -6,7 +6,6 @@ package prompt
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -39,7 +38,7 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 		return "", err
 	}
 	if isPinentry(program) {
-		return collectPinentry(ctx, program, title, prompt)
+		return collectPinentryValue(ctx, program, title, prompt)
 	}
 	args := argvFor(program, title, prompt)
 	var env []string
@@ -66,7 +65,9 @@ func Collect(ctx context.Context, title, prompt string) (string, error) {
 	}
 	value := strings.TrimSuffix(string(out.buf), "\r")
 	if value == "" {
-		return "", errors.New("prompt returned an empty value")
+		// An empty value is the terminal fallback's deny (EOF/SIGINT exit 0
+		// with no value, L9): nothing was approved.
+		return "", fmt.Errorf("%w: prompt returned an empty value", ErrDenied)
 	}
 	return value, nil
 }
@@ -109,26 +110,30 @@ skip: // base entries the adapter replaces are dropped
 
 // newCommand prepares a prompt program in its own process tree, so a
 // cancelled context kills it and anything it spawned. Its stderr is
-// discarded: the program's own errors never propagate.
+// discarded: the program's own errors never propagate. A program that cannot
+// be prepared cannot open its window: the failure is ErrWindowUnavailable.
 func newCommand(ctx context.Context, program string, args ...string) (*exec.Cmd, error) {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Stderr = nil
 	if _, err := osadapter.Current().ConfigureProcess(cmd); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrWindowUnavailable, err)
 	}
 	cmd.WaitDelay = 5 * time.Second
 	return cmd, nil
 }
 
 // runPrompt runs cmd and maps a timeout, a non-zero exit or a signal to an
-// error that never contains the value.
+// error that never contains the value. The timeout is ErrPromptTimeout (the
+// runner reports it as code "timeout"); the failure or cancel is
+// ErrWindowUnavailable (the window could not be delivered: the runner
+// reports it as "window_unavailable").
 func runPrompt(ctx context.Context, program string, cmd *exec.Cmd) error {
 	runErr := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return errors.New("prompt timed out")
+		return fmt.Errorf("%w", ErrPromptTimeout)
 	}
 	if runErr != nil {
-		return fmt.Errorf("prompt was cancelled or failed (%s: %v)", filepath.Base(program), runErr)
+		return fmt.Errorf("%w (%s: %v)", ErrWindowUnavailable, filepath.Base(program), runErr)
 	}
 	return nil
 }
@@ -138,13 +143,13 @@ func runPrompt(ctx context.Context, program string, cmd *exec.Cmd) error {
 func resolve() (string, error) {
 	if p := os.Getenv(EnvProgram); p != "" {
 		if _, err := exec.LookPath(p); err != nil {
-			return "", fmt.Errorf("prompt program %q not found", p)
+			return "", fmt.Errorf("%w: prompt program %q not found", ErrWindowUnavailable, p)
 		}
 		return p, nil
 	}
 	candidates, err := osadapter.Current().PromptCandidates(os.Getenv)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", ErrWindowUnavailable, err)
 	}
 	for _, name := range candidates {
 		if p, err := exec.LookPath(name); err == nil {
@@ -154,7 +159,7 @@ func resolve() (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("no prompt program available: install pinentry, zenity, kdialog or systemd-ask-password, or set %s", EnvProgram)
+	return "", fmt.Errorf("%w: no prompt program available: install pinentry, zenity, kdialog or systemd-ask-password, or set %s", ErrWindowUnavailable, EnvProgram)
 }
 
 // terminalOnlyPinentry reports whether path resolves (symlinks followed) to a

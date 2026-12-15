@@ -1,70 +1,98 @@
 # nod core
 
 The core runs one shell command per call and returns its output with every
-secret value replaced by `[REDACTED]`. It stores nothing: secrets arrive in the
-request and die with the process.
+secret value replaced by `[REDACTED]`. It stores nothing: secret values are
+collected by the core itself through its approval window and die with the
+process; a request never carries a value.
 
 ## Commands
 
 | Command | What it does |
 |---------|--------------|
-| `nod version` | Prints `{"nod":"0.1.0","protocol":1}` |
+| `nod version` | Prints `{"nod":"0.1.0","protocol":2}` |
 | `nod exec` | Reads one JSON request on stdin, runs it, prints one JSON response |
 | `nod setup` | Detects installed agents and configures the nod adapter for the chosen ones (`--agents a,b`, `--all-detected`, `--dry-run`; see the top-level README). Exit 0 success, 1 an agent failed, 2 usage error |
 
 Any other argument prints the usage to stderr and exits with code 2.
 
-## Protocol v1
+## Protocol v2
+
+Protocol v2 has no compatibility with v1: every side checks the version when
+it speaks, and on a mismatch refuses and says what to update. The core reads
+only the version of an incoming request before anything else, so a request of
+another version gets the version error — not an unknown-field error — naming
+both versions: a request below the core's version means the adapter is older
+(`update the nod adapter through your agent's channel`); a request above it
+means the core is older (`run \`nod update\``).
 
 Request (stdin):
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "adapter": { "name": "codex", "version": "0.2.0" },
+  "reason": "deploy the app",
   "command": "curl -H \"Authorization: Bearer $API_TOKEN\" https://example.com",
   "cwd": "/path/to/project",
-  "secrets": { "API_TOKEN": "the value" },
-  "sudo_password": "the sudo password",
-  "collect_secrets": ["API_TOKEN"],
-  "collect_sudo_password": true,
+  "secrets": ["API_TOKEN"],
+  "sudo": true,
   "timeout_seconds": 600
 }
 ```
 
 | Field | Required | Notes |
 |-------|----------|-------|
-| `version` | yes | Must be `1` |
+| `version` | yes | Must be `2` |
+| `adapter` | yes | The requesting agent adapter: `name` and `version`, both required. The approval window shows the name |
+| `reason` | yes | The one-line reason the agent wrote for this call, shown above the command in the approval window: at most 200 characters (runes), no newline and no control character. A missing, empty or invalid reason is refused with `error_code: "missing_reason"` and nothing runs |
 | `command` | yes | Run through the platform's shell (see [Platforms](#platforms)): `/bin/sh -c` on Linux, macOS and WSL |
-| `cwd` | no | Defaults to the core's working directory |
-| `secrets` | no | Injected as environment variables. Refer to them as `$NAME` so the value never appears in the command text. Names use letters, digits and `_`; the `NOD_` prefix is reserved |
-| `sudo_password` | no | Handed to `sudo` through an askpass helper, never on argv |
-| `collect_secrets` | no | Secret NAMES the core collects itself through the configured prompt program (see below); same rules as `secrets`, and a name may not also appear in `secrets` |
-| `collect_sudo_password` | no | The core collects the sudo password through the prompt program; may not be combined with `sudo_password` |
+| `cwd` | yes | The working directory: must be absolute |
+| `secrets` | no | Secret NAMES injected as environment variables; the core collects every value through its own approval window (see below). Refer to them as `$NAME` so the value never appears in the command text. Names use letters, digits and `_`; the `NOD_` prefix is reserved; no duplicates |
+| `sudo` | no | `true` runs the command elevated (as root); the core collects the sudo password through the approval window |
 | `timeout_seconds` | no | Defaults to 600; bounds only the command and starts after Run (the approval dialog waits up to 5 minutes on its own limit); the whole process tree is killed on timeout |
 
-At least one of `secrets`, `collect_secrets`, `sudo_password` or
-`collect_sudo_password` is required: nod exists only for sudo and secrets. A
-plain command is refused with
+Unknown JSON fields are refused: the request is decoded strictly, so a field
+this version does not define never runs. Value-carrying fields are gone: v1's
+`secrets` map (with values), `sudo_password`, `collect_secrets` and
+`collect_sudo_password` do not exist in v2 — the core always collects values
+through its prompt/dialog path.
+
+At least one of `secrets` or `sudo` is required: nod exists only for sudo and
+secrets. A plain command is refused with
 `nod is only for commands that need sudo or secrets; use your normal shell tool for this command`
-and nothing runs (no dialog, no process). Plain commands belong in the agent's
-own shell tool.
+(`error_code: "not_needed"`) and nothing runs (no dialog, no process). Plain
+commands belong in the agent's own shell tool.
 
 Response (stdout):
 
 ```json
-{ "version": 1, "ok": true, "exit_code": 0, "output": "…", "truncated": false, "error": "" }
+{ "version": 2, "ok": true, "exit_code": 0, "output": "…", "truncated": false, "error": "", "error_code": "" }
 ```
 
 - `ok` is true only when the command exited with code 0.
 - `output` holds stdout and stderr interleaved, redacted, and at most 64 KiB
   (the tail is kept; `truncated` is then true).
 - `error` explains failures that are not a plain non-zero exit: invalid request,
-  cancelled/failed/empty prompt, timeout, or a command that could not start.
-  `exit_code` is then `-1`.
+  denied window, timeout, or a command that could not start. `exit_code` is
+  then `-1`.
+- `error_code` names the outcome for the adapter (empty on success):
+
+| `error_code` | Outcome |
+|--------------|---------|
+| `version_mismatch` | The request's protocol version is not this core's; the error names both versions and what to update |
+| `missing_reason` | The agent's reason is missing, empty, more than one line, carries a control character or is over 200 characters |
+| `invalid_request` | Any other validation or decode failure (unknown field, bad name, relative cwd, …) |
+| `not_needed` | A plain command: nod is only for sudo and secrets |
+| `denied` | The user denied the approval window |
+| `window_unavailable` | The approval window could not be opened (no prompt program, the program failed, the session stopped answering) |
+| `timeout` | The approval window or the command ran out of time |
+| `cancelled` | The call was cancelled (an adapter cancelling signals the core) |
+
 - Cancelling an in-flight call — the adapter signals the `nod exec` process
   (`SIGTERM`, `SIGINT` or `SIGHUP`; on Windows the process is killed and the
   tree kill takes the command down with it) — cancels the command: the whole
-  process tree is killed and the response reports `command cancelled`.
+  process tree is killed and the response reports `command cancelled` with
+  `error_code: "cancelled"`.
 - The command's stdin is the null device (`/dev/null`).
 
 ## Platforms
@@ -80,7 +108,7 @@ Supported: Linux, macOS, Windows and WSL (a Linux whose
 | WSL | `/bin/sh -c` | process group | as Linux | the Windows dialog through `powershell.exe` interop (found on `PATH` or at `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`); falls back to the Linux chain when unreachable |
 
 `NOD_ASKPASS_PROGRAM` overrides the dialog on every platform (see below). On
-Windows `collect_sudo_password` opens no dialog: UAC confirms the elevation.
+Windows `sudo` opens no password dialog: UAC confirms the elevation.
 
 Known limitation: on Windows an unelevated `taskkill` may be denied against an
 elevated command. nod reports it in the timeout/cancel error (`could not stop
@@ -128,13 +156,16 @@ and wsl — on every PR and every push to main.
 
 ## Collecting values through a native prompt
 
-With `collect_secrets` / `collect_sudo_password`, the core asks for the values
-itself through a configured prompt program — a native masked dialog such as
-`zenity` — instead of receiving them from the adapter. The request opens ONE
-approval window with the full detail (see below), then one masked field per
-value. This is for
-adapters whose UI cannot mask input (Claude Code, Codex, Antigravity): the value never transits
-the adapter or the agent, only the redacted output comes back.
+Every request that names secrets or asks for sudo opens the core's approval
+window: the core collects the values itself through a configured prompt program
+— a native masked dialog such as `zenity` — so a value never transits an
+adapter or an agent; only the redacted output comes back. The window shows the
+reason and the requesting adapter above the full detail (see below), then one
+masked field per value. Concurrent requests are serialized by a per-user file
+lock: at most ONE approval window is open at a time, and a second window waits
+until the first one closes (the lock lives in a per-user directory under the OS
+temp dir, `<tmp>/nod-<uid>/window.lock`, 0700, and is held only while the
+window is open).
 
 - The prompt program is configured by the environment variable
   `NOD_ASKPASS_PROGRAM`, never by the request: an agent cannot choose an
@@ -156,8 +187,10 @@ the adapter or the agent, only the redacted output comes back.
 
   The choice is by availability only: cancelling the chosen dialog never
   falls through to the next program. With none available the command is not
-  run and the error is `no prompt program available: install pinentry,
-  zenity, kdialog or systemd-ask-password, or set NOD_ASKPASS_PROGRAM`.
+  run and the error is `the approval window could not be opened: no prompt
+  program available: install pinentry, zenity, kdialog or
+  systemd-ask-password, or set NOD_ASKPASS_PROGRAM` (`error_code:
+  "window_unavailable"`).
 - Known programs get their native invocation, described per backend under
   [The approval dialog](#the-approval-dialog). Any other program (the generic
   contract, `NOD_ASKPASS_PROGRAM`) keeps the per-value collection: `program
@@ -165,47 +198,53 @@ the adapter or the agent, only the redacted output comes back.
   `pkexec` is deliberately not a default: it authenticates through polkit but
   never returns a secret to its caller; it can still be used behind
   `NOD_ASKPASS_PROGRAM` with a wrapper script following the generic contract.
-- A failed or cancelled prompt names the program:
-  `prompt was cancelled or failed (<program>: <reason>)`, e.g.
-  `(pinentry: exit status 2)`, `(pinentry: returned an error)` for an Assuan
-  `ERR`, `(zenity: exit status 1)`. The value never appears in an error.
+- A failed or cancelled prompt names the program and the outcome:
+  `the approval window could not be opened (<program>: <reason>)` for a program
+  that failed (`error_code: "window_unavailable"`),
+  `approval was denied (<program>: <reason>)` for a Deny or cancel
+  (`error_code: "denied"`), `prompt timed out` for the dialog's own limit
+  (`error_code: "timeout"`). The value never appears in an error.
 - The program's stdout is captured in memory and its stderr is discarded; the
   value never reaches stdout, stderr or the response, and it is redacted from
-  the command output like an adapter-supplied secret. A collected sudo password
-  keeps the served-once askpass-socket behaviour described below.
-- Cancel (non-zero exit), an empty value or a prompt failure means the command
-  is NOT run: the response has `ok: false`, `exit_code: -1` and an error that
-  says so without leaking anything.
+  the command output like any other secret. A collected sudo password keeps the
+  served-once askpass-socket behaviour described below.
+- Deny, cancel, an empty value or a prompt failure means the command is NOT
+  run: the response has `ok: false`, `exit_code: -1`, its `error_code` and an
+  error that says so without leaking anything.
 
 ### The approval dialog
 
 The first (and only) window of a request shows the full detail before any
 value is typed, so you approve exactly what runs, in one window:
 
+- the reason the agent wrote, labelled as what the agent says
+  (`Agent says: <reason>`), above the command;
+- the requesting adapter (name and version);
 - the exact, full command (multi-line kept where the backend allows);
 - the cwd and the secret NAMES (never values);
 - `sudo: yes` or `no`, and a `⚠ runs as root` warning when sudo;
 - then one masked field per secret and, last, the sudo password;
 - **Run** and **Deny**.
 
-It fires only for `collect_secrets` / `collect_sudo_password`. The Pi adapter
-in UI mode collects the values itself in its own modal and sends them in
-`secrets` / `sudo_password`, so the core opens no dialog for it (in RPC mode
-Pi sends `collect_*` and this is the only dialog).
+It fires for every request that names secrets or asks for sudo — the core is
+the only place values are collected, from every agent.
 
 **Fixed limit.** The command is always shown in full or not at all: at most
 800 bytes (`MaxCommandBytes`) and 20 lines (`MaxCommandLines`), and the whole
-rendered detail (command, cwd, names, sudo, warning) at most 900 bytes. A
-command over the limit is refused before any dialog with an error naming its
-length and the limit (`command is N bytes, over the 800-byte limit: split the
-command …`); nothing runs. Split it into shorter commands.
+rendered detail (reason, adapter, command, cwd, names, sudo, warning) at most
+900 bytes. A command over the limit is refused before any dialog with an error
+naming its length and the limit (`command is N bytes, over the 800-byte limit:
+split the command …`); nothing runs. Split it into shorter commands.
 
 **Characters.** The command is shown literally: markup is escaped, and control,
 bidi and invisible characters are shown visibly (`\x1b`, `<U+202E>`) in the
 shown text only — the executed command is unchanged.
 
 **Cancel = Deny = nothing runs.** Deny, cancel, an empty value, any dialog
-failure or an over-limit command runs nothing.
+failure or an over-limit command runs nothing. **One window at a time:**
+concurrent `nod exec` processes serialize on a per-user file lock, so a second
+window waits until the first one closes; the wait honors the request's context
+(cancel/timeout).
 
 Per backend:
 
@@ -225,16 +264,13 @@ The kdialog, macOS and Windows/WSL windows are built from the platform
 documentation and tested through fake programs; their real rendering is
 unverified on real hardware (no real KDE, macOS or Windows run yet).
 
-Old-style requests (values in `secrets` / `sudo_password`) behave exactly as
-before and never launch a prompt.
-
 ## sudo
 
 On Windows an elevation request wraps the command with `sudo` or `gsudo` and UAC
 confirms it (see [Platforms](#platforms)); the rest of this section is the
-Linux/macOS/WSL mechanism. With a sudo password (provided in `sudo_password` or
-collected through `collect_sudo_password`), the core creates a private `0700`
-temporary directory holding:
+Linux/macOS/WSL mechanism. With `sudo: true`, the core collects the password
+through the approval window and creates a private `0700` temporary directory
+holding:
 
 - a unix socket that serves the password **once**;
 - an askpass script that runs `nod askpass <socket>`;
@@ -269,7 +305,7 @@ Every secret value, and the sudo password, is replaced in the output and in
 `error`. Multi-line values (keys, certificates) are also redacted line by line
 for lines of 4 characters or more. Redaction matches exact bytes: a command that
 transforms a secret (base64, hashing, reversing) can still print a derived form.
-That is outside the v1 threat model (accidental leakage).
+That is outside the threat model (accidental leakage).
 
 ## Test
 

@@ -50,23 +50,23 @@ func collectApprovalZenity(ctx context.Context, program string, ap Approval, fie
 	cmd.Stdout = out
 	runErr := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return nil, "", errors.New("prompt timed out")
+		return nil, "", fmt.Errorf("%w", ErrPromptTimeout)
 	}
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil, "", errors.New("approval was denied (Deny)")
+			return nil, "", fmt.Errorf("%w (Deny)", ErrDenied)
 		}
-		return nil, "", fmt.Errorf("approval was denied (%s: %v)", filepath.Base(program), runErr)
+		return nil, "", fmt.Errorf("%w (%s: %v)", ErrDenied, filepath.Base(program), runErr)
 	}
 	values := splitBySeparator(strings.TrimSuffix(string(out.buf), "\n"))
 	if len(values) != len(fields) {
-		return nil, "", fmt.Errorf("approval dialog returned %d values for %d fields (a value may contain the separator); nothing was approved", len(values), len(fields))
+		return nil, "", fmt.Errorf("%w: approval dialog returned %d values for %d fields (a value may contain the separator); nothing was approved", ErrWindowUnavailable, len(values), len(fields))
 	}
 	var secrets map[string]string
 	for i, name := range ap.Secrets {
 		if values[i] == "" {
-			return nil, "", fmt.Errorf("approval returned an empty value for %s; nothing was approved", name)
+			return nil, "", fmt.Errorf("%w: approval returned an empty value for %s; nothing was approved", ErrDenied, name)
 		}
 		if secrets == nil {
 			secrets = map[string]string{}
@@ -77,7 +77,7 @@ func collectApprovalZenity(ctx context.Context, program string, ap Approval, fie
 	if ap.Sudo {
 		sudo = values[len(ap.Secrets)]
 		if sudo == "" {
-			return nil, "", errors.New("approval returned an empty value for the sudo password; nothing was approved")
+			return nil, "", fmt.Errorf("%w: approval returned an empty value for the sudo password; nothing was approved", ErrDenied)
 		}
 	}
 	return secrets, sudo, nil
@@ -129,14 +129,14 @@ func collectApprovalKdialog(ctx context.Context, program string, ap Approval, fi
 	cmd.Stdout = out
 	runErr := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return nil, "", errors.New("prompt timed out")
+		return nil, "", fmt.Errorf("%w", ErrPromptTimeout)
 	}
 	if runErr != nil {
-		return nil, "", fmt.Errorf("approval was denied (%s: %v)", filepath.Base(program), runErr)
+		return nil, "", fmt.Errorf("%w (%s: %v)", ErrDenied, filepath.Base(program), runErr)
 	}
 	value := strings.TrimSuffix(string(out.buf), "\r")
 	if value == "" {
-		return nil, "", fmt.Errorf("approval returned an empty value for %s; nothing was approved", field)
+		return nil, "", fmt.Errorf("%w: approval returned an empty value for %s; nothing was approved", ErrDenied, field)
 	}
 	if ap.Sudo {
 		return nil, value, nil

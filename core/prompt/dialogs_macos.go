@@ -143,14 +143,14 @@ func collectApprovalOsaScript(ctx context.Context, program string, ap Approval, 
 	cmd.Stdout = out
 	runErr := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return nil, "", errors.New("prompt timed out")
+		return nil, "", fmt.Errorf("%w", ErrPromptTimeout)
 	}
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil, "", errors.New("approval was denied (Deny)")
+			return nil, "", fmt.Errorf("%w (Deny)", ErrDenied)
 		}
-		return nil, "", fmt.Errorf("approval was denied (%s: %v)", filepath.Base(program), runErr)
+		return nil, "", fmt.Errorf("%w (%s: %v)", ErrDenied, filepath.Base(program), runErr)
 	}
 	values, err := parseApprovalJSON(out.buf, len(fields))
 	if err != nil {
@@ -174,14 +174,14 @@ func jsonOutputMax(nValues int) int {
 func parseApprovalJSON(out []byte, want int) ([]string, error) {
 	trimmed := strings.TrimRight(string(out), "\r\n")
 	if trimmed == "" {
-		return nil, errors.New("approval dialog returned malformed output; nothing was approved")
+		return nil, fmt.Errorf("%w: approval dialog returned malformed output; nothing was approved", ErrWindowUnavailable)
 	}
 	var values []string
 	if err := json.Unmarshal([]byte(trimmed), &values); err != nil {
-		return nil, errors.New("approval dialog returned malformed output; nothing was approved")
+		return nil, fmt.Errorf("%w: approval dialog returned malformed output; nothing was approved", ErrWindowUnavailable)
 	}
 	if len(values) != want {
-		return nil, fmt.Errorf("approval dialog returned %d values for %d fields; nothing was approved", len(values), want)
+		return nil, fmt.Errorf("%w: approval dialog returned %d values for %d fields; nothing was approved", ErrWindowUnavailable, len(values), want)
 	}
 	return values, nil
 }

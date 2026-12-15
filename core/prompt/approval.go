@@ -47,11 +47,22 @@ const (
 // approvalTitle is the dialog title of the approval window.
 const approvalTitle = "nod · approve command"
 
-// Approval is one full-detail approval dialog request: the exact command and
-// cwd to show, the secret NAMES and the sudo password to collect as masked
-// fields, in that order (the sudo password last). Values are collected, never
-// shown in the dialog text.
+// Adapter identifies the requesting agent adapter in the approval dialog.
+type Adapter struct {
+	Name    string
+	Version string
+}
+
+// Approval is one full-detail approval dialog request: the reason the agent
+// wrote (shown above the command, labelled as what the agent says) and the
+// requesting adapter, the exact command and cwd to show, the secret NAMES and
+// the sudo password to collect as masked fields, in that order (the sudo
+// password last). Values are collected, never shown in the dialog text.
 type Approval struct {
+	// Reason is the one-line reason the agent wrote for this call (S2).
+	Reason string
+	// Adapter names the agent adapter that sent the request.
+	Adapter Adapter
 	Command string
 	Cwd     string
 	Secrets []string // secret NAMES, in request order
@@ -122,6 +133,14 @@ func CollectApproval(ctx context.Context, ap Approval) (map[string]string, strin
 	if err != nil {
 		return nil, "", err
 	}
+	// The window lock (S3): at most one approval window at a time across
+	// concurrent nod exec processes. The lock is held ONLY while the dialog
+	// is open, never while the command runs; the wait honors ctx.
+	unlock, err := acquireWindowLock(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer unlock()
 	switch base := filepath.Base(program); {
 	case isPinentry(program):
 		return collectApprovalPinentry(ctx, program, ap, fields)
@@ -180,12 +199,25 @@ func CheckCommandLimit(ap Approval) error {
 	return nil
 }
 
-// approvalDetail renders the full approval detail: the exact command (with
-// control/bidi/invisible characters made visible, S4), the cwd, the secret
-// NAMES, sudo yes/no and the "runs as root" warning when sudo is requested.
-// Values are never part of it — only names.
+// approvalDetail renders the full approval detail: the reason the agent
+// wrote (S2, above the command, labelled as what the agent says) and the
+// requesting adapter, then the exact command (with control/bidi/invisible
+// characters made visible, S4), the cwd, the secret NAMES, sudo yes/no and
+// the "runs as root" warning when sudo is requested. Values are never part of
+// it — only names. The reason and the adapter stay inside one line each
+// (fieldVisible), so they can never fake dialog lines.
 func approvalDetail(ap Approval) string {
 	var b strings.Builder
+	if ap.Reason != "" {
+		b.WriteString("Agent says: ")
+		b.WriteString(fieldVisible(ap.Reason))
+		b.WriteString("\n")
+	}
+	if name := strings.TrimSpace(ap.Adapter.Name + " " + ap.Adapter.Version); name != "" {
+		b.WriteString("adapter: ")
+		b.WriteString(fieldVisible(name))
+		b.WriteString("\n")
+	}
 	b.WriteString("Command:\n")
 	b.WriteString(makeVisible(ap.Command))
 	b.WriteString("\n\ncwd: ")

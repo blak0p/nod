@@ -31,7 +31,11 @@ func TestRunCancelAroundFinishedCommandReportsNormalResult(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	t.Cleanup(osadapter.SetAdapter(raceAdapter{marker: marker, cancel: cancel}))
-	res := Run(ctx, protocol.Request{Version: protocol.Version, Command: "touch " + shellQuote(marker) + "; sleep 0.2"})
+	res := Run(ctx, protocol.Request{
+		Version: protocol.Version, Command: "touch " + shellQuote(marker) + "; sleep 0.2",
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Reason:  "test reason", Cwd: t.TempDir(),
+	})
 	if !res.OK || res.ExitCode != 0 || res.Error != "" {
 		t.Fatalf("a command that finished on its own must report its normal result, got: %+v", res)
 	}

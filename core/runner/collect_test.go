@@ -64,8 +64,8 @@ func shellQuote(s string) string {
 func TestRunCollectsSecretInjectsItAndRedactsIt(t *testing.T) {
 	log := setFakePrompt(t, fakePromptOpts{value: "collected-tok-42"})
 	res := run(t, protocol.Request{
-		Command:        `test "$API_TOKEN" = "collected-tok-42" && echo "using $API_TOKEN"`,
-		CollectSecrets: []string{"API_TOKEN"},
+		Command: `test "$API_TOKEN" = "collected-tok-42" && echo "using $API_TOKEN"`,
+		Secrets: []string{"API_TOKEN"},
 	})
 	if !res.OK || res.ExitCode != 0 || res.Error != "" || res.Output != "using [REDACTED]\n" {
 		t.Fatalf("unexpected response: %+v", res)
@@ -83,8 +83,8 @@ func TestRunCollectsSecretInjectsItAndRedactsIt(t *testing.T) {
 func TestRunRedactsCollectedSecretPrintedByFailingCommand(t *testing.T) {
 	setFakePrompt(t, fakePromptOpts{value: "collected-db-pass"})
 	res := run(t, protocol.Request{
-		Command:        `echo "error: bad password $DB_PASS" >&2; exit 1`,
-		CollectSecrets: []string{"DB_PASS"},
+		Command: `echo "error: bad password $DB_PASS" >&2; exit 1`,
+		Secrets: []string{"DB_PASS"},
 	})
 	if res.OK || res.ExitCode != 1 {
 		t.Fatalf("unexpected response: %+v", res)
@@ -102,8 +102,8 @@ func TestRunCancelledPromptDoesNotRunCommand(t *testing.T) {
 	log := setFakePrompt(t, fakePromptOpts{exitCode: 1})
 	marker := filepath.Join(t.TempDir(), "ran")
 	res := run(t, protocol.Request{
-		Command:        "touch " + marker,
-		CollectSecrets: []string{"TOKEN"},
+		Command: "touch " + marker,
+		Secrets: []string{"TOKEN"},
 	})
 	if res.OK || res.ExitCode != -1 {
 		t.Fatalf("unexpected response: %+v", res)
@@ -111,8 +111,14 @@ func TestRunCancelledPromptDoesNotRunCommand(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("command ran despite cancelled prompt")
 	}
-	if !strings.Contains(res.Error, "TOKEN") || !strings.Contains(res.Error, "cancel") {
-		t.Fatalf("error does not report the cancellation: %q", res.Error)
+	// The generic prompt contract has no deny of its own: a program that
+	// exits non-zero (the user cancelling it) is a window that could not be
+	// delivered, reported as window_unavailable and naming the secret.
+	if !strings.Contains(res.Error, "TOKEN") || !strings.Contains(res.Error, "window could not be opened") {
+		t.Fatalf("error does not report the failed window: %q", res.Error)
+	}
+	if res.ErrorCode != protocol.CodeWindowUnavailable {
+		t.Fatalf("error_code = %q, want %q", res.ErrorCode, protocol.CodeWindowUnavailable)
 	}
 	readArgvLog(t, log) // the prompt was reached before the cancel
 }
@@ -121,8 +127,8 @@ func TestRunEmptyPromptValueDoesNotRunCommand(t *testing.T) {
 	setFakePrompt(t, fakePromptOpts{value: "", exitCode: 0})
 	marker := filepath.Join(t.TempDir(), "ran")
 	res := run(t, protocol.Request{
-		Command:        "touch " + marker,
-		CollectSecrets: []string{"TOKEN"},
+		Command: "touch " + marker,
+		Secrets: []string{"TOKEN"},
 	})
 	if res.OK || res.ExitCode != -1 {
 		t.Fatalf("unexpected response: %+v", res)
@@ -133,14 +139,18 @@ func TestRunEmptyPromptValueDoesNotRunCommand(t *testing.T) {
 	if !strings.Contains(res.Error, "empty") {
 		t.Fatalf("error does not report the empty value: %q", res.Error)
 	}
+	// An empty value is the terminal fallback's deny: nothing was approved.
+	if res.ErrorCode != protocol.CodeDenied {
+		t.Fatalf("error_code = %q, want %q", res.ErrorCode, protocol.CodeDenied)
+	}
 }
 
 func TestRunPromptFailureDoesNotRunCommand(t *testing.T) {
 	setFakePrompt(t, fakePromptOpts{exitCode: 2})
 	marker := filepath.Join(t.TempDir(), "ran")
 	res := run(t, protocol.Request{
-		Command:        "touch " + marker,
-		CollectSecrets: []string{"TOKEN"},
+		Command: "touch " + marker,
+		Secrets: []string{"TOKEN"},
 	})
 	if res.OK || res.ExitCode != -1 {
 		t.Fatalf("unexpected response: %+v", res)
@@ -157,8 +167,8 @@ func TestRunMissingPromptProgramFailsWithoutRunning(t *testing.T) {
 	t.Setenv("NOD_ASKPASS_PROGRAM", filepath.Join(t.TempDir(), "no-such-prompt"))
 	marker := filepath.Join(t.TempDir(), "ran")
 	res := run(t, protocol.Request{
-		Command:        "touch " + marker,
-		CollectSecrets: []string{"TOKEN"},
+		Command: "touch " + marker,
+		Secrets: []string{"TOKEN"},
 	})
 	if res.OK || res.ExitCode != -1 {
 		t.Fatalf("unexpected response: %+v", res)
@@ -169,19 +179,25 @@ func TestRunMissingPromptProgramFailsWithoutRunning(t *testing.T) {
 	if !strings.Contains(res.Error, "not found") {
 		t.Fatalf("error does not report the missing program: %q", res.Error)
 	}
+	// No dialog could open: the outcome is window_unavailable.
+	if res.ErrorCode != protocol.CodeWindowUnavailable {
+		t.Fatalf("error_code = %q, want %q", res.ErrorCode, protocol.CodeWindowUnavailable)
+	}
 }
 
-func TestRunOldStyleRequestNeverLaunchesPrompt(t *testing.T) {
+// A request without secrets and without sudo never launches a prompt: the
+// runner runs it as-is (the plain-command refusal lives in the core command,
+// which rejects it before the runner).
+func TestRunRequestWithoutSecretsOrSudoNeverLaunchesPrompt(t *testing.T) {
 	log := setFakePrompt(t, fakePromptOpts{value: "should-not-happen"})
 	res := run(t, protocol.Request{
-		Command: `echo "using $API_TOKEN"`,
-		Secrets: map[string]string{"API_TOKEN": "adapter-tok"},
+		Command: "echo hi",
 	})
-	if !res.OK || res.Output != "using [REDACTED]\n" {
+	if !res.OK || res.Output != "hi\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
 	if _, err := os.Stat(log); err == nil {
-		t.Fatal("prompt program was launched for an old-style request")
+		t.Fatal("prompt program was launched for a request without values to collect")
 	}
 }
 
@@ -191,7 +207,7 @@ func TestRunSlowApprovalDoesNotSpendTheCommandTimeout(t *testing.T) {
 	setFakePrompt(t, fakePromptOpts{value: "tok", delay: "2"})
 	res := run(t, protocol.Request{
 		Command:        `test -n "$TOKEN" && echo ran`,
-		CollectSecrets: []string{"TOKEN"},
+		Secrets:        []string{"TOKEN"},
 		TimeoutSeconds: 1,
 	})
 	if !res.OK || res.Output != "ran\n" {
@@ -209,10 +225,10 @@ func TestRunUnansweredApprovalTimesOutOnItsOwnLimit(t *testing.T) {
 	setFakePrompt(t, fakePromptOpts{value: "tok", delay: "5"})
 	res := run(t, protocol.Request{
 		Command:        "touch " + shellQuote(marker),
-		CollectSecrets: []string{"TOKEN"},
+		Secrets:        []string{"TOKEN"},
 		TimeoutSeconds: 60,
 	})
-	if res.OK || res.Error != "secret TOKEN: prompt timed out" {
+	if res.OK || res.Error != "secret TOKEN: prompt timed out" || res.ErrorCode != protocol.CodeTimeout {
 		t.Fatalf("unexpected response: %+v", res)
 	}
 	if _, err := os.Stat(marker); err == nil {

@@ -3,7 +3,6 @@ package prompt
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,11 +23,11 @@ func isPinentry(program string) bool {
 	return strings.HasPrefix(filepath.Base(program), "pinentry")
 }
 
-// collectPinentry asks pinentry for one value through its Assuan protocol:
-// the whole conversation is written to its stdin, and the value is the
-// percent-decoded D line of its reply. An ERR reply is a cancel; no D line
-// is an empty value. The returned error never contains the value.
-func collectPinentry(ctx context.Context, program, title, prompt string) (string, error) {
+// collectPinentryValue asks pinentry for one value through its Assuan
+// protocol: the whole conversation is written to its stdin, and the value is
+// the percent-decoded D line of its reply. An ERR reply is a cancel (a deny);
+// no D line is an empty value. The returned error never contains the value.
+func collectPinentryValue(ctx context.Context, program, title, prompt string) (string, error) {
 	conversation := assuanLine("SETTITLE", title) +
 		assuanLine("SETDESC", prompt) +
 		"SETPROMPT Value:\n" +
@@ -49,7 +48,7 @@ func collectPinentry(ctx context.Context, program, title, prompt string) (string
 		line = strings.TrimSuffix(line, "\r")
 		switch {
 		case strings.HasPrefix(line, "ERR"):
-			return "", fmt.Errorf("prompt was cancelled or failed (%s: returned an error)", filepath.Base(program))
+			return "", fmt.Errorf("%w (%s: returned an error)", ErrDenied, filepath.Base(program))
 		case strings.HasPrefix(line, "D "):
 			data.WriteString(line[2:])
 		}
@@ -63,7 +62,7 @@ func collectPinentry(ctx context.Context, program, title, prompt string) (string
 		value = value[:maxPromptValueBytes]
 	}
 	if value == "" {
-		return "", errors.New("prompt returned an empty value")
+		return "", fmt.Errorf("%w: prompt returned an empty value", ErrDenied)
 	}
 	return value, nil
 }
@@ -172,7 +171,7 @@ func collectApprovalPinentry(ctx context.Context, program string, ap Approval, f
 		stdinW.Close()
 		stdoutR.Close()
 		stdoutW.Close()
-		return nil, "", fmt.Errorf("prompt was cancelled or failed (%s: %v)", filepath.Base(program), err)
+		return nil, "", fmt.Errorf("%w (%s: %v)", ErrWindowUnavailable, filepath.Base(program), err)
 	}
 	// The parent keeps only the write ends: pinentry owns the read ends, and
 	// once it exits the reader sees EOF.
@@ -193,7 +192,7 @@ func collectApprovalPinentry(ctx context.Context, program string, ap Approval, f
 	if ctx.Err() == context.DeadlineExceeded {
 		// The context killed a pinentry that never answered (or answered too
 		// late): the timeout is the outcome, whatever the kill reported.
-		return nil, "", errors.New("prompt timed out")
+		return nil, "", fmt.Errorf("%w", ErrPromptTimeout)
 	}
 	if err != nil {
 		// The session already failed (deny, stopped stream, ...); the process
@@ -203,7 +202,7 @@ func collectApprovalPinentry(ctx context.Context, program string, ap Approval, f
 	if waitErr != nil {
 		// A complete session whose process then exited non-zero or died is a
 		// failure: its values are never accepted.
-		return nil, "", fmt.Errorf("prompt was cancelled or failed (%s: %v)", filepath.Base(program), waitErr)
+		return nil, "", fmt.Errorf("%w (%s: %v)", ErrWindowUnavailable, filepath.Base(program), waitErr)
 	}
 	return splitApprovalValues(ap, values)
 }
@@ -359,7 +358,7 @@ func splitApprovalValues(ap Approval, values []string) (map[string]string, strin
 	var secrets map[string]string
 	for i, name := range ap.Secrets {
 		if values[i] == "" {
-			return nil, "", fmt.Errorf("approval returned an empty value for %s; nothing was approved", name)
+			return nil, "", fmt.Errorf("%w: approval returned an empty value for %s; nothing was approved", ErrDenied, name)
 		}
 		if secrets == nil {
 			secrets = map[string]string{}
@@ -368,7 +367,7 @@ func splitApprovalValues(ap Approval, values []string) (map[string]string, strin
 	}
 	if ap.Sudo {
 		if values[len(ap.Secrets)] == "" {
-			return nil, "", errors.New("approval returned an empty value for the sudo password; nothing was approved")
+			return nil, "", fmt.Errorf("%w: approval returned an empty value for the sudo password; nothing was approved", ErrDenied)
 		}
 		return secrets, values[len(ap.Secrets)], nil
 	}
@@ -376,9 +375,9 @@ func splitApprovalValues(ap Approval, values []string) (map[string]string, strin
 }
 
 func approvalDenied() error {
-	return errors.New("approval was denied (pinentry: returned an error)")
+	return fmt.Errorf("%w (pinentry: returned an error)", ErrDenied)
 }
 
 func approvalStopped() error {
-	return errors.New("approval session stopped answering; nothing was approved")
+	return fmt.Errorf("%w: session stopped answering; nothing was approved", ErrWindowUnavailable)
 }

@@ -37,9 +37,12 @@ server. Each adapter README also describes installing it by hand.
    `files`, `"test"` script, and `private: true`: the release workflow drops
    it in CI only) and a README that links back here.
 2. Make the adapter call `nod exec` (find it at `$NOD_BIN`, else `nod` on
-   `PATH`), refuse to run unless `nod version` reports protocol 1, send names
-   with `collect_secrets` / `collect_sudo_password`, and never log or store
-   values. Redact the output again on your side. Reject unknown tool arguments.
+   `PATH`), check the protocol version when you speak (`nod version` must
+   report protocol 2; on a mismatch refuse and say what to update — the agent's
+   own channel for the adapter), send secret names with `secrets` and `sudo`,
+   the required one-line `reason`, your adapter identity (`name` and `version`)
+   and an absolute `cwd`, and never log or store values. Redact the output
+   again on your side. Reject unknown tool arguments.
 3. Teach `nod setup` about it in `core/setup/setup.go`: add it to the `agents`
    list (setup name + the CLI that proves it is installed), a branch in
    `configure` and the usage text. Add its `--upgrade` handling in

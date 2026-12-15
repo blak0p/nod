@@ -88,7 +88,7 @@ func TestRunSudoWithoutPasswordCollectionNeverPrompts(t *testing.T) {
 	a := &nonCollectingAdapter{tool: tool}
 	t.Cleanup(osadapter.SetAdapter(a))
 
-	res := run(t, protocol.Request{Command: "echo elevated-ok", CollectSudoPassword: true})
+	res := run(t, protocol.Request{Command: "echo elevated-ok", Sudo: true})
 	if !res.OK || res.Output != "elevated-ok\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
@@ -100,10 +100,10 @@ func TestRunSudoWithoutPasswordCollectionNeverPrompts(t *testing.T) {
 	}
 }
 
-// S5: a provided sudo password is not used on a platform that confirms the
-// elevation through the OS: the command runs wrapped, and the password never
-// enters the command's environment.
-func TestRunProvidedSudoPasswordUnusedWhenOSConfirms(t *testing.T) {
+// S5: a sudo request on a platform that confirms the elevation through the OS
+// never carries a password: the command runs wrapped through the platform's
+// elevation tool, and no password artefact enters the command's environment.
+func TestRunSudoOnOSConfirmPlatformCarriesNoPassword(t *testing.T) {
 	skipOnWindows(t, "the fake adapter and tools run through /bin/sh")
 	dir := t.TempDir()
 	envDump := filepath.Join(dir, "env.dump")
@@ -111,7 +111,7 @@ func TestRunProvidedSudoPasswordUnusedWhenOSConfirms(t *testing.T) {
 	a := &nonCollectingAdapter{tool: tool}
 	t.Cleanup(osadapter.SetAdapter(a))
 
-	res := run(t, protocol.Request{Command: "echo elevated-ok", SudoPassword: "provided-pw"})
+	res := run(t, protocol.Request{Command: "echo elevated-ok", Sudo: true})
 	if !res.OK || res.Output != "elevated-ok\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
@@ -119,8 +119,8 @@ func TestRunProvidedSudoPasswordUnusedWhenOSConfirms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(dump), "provided-pw") {
-		t.Fatalf("the sudo password entered the command's environment:\n%s", dump)
+	if strings.Contains(string(dump), "SUDO_ASKPASS=") || strings.Contains(string(dump), "password") {
+		t.Fatalf("a password artefact entered the command's environment:\n%s", dump)
 	}
 }
 
@@ -169,7 +169,7 @@ func TestRunSudoRequestElevatesCommandWithoutSudoText(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	res := run(t, protocol.Request{Command: "echo as-root", SudoPassword: "pw-1234"})
+	res := run(t, protocol.Request{Command: "echo as-root", Sudo: true})
 	if !res.OK || res.Output != "as-root\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
@@ -191,7 +191,7 @@ func TestRunSudoRequestWithSudoTextStillWorks(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	res := run(t, protocol.Request{Command: "sudo echo nested", SudoPassword: "pw-1234"})
+	res := run(t, protocol.Request{Command: "sudo echo nested", Sudo: true})
 	if !res.OK || res.Output != "nested\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}

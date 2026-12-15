@@ -28,26 +28,29 @@ const maxCaptureBytes = 4 * 1024 * 1024
 // it is cancelled and nothing runs.
 var promptTimeout = 5 * time.Minute
 
-// Run validates req, collects any values the request asked the core to
-// obtain through the prompt program, runs the command through the platform's
-// shell and returns the outcome with every secret value redacted. Invalid
-// requests never run; a cancelled, empty or failed prompt also never runs.
+// Run validates req, collects every value through the approval dialog (the
+// core always collects them: a request never carries values), runs the
+// command through the platform's shell and returns the outcome with every
+// secret value redacted and the error_code naming the outcome. Invalid
+// requests never run; a denied, cancelled, empty or failed window also never
+// runs.
 func Run(ctx context.Context, req protocol.Request) protocol.Response {
-	// values are everything that must never reach the agent: the
-	// adapter-supplied ones first, the collected ones as they arrive. fail
-	// reads it at call time, so later failures redact collected values too.
-	values := req.SecretValues()
-	fail := func(msg string, out string, truncated bool) protocol.Response {
+	// values are everything that must never reach the agent: they arrive as
+	// the core collects them through the dialog. fail reads it at call time,
+	// so later failures redact collected values too.
+	var values []string
+	fail := func(code, msg string, out string, truncated bool) protocol.Response {
 		return protocol.Response{
 			Version:   protocol.Version,
 			ExitCode:  -1,
 			Output:    out,
 			Truncated: truncated,
 			Error:     redact.Redact(msg, values),
+			ErrorCode: code,
 		}
 	}
 	if err := req.Validate(); err != nil {
-		return fail(err.Error(), "", false)
+		return fail(protocol.ErrorCodeOf(err), err.Error(), "", false)
 	}
 
 	timeout := req.TimeoutSeconds
@@ -60,9 +63,19 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	adapter := osadapter.Current()
 	promptCtx, cancelPrompt := context.WithTimeout(ctx, promptTimeout)
 	collected, sudoPassword, err := collectRequested(promptCtx, req, adapter)
+	promptErr := promptCtx.Err()
 	cancelPrompt()
 	if err != nil {
-		return fail(err.Error(), "", false)
+		// The dialog outcome: a context that ended first (an adapter
+		// cancelling, or the dialog's own limit) decides between those, and
+		// otherwise the prompt's sentinel names the outcome.
+		switch promptErr {
+		case context.DeadlineExceeded:
+			return fail(protocol.CodeTimeout, err.Error(), "", false)
+		case context.Canceled:
+			return fail(protocol.CodeCancelled, err.Error(), "", false)
+		}
+		return fail(collectErrorCode(err), err.Error(), "", false)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
@@ -73,28 +86,19 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	if sudoPassword != "" {
 		values = append(values, sudoPassword)
 	}
-	if req.SudoPassword != "" {
-		sudoPassword = req.SudoPassword
-	}
 
 	env := os.Environ()
-	for name, value := range req.Secrets {
-		env = append(env, name+"="+value)
-	}
 	for name, value := range collected {
 		env = append(env, name+"="+value)
 	}
 
-	// sudoRequested covers both ways a request can ask for elevation: a
-	// password provided by the adapter or collected through the prompt.
-	sudoRequested := req.SudoPassword != "" || req.CollectSudoPassword
 	argv, err := adapter.ShellArgv(req.Command)
 	if err != nil {
-		return fail(err.Error(), "", false)
+		return fail(protocol.CodeInvalidRequest, err.Error(), "", false)
 	}
-	runArgv, cleanup, extraEnv, err := adapter.Elevate(ctx, sudoRequested, argv, sudoPassword)
+	runArgv, cleanup, extraEnv, err := adapter.Elevate(ctx, req.Sudo, argv, sudoPassword)
 	if err != nil {
-		return fail("could not prepare sudo: "+err.Error(), "", false)
+		return fail(protocol.CodeInvalidRequest, "could not prepare sudo: "+err.Error(), "", false)
 	}
 	defer cleanup()
 	env = append(env, extraEnv...)
@@ -108,7 +112,7 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	cmd.Stderr = out
 	killReported, err := adapter.ConfigureProcess(cmd)
 	if err != nil {
-		return fail(err.Error(), "", false)
+		return fail(protocol.CodeInvalidRequest, err.Error(), "", false)
 	}
 	cmd.WaitDelay = 2 * time.Second
 
@@ -125,9 +129,9 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	if ctx.Err() == context.DeadlineExceeded {
 		msg := fmt.Sprintf("command timed out after %ds", timeout)
 		if killErr != nil {
-			msg += killFailureNote(killErr, sudoRequested)
+			msg += killFailureNote(killErr, req.Sudo)
 		}
-		return fail(msg, output, truncated)
+		return fail(protocol.CodeTimeout, msg, output, truncated)
 	}
 	// Only a cancel that actually interrupted the command reports a cancel:
 	// a command that finished on its own keeps its normal result even when
@@ -138,9 +142,9 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 		// cmd.Cancel, so report a plain protocol cancel result.
 		msg := "command cancelled"
 		if killErr != nil {
-			msg += killFailureNote(killErr, sudoRequested)
+			msg += killFailureNote(killErr, req.Sudo)
 		}
-		return fail(msg, output, truncated)
+		return fail(protocol.CodeCancelled, msg, output, truncated)
 	}
 	var exitErr *exec.ExitError
 	switch {
@@ -149,13 +153,30 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	case errors.As(runErr, &exitErr) && exitErr.ExitCode() >= 0:
 		return protocol.Response{Version: protocol.Version, ExitCode: exitErr.ExitCode(), Output: output, Truncated: truncated}
 	case cmd.Process == nil:
-		return fail("could not start command: "+runErr.Error(), output, truncated)
+		return fail(protocol.CodeInvalidRequest, "could not start command: "+runErr.Error(), output, truncated)
 	default:
 		msg := "command failed: " + runErr.Error()
 		if killErr != nil {
-			msg += killFailureNote(killErr, sudoRequested)
+			msg += killFailureNote(killErr, req.Sudo)
 		}
-		return fail(msg, output, truncated)
+		return fail(protocol.CodeInvalidRequest, msg, output, truncated)
+	}
+}
+
+// collectErrorCode maps a dialog error onto the response error_code, from
+// the sentinels the prompt package raises at the outcomes it distinguishes
+// (deny, window unavailable, timeout); any other dialog failure — an
+// over-limit command, a backend refusal — is an invalid request.
+func collectErrorCode(err error) string {
+	switch {
+	case errors.Is(err, prompt.ErrDenied):
+		return protocol.CodeDenied
+	case errors.Is(err, prompt.ErrWindowUnavailable):
+		return protocol.CodeWindowUnavailable
+	case errors.Is(err, prompt.ErrPromptTimeout):
+		return protocol.CodeTimeout
+	default:
+		return protocol.CodeInvalidRequest
 	}
 }
 
@@ -171,20 +192,21 @@ func killFailureNote(killErr error, sudoRequested bool) string {
 	return fmt.Sprintf("; could not stop the %s (%s); it may still be running", kind, killErr)
 }
 
-// collectRequested collects the values the request asked the core to obtain
-// through ONE full-detail native approval dialog: the dialog shows the exact
-// command, the cwd, the secret NAMES, sudo yes/no and the runs-as-root
-// warning, then one masked field per value, with Run/Deny. Deny, cancel, any
-// dialog failure, an empty value or a command over the fixed limit (checked
-// inside CollectApproval before any dialog opens) means nothing is collected
-// and nothing runs. It returns the collected secret values by name and the
-// sudo password (empty when none was requested). Requests without collect
-// fields never launch a prompt — a Pi-style request with values in
-// secrets/sudo_password opens no dialog. A platform that confirms the
-// elevation through the OS (Windows UAC) never opens a sudo password dialog:
-// Elevate wraps the command with the platform's elevation tool instead.
+// collectRequested collects every value the request needs through ONE
+// full-detail native approval dialog: the dialog shows the reason the agent
+// wrote (S2) and the requesting adapter above the exact command, the cwd, the
+// secret NAMES, sudo yes/no and the runs-as-root warning, then one masked
+// field per value, with Run/Deny. Deny, cancel, any dialog failure, an empty
+// value or a command over the fixed limit (checked inside CollectApproval
+// before any dialog opens) means nothing is collected and nothing runs. It
+// returns the collected secret values by name and the sudo password (empty
+// when none was requested). The window lock (S3) inside CollectApproval keeps
+// at most one approval window open at a time across concurrent processes. A
+// platform that confirms the elevation through the OS (Windows UAC) never
+// opens a sudo password dialog: Elevate wraps the command with the platform's
+// elevation tool instead.
 func collectRequested(ctx context.Context, req protocol.Request, adapter osadapter.Adapter) (secrets map[string]string, sudoPassword string, err error) {
-	if len(req.CollectSecrets) == 0 && !req.CollectSudoPassword {
+	if len(req.Secrets) == 0 && !req.Sudo {
 		return nil, "", nil
 	}
 	// The sudo password is collected only on platforms whose elevation needs
@@ -192,16 +214,18 @@ func collectRequested(ctx context.Context, req protocol.Request, adapter osadapt
 	// requested elevation travels separately (Elevated), so the dialog still
 	// shows sudo yes and the runs-as-root warning on those platforms even
 	// though no password field is added (R1-001).
-	sudo := req.CollectSudoPassword && adapter.CollectsSudoPassword()
-	if len(req.CollectSecrets) == 0 && !sudo {
+	sudo := req.Sudo && adapter.CollectsSudoPassword()
+	if len(req.Secrets) == 0 && !sudo {
 		return nil, "", nil
 	}
 	return prompt.CollectApproval(ctx, prompt.Approval{
+		Reason:   req.Reason,
+		Adapter:  prompt.Adapter{Name: req.Adapter.Name, Version: req.Adapter.Version},
 		Command:  req.Command,
 		Cwd:      req.Cwd,
-		Secrets:  req.CollectSecrets,
+		Secrets:  req.Secrets,
 		Sudo:     sudo,
-		Elevated: req.CollectSudoPassword,
+		Elevated: req.Sudo,
 	})
 }
 

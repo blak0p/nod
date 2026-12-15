@@ -131,7 +131,7 @@ func TestApprovalPinentryAliveAfterByeTimesOut(t *testing.T) {
 func TestApprovalPinentryKilledAfterCompleteSessionFails(t *testing.T) {
 	s := strings.Replace(reapSuccessScript, "echo OK; exit 0 ;;", "echo OK; kill -9 $$ ;;", 1)
 	_, secrets, sudo, err := reapProbe(t, s, 5*time.Second)
-	if err == nil || !strings.Contains(err.Error(), "cancelled or failed") || len(secrets) != 0 || sudo != "" {
+	if err == nil || !strings.Contains(err.Error(), "window could not be opened") || len(secrets) != 0 || sudo != "" {
 		t.Fatalf("secrets=%q sudo=%q err=%v; want a failure with no values", secrets, sudo, err)
 	}
 }
@@ -193,7 +193,7 @@ func TestApprovalPinentryNonZeroExitAfterCompleteSessionFails(t *testing.T) {
 	if err == nil || len(secrets) != 0 || sudo != "" {
 		t.Fatalf("elapsed=%v secrets=%q sudo=%q err=%v; want a failure with no values", elapsed, secrets, sudo, err)
 	}
-	if !strings.Contains(err.Error(), "cancelled or failed") {
+	if !strings.Contains(err.Error(), "window could not be opened") {
 		t.Errorf("error = %v, want the process failure named", err)
 	}
 }

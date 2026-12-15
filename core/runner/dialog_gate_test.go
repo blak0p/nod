@@ -3,7 +3,6 @@ package runner
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"nod/core/protocol"
@@ -35,9 +34,9 @@ func TestRunDialogGate(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "ran")
 
 			res := run(t, protocol.Request{
-				Command:             "touch " + marker,
-				CollectSecrets:      []string{"TOKEN"},
-				CollectSudoPassword: true,
+				Command: "touch " + marker,
+				Secrets: []string{"TOKEN"},
+				Sudo:    true,
 			})
 			if res.OK {
 				t.Fatalf("unexpected OK response: %+v", res)
@@ -49,25 +48,22 @@ func TestRunDialogGate(t *testing.T) {
 	}
 }
 
-// Pi-style no dialog (S3): a request carrying its values in secrets /
-// sudo_password and no collect fields opens no dialog at all — the fake
-// dialog is installed but never runs, and the log stays absent.
-func TestRunPiStyleNoDialog(t *testing.T) {
+// No dialog without values to collect: a request without secrets and without
+// sudo opens no dialog at all — the fake dialog is installed but never runs,
+// and the log stays absent. (The plain-command refusal lives in the core
+// command, upstream of the runner.)
+func TestRunRequestWithoutValuesOpensNoDialog(t *testing.T) {
 	skipOnWindows(t, "the fake dialog program is a /bin/sh script")
 	log := filepath.Join(t.TempDir(), "dialog.log")
 	installApprovalZenity(t, log, []string{"never-asked"}, 0)
 
 	res := run(t, protocol.Request{
-		Command: `echo "using $API_TOKEN"`,
-		Secrets: map[string]string{"API_TOKEN": "adapter-tok"},
+		Command: "echo hi",
 	})
-	if !res.OK || res.Output != "using [REDACTED]\n" {
+	if !res.OK || res.Output != "hi\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
 	if _, err := os.Stat(log); err == nil {
-		t.Fatal("a dialog opened for a Pi-style request")
-	}
-	if strings.Contains(res.Output, "adapter-tok") {
-		t.Fatal("the value leaked")
+		t.Fatal("a dialog opened for a request without values to collect")
 	}
 }

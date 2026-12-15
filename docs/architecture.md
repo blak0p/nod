@@ -6,9 +6,9 @@ agent's tool call into a core request.
 
 ```mermaid
 flowchart LR
-    Agent -->|tool call: command + secret names| Adapter
-    Adapter -->|JSON request on stdin| Core["nod exec"]
-    Core -->|approval + masked fields| Window["native window"]
+    Agent -->|tool call: reason + command + secret names| Adapter
+    Adapter -->|JSON request, names only| Core["nod exec"]
+    Core -->|approval: reason + detail + masked fields| Window["native window"]
     Window -->|Run + values| Core
     Core -->|runs| Shell["OS shell"]
     Core -->|JSON response on stdout, redacted| Adapter
@@ -32,28 +32,40 @@ flowchart LR
 ## The exec protocol
 
 An adapter starts `nod exec`, writes one JSON request on stdin and reads one
-JSON response on stdout. The protocol version is `1` (`nod version` prints
-`{"nod":…,"protocol":1}`); adapters refuse to run unless the core reports
-protocol 1.
+JSON response on stdout. The protocol version is `2` (`nod version` prints
+`{"nod":…,"protocol":2}`); every side checks the version when it speaks, and
+on a mismatch refuses and says what to update — `nod update` for the core, the
+agent's own channel for the adapter. Protocol v2 has no compatibility with v1.
 
-The request carries the `command`, an optional `cwd` and `timeout_seconds`,
-and either the values (`secrets`, `sudo_password`) or only the **names** to be
-collected (`collect_secrets`, `collect_sudo_password`). A request with none of
-these is refused: nod is only for commands that need sudo or a secret. The
-response has `ok`, `exit_code`, the redacted `output` (at most 64 KiB, tail
-kept) and an `error` for anything that is not a plain non-zero exit.
+The request carries the `command`, the required absolute `cwd`, the agent's
+required one-line `reason` (shown above the command in the window), the
+adapter identity (`adapter: {name, version}`), the secret **names** (`secrets`)
+and `sudo`, plus an optional `timeout_seconds`. Values are never carried: the
+core always collects them through its own approval window. A request without
+secrets and without sudo is refused: nod is only for commands that need sudo or
+a secret. The response has `ok`, `exit_code`, the redacted `output` (at most
+64 KiB, tail kept), an `error` for anything that is not a plain non-zero exit
+and an `error_code` naming the outcome (`version_mismatch`, `missing_reason`,
+`invalid_request`, `not_needed`, `denied`, `window_unavailable`, `timeout`,
+`cancelled`).
 
-Full field table: [core/README.md](../core/README.md#protocol-v1).
+Full field table: [core/README.md](../core/README.md#protocol-v2).
 
 ## Prompt and askpass flow
 
-Adapters whose agent cannot mask input send names only. The core then:
+Every agent sends names only; the core is the only place values are collected.
+For each request the core:
 
-1. shows **one approval window** with the exact command, the cwd, the secret
-   names and `sudo: yes/no` (with a root warning);
+1. shows **one approval window** with the agent's reason (labelled as what the
+   agent says, above the command), the requesting adapter, the exact command,
+   the cwd, the secret names and `sudo: yes/no` (with a root warning);
 2. shows one masked field per value, the sudo password last;
 3. on **Run**, runs the command. On Deny, cancel, an empty value or any dialog
    failure, nothing runs.
+
+Concurrent requests show at most one window at a time: a per-user file lock
+serializes them, and a second window waits until the first one closes. The
+lock is held only while the window is open, never while the command runs.
 
 The dialog program is chosen by availability (table below) or by the
 `NOD_ASKPASS_PROGRAM` environment variable. A request can never choose it.
@@ -88,6 +100,6 @@ How to add a platform: [core/README.md](../core/README.md#adding-an-os-adapter).
 
 ## Threat model
 
-Version 1 defends against **accidental leakage**. It does not defend against a
+Version 2 defends against **accidental leakage**. It does not defend against a
 malicious agent or prompt injection. Known gap: an unelevated `taskkill` on
 Windows may not stop an elevated command.
