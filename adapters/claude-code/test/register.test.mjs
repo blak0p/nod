@@ -1316,3 +1316,11 @@ test("the suite uses only fake cores: no real process is spawned", () => {
   const self = readFileSync(new URL(import.meta.url), "utf8");
   assert.ok(!/^import[^\n]*child_process/m.test(self));
 });
+
+// The mod host may not provide Node builtins: the mod imports none, so a
+// missing builtin can never stop the plugin from loading (review R3-001).
+test("the mod imports no Node builtin and its version matches plugin.json", () => {
+  const self = readFileSync(new URL("../nod/hooks/register.js", import.meta.url), "utf8");
+  assert.ok(!/^\s*import\b[^\n]*["']node:/m.test(self), "register.js imports a node: builtin");
+  assert.equal(mod.ADAPTER_VERSION, PLUGIN_VERSION);
+});

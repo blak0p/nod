@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
-
 // nod — Claude Code mod (plugin) for the nod secrets broker.
 //
 // Registers exactly two tools of the one `nod` plugin (S1): `nod_sudo`
@@ -74,16 +71,17 @@ export const PROTOCOL_VERSION = 2;
 export const ADAPTER_NAME = "claude-code";
 export const MAX_REASON_CHARS = 200;
 
-/** This plugin's own version, read from its plugin manifest. */
-export const ADAPTER_VERSION = (() => {
-  try {
-    return JSON.parse(
-      readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"),
-    ).version;
-  } catch {
-    return "unknown";
-  }
-})();
+/**
+ * This plugin's own version. A constant, not a read of plugin.json: the mod
+ * host may not provide Node builtins, and a static import of one would stop
+ * the whole plugin from loading. A test keeps it equal to plugin.json.
+ */
+export const ADAPTER_VERSION = "0.1.0";
+
+/** Absolute POSIX (/x) or Windows (C:\x, C:/x, \\server\share) path. */
+function isAbsolute(p) {
+  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\");
+}
 
 // $.process.run: default 30 s, max 10 min (S5). The core enforces
 // timeout_seconds itself for the command; the approval dialog runs on its own
