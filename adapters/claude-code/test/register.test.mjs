@@ -21,6 +21,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { isAbsolute } from "node:path";
 import {
   register,
   handleNodSudo,
@@ -37,11 +38,16 @@ import {
 // New constants are referenced via the namespace so a missing export fails
 // individual tests instead of the whole file at link time.
 import * as mod from "../nod/hooks/register.js";
+import { readFileSync } from "node:fs";
+const PLUGIN_VERSION = JSON.parse(
+  readFileSync(new URL("../nod/.claude-plugin/plugin.json", import.meta.url), "utf8"),
+).version;
+const ADAPTER = { name: "claude-code", version: PLUGIN_VERSION };
 const { CORE_MAX_TIMEOUT_SECONDS, RUN_TIMEOUT_GRACE_MS, CORE_APPROVAL_TIMEOUT_MS } = mod;
 
-const VERSION_STDOUT = JSON.stringify({ nod: "0.1.0", protocol: 1 });
+const VERSION_STDOUT = JSON.stringify({ nod: "0.1.0", protocol: 2 });
 const OK_EXEC = JSON.stringify({
-  version: 1,
+  version: 2,
   ok: true,
   exit_code: 0,
   output: "hello\n",
@@ -137,16 +143,17 @@ function payload(result) {
   return JSON.parse(result.result);
 }
 
-const SUDO_INPUT = { command: "echo hola" };
-const SECRETS_INPUT = { command: "echo $API_TOKEN", secrets: ["API_TOKEN"] };
+const REASON = "install the package the build needs";
+const SUDO_INPUT = { command: "echo hola", reason: REASON };
+const SECRETS_INPUT = { command: "echo $API_TOKEN", reason: REASON, secrets: ["API_TOKEN"] };
 
 // Both tools share the command validation, so command-level rejection and
 // "reaches the core" cases run through both handlers. `nod_sudo` needs only a
 // command; `nod_secrets` needs at least one secret name.
 function toolInputs(command) {
   return [
-    ["nod_sudo", handleNodSudo, { command }],
-    ["nod_secrets", handleNodSecrets, { command, secrets: ["API_TOKEN"] }],
+    ["nod_sudo", handleNodSudo, { command, reason: REASON }],
+    ["nod_secrets", handleNodSecrets, { command, reason: REASON, secrets: ["API_TOKEN"] }],
   ];
 }
 
@@ -218,6 +225,13 @@ test("register wires session.start (BOTH tools) and tool.call for each, and no t
   const sudo = registered.find((r) => r.name === SUDO_TOOL_NAME);
   const secrets = registered.find((r) => r.name === SECRETS_TOOL_NAME);
   assert.equal(sudo.inputSchema.required.includes("command"), true);
+  for (const tool of [sudo, secrets]) {
+    assert.ok(tool.inputSchema.required.includes("reason"), `${tool.name}: reason is required`);
+    assert.equal(tool.inputSchema.properties.reason.type, "string");
+    assert.match(tool.inputSchema.properties.reason.description, /why/i);
+    assert.match(tool.inputSchema.properties.reason.description, /200/);
+    assert.match(tool.description, /reason/i);
+  }
   assert.ok(sudo.inputSchema.properties.timeout_seconds, "nod_sudo has an optional timeout");
   assert.ok(!("secrets" in sudo.inputSchema.properties), "nod_sudo has no secrets argument");
   assert.ok(!("sudo" in sudo.inputSchema.properties), "nod_sudo has no sudo flag");
@@ -256,8 +270,8 @@ test("register(): the nod_sudo tool.call hook routes to the sudo handler (collec
   assert.equal(calls.run.length, 2);
   assert.deepEqual(calls.run[1].argv, ["nod", "exec"]);
   const request = JSON.parse(calls.run[1].init.stdin);
-  assert.equal(request.collect_sudo_password, true);
-  assert.ok(!("collect_secrets" in request), "the sudo hook never builds a collect_secrets request");
+  assert.equal(request.sudo, true);
+  assert.ok(!("secrets" in request), "the sudo hook never builds a secrets request");
 });
 
 test("register(): the nod_secrets tool.call hook routes to the secrets handler (collect_secrets)", async () => {
@@ -270,67 +284,89 @@ test("register(): the nod_secrets tool.call hook routes to the secrets handler (
   assert.equal(calls.run.length, 2);
   assert.deepEqual(calls.run[1].argv, ["nod", "exec"]);
   const request = JSON.parse(calls.run[1].init.stdin);
-  assert.deepEqual(request.collect_secrets, ["API_TOKEN"]);
-  assert.ok(!("collect_sudo_password" in request), "the secrets hook never builds a sudo request");
+  assert.deepEqual(request.secrets, ["API_TOKEN"]);
+  assert.ok(!("sudo" in request), "the secrets hook never builds a sudo request");
 });
 
 // ---------------------------------------------------------------------------
 // S1 / S2 — each tool builds the right core request (names/flags only)
 
-nodBinIsolated("nod_sudo builds a sudo request: command + collect_sudo_password only", async () => {
+nodBinIsolated("nod_sudo builds a v2 sudo request: version, adapter, reason, command, cwd, sudo", async () => {
   const { calls, request } = await expectRuns(handleNodSudo, {
     command: "curl -H 'Authorization: Bearer $API_TOKEN' https://example.com",
+    reason: REASON,
   });
   assert.deepEqual(calls.run[1].argv, ["nod", "exec"]);
   assert.deepEqual(request, {
-    version: 1,
+    version: 2,
+    adapter: ADAPTER,
+    reason: REASON,
     command: "curl -H 'Authorization: Bearer $API_TOKEN' https://example.com",
-    collect_sudo_password: true,
+    cwd: process.cwd(),
+    sudo: true,
     timeout_seconds: CORE_MAX_TIMEOUT_SECONDS,
   });
-  assert.ok(!("collect_secrets" in request), "nod_sudo never requests secret names");
-  assert.ok(!("secrets" in request), "no value-carrying secrets map");
-  assert.ok(!("sudo_password" in request), "no sudo_password field");
+  assert.ok(isAbsolute(request.cwd), "cwd is absolute");
+  assertNoValueFields(request);
   assert.ok(calls.run[1].init.stdin.endsWith("\n"));
 });
 
-test("nod_secrets builds a secrets request: command + collect_secrets, never collect_sudo_password", async () => {
+test("nod_secrets builds a v2 secrets request: names only, no sudo", async () => {
   const { request } = await expectRuns(handleNodSecrets, {
     command: "curl -H 'Authorization: Bearer $API_TOKEN' https://example.com",
+    reason: REASON,
     secrets: ["API_TOKEN"],
     timeout_seconds: 30,
   });
   assert.deepEqual(request, {
-    version: 1,
+    version: 2,
+    adapter: ADAPTER,
+    reason: REASON,
     command: "curl -H 'Authorization: Bearer $API_TOKEN' https://example.com",
-    collect_secrets: ["API_TOKEN"],
+    cwd: process.cwd(),
+    secrets: ["API_TOKEN"],
     timeout_seconds: 30,
   });
-  assert.ok(!("collect_sudo_password" in request), "nod_secrets never requests the sudo password");
-  assert.ok(!("secrets" in request), "no value-carrying secrets map");
-  assert.ok(!("sudo_password" in request), "no sudo_password field");
+  assertNoValueFields(request);
 });
 
-test("buildRequest omits empty optional fields and never adds value fields", () => {
-  assert.deepEqual(buildRequest({ command: "echo hi" }), { version: 1, command: "echo hi" });
-  assert.deepEqual(
-    buildRequest({ command: "whoami", sudo: true, timeoutSeconds: CORE_MAX_TIMEOUT_SECONDS }),
-    { version: 1, command: "whoami", collect_sudo_password: true, timeout_seconds: CORE_MAX_TIMEOUT_SECONDS },
-  );
-  assert.deepEqual(
-    buildRequest({ command: "echo $A", secretNames: ["A"], timeoutSeconds: 5 }),
-    { version: 1, command: "echo $A", collect_secrets: ["A"], timeout_seconds: 5 },
-  );
+function assertNoValueFields(request) {
+  for (const k of ["collect_secrets", "collect_sudo_password", "sudo_password"]) {
+    assert.ok(!(k in request), `no ${k} field`);
+  }
+  if (request.secrets !== undefined) {
+    assert.ok(Array.isArray(request.secrets) && request.secrets.every((n) => typeof n === "string"), "secrets are names only");
+  }
+}
+
+test("buildRequest builds the v2 shape and omits empty optional fields", () => {
+  const base = { reason: "why", cwd: "/work" };
+  assert.deepEqual(buildRequest({ command: "echo hi", ...base }), {
+    version: 2,
+    adapter: ADAPTER,
+    reason: "why",
+    command: "echo hi",
+    cwd: "/work",
+  });
+  assert.deepEqual(buildRequest({ command: "whoami", sudo: true, timeoutSeconds: 5, ...base }), {
+    version: 2,
+    adapter: ADAPTER,
+    reason: "why",
+    command: "whoami",
+    cwd: "/work",
+    sudo: true,
+    timeout_seconds: 5,
+  });
 });
 
-test("duplicate secret names are sent once and no value fields appear", async () => {
+test("duplicate secret names are sent once", async () => {
   const { request } = await expectRuns(handleNodSecrets, {
     command: "echo $API_TOKEN",
+    reason: REASON,
     secrets: ["API_TOKEN", "API_TOKEN"],
   });
-  assert.deepEqual(request.collect_secrets, ["API_TOKEN"], "duplicates deduplicated");
-  assert.ok(!("secrets" in request), "no value-carrying secrets map");
-  assert.ok(!("sudo_password" in request), "no sudo_password field");
+  assert.deepEqual(request.secrets, ["API_TOKEN"], "duplicates deduplicated");
+  assertNoValueFields(request);
 });
 
 // ---------------------------------------------------------------------------
@@ -467,7 +503,7 @@ test("the result holds only ok/exit_code/output(/truncated/error) — never the 
   const { $ } = makeFake({
     execResult: {
       stdout: JSON.stringify({
-        version: 1,
+        version: 2,
         ok: false,
         exit_code: 3,
         output: "boom\n",
@@ -476,7 +512,7 @@ test("the result holds only ok/exit_code/output(/truncated/error) — never the 
       }),
     },
   });
-  const res = payload(await handleNodSecrets($, { command, secrets: ["API_TOKEN"] }));
+  const res = payload(await handleNodSecrets($, { reason: REASON, command, secrets: ["API_TOKEN"] }));
   assert.deepEqual(Object.keys(res).sort(), ["exit_code", "ok", "output", "truncated"]);
   assert.equal(res.ok, false);
   assert.equal(res.exit_code, 3);
@@ -489,7 +525,7 @@ test("the result holds only ok/exit_code/output(/truncated/error) — never the 
 test("the core's redacted output passes through untouched", async () => {
   const output = "token=[REDACTED]\nother=[REDACTED]\ndone\n";
   const { $ } = makeFake({
-    execResult: { stdout: JSON.stringify({ version: 1, ok: true, exit_code: 0, output }) },
+    execResult: { stdout: JSON.stringify({ version: 2, ok: true, exit_code: 0, output }) },
   });
   const res = payload(await handleNodSudo($, SUDO_INPUT));
   assert.equal(res.output, output, "redaction pass-through: output is byte-identical");
@@ -498,7 +534,7 @@ test("the core's redacted output passes through untouched", async () => {
   const { $: $2 } = makeFake({
     execResult: {
       stdout: JSON.stringify({
-        version: 1,
+        version: 2,
         ok: false,
         exit_code: -1,
         output: "",
@@ -512,7 +548,7 @@ test("the core's redacted output passes through untouched", async () => {
 });
 
 test("a malformed or missing core response becomes ok:false, never a crash or a leak", async () => {
-  for (const stdout of ["", "not json", "[]", '{"version":1}']) {
+  for (const stdout of ["", "not json", "[]", '{"version":2}']) {
     const { $ } = makeFake({ execResult: { stdout } });
     const res = payload(await handleNodSudo($, SUDO_INPUT));
     assert.equal(res.ok, false);
@@ -547,7 +583,7 @@ test("a normal core exit whose response says ok:false passes through the core's 
   // no adapter error is added and nothing leaks.
   const { $ } = makeFake({
     execResult: {
-      stdout: JSON.stringify({ version: 1, ok: false, exit_code: 3, output: "", error: "prompt failed" }),
+      stdout: JSON.stringify({ version: 2, ok: false, exit_code: 3, output: "", error: "prompt failed" }),
     },
   });
   const res = payload(await handleNodSudo($, SUDO_INPUT));
@@ -563,7 +599,7 @@ test("a valid core response passes through whatever the process exit code", asyn
   const { $ } = makeFake({
     execResult: {
       exitCode: 7,
-      stdout: JSON.stringify({ version: 1, ok: false, exit_code: 3, output: "boom\n", error: "cmd failed" }),
+      stdout: JSON.stringify({ version: 2, ok: false, exit_code: 3, output: "boom\n", error: "cmd failed" }),
     },
   });
   const res = payload(await handleNodSudo($, SUDO_INPUT));
@@ -615,7 +651,7 @@ test("terminal control characters and invisible/bidi Unicode are rejected before
 
 test("the rejection names the character class and the code point", async () => {
   const { $ } = makeFake();
-  const res = payload(await handleNodSudo($, { command: "echo a\u001Bb" }));
+  const res = payload(await handleNodSudo($, { reason: REASON, command: "echo a\u001Bb" }));
   assert.match(res.error, /ESC|control/i, "names the character class");
   assert.match(res.error, /U\+001B/, "names the exact code point");
 });
@@ -693,7 +729,7 @@ test("normal scripts with occasional comment lines keep working", async () => {
 test("the control-character error names the code point exactly once", async () => {
   for (const cp of [0x001b, 0x000d, 0x007f, 0x0008]) {
     const { $ } = makeFake();
-    const res = payload(await handleNodSudo($, { command: `echo a${String.fromCodePoint(cp)}b` }));
+    const res = payload(await handleNodSudo($, { reason: REASON, command: `echo a${String.fromCodePoint(cp)}b` }));
     const label = `U+${hex4(cp)}`;
     assert.equal(
       res.error.split(label).length - 1,
@@ -713,7 +749,8 @@ test("the default timeout carries no clamp note", async () => {
 
 test("a clamped timeout_seconds is reported in the result note, without echoing the command or values", async () => {
   const command = "echo $API_TOKEN && sleep 1";
-  const { res } = await expectRuns(handleNodSecrets, { command, timeout_seconds: 900, secrets: ["API_TOKEN"] });
+  const { res } = await expectRuns(handleNodSecrets, {
+    reason: REASON, command, timeout_seconds: 900, secrets: ["API_TOKEN"] });
   assert.equal(typeof res.note, "string", "an explicit clamped timeout gets a note");
   assert.match(res.note, /cap/i, "the note says the timeout was capped");
   assert.ok(!res.note.includes(command), "the note never echoes the command");
@@ -749,7 +786,7 @@ nodBinIsolated("a missing core yields the not-found message and never runs exec"
 
 nodBinIsolated("a protocol-mismatched core is refused before exec", async () => {
   const { $, calls } = makeFake({
-    versionStdout: JSON.stringify({ nod: "9.9.9", protocol: 2 }),
+    versionStdout: JSON.stringify({ nod: "9.9.9", protocol: 1 }),
   });
   const res = payload(await handleNodSudo($, SUDO_INPUT));
   assert.equal(res.ok, false);
@@ -805,7 +842,7 @@ test("nod_secrets rejects an invalid or empty secrets list before spawning", asy
     { command: "x", secrets: ["NOD_TOKEN"] }, // reserved prefix
   ];
   for (const input of bad) {
-    await assertRejectedInput(handleNodSecrets, input, /invalid input/i);
+    await assertRejectedInput(handleNodSecrets, { reason: REASON, ...input }, /invalid input/i);
   }
 });
 
@@ -829,7 +866,7 @@ test("T8: a stray argument the tool does not declare is rejected and nothing run
   // Several stray keys: all named, sorted.
   await assertRejectedInput(
     handleNodSudo,
-    { command: "echo hi", secrets: ["A"], sudo: true, cwd: "/tmp" },
+    { command: "echo hi", reason: REASON, secrets: ["A"], sudo: true, cwd: "/tmp" },
     /^invalid input: unexpected arguments: cwd, secrets, sudo$/,
   );
 });
@@ -847,7 +884,7 @@ test("nod_sudo rejects a bad command or timeout before spawning", async () => {
     { command: "x", timeout_seconds: 0.9 },
   ];
   for (const input of bad) {
-    await assertRejectedInput(handleNodSudo, input, /invalid input/i);
+    await assertRejectedInput(handleNodSudo, { reason: REASON, ...input }, /invalid input/i);
   }
 });
 
@@ -951,7 +988,7 @@ test("T7: the format-character rejections are exact and name the code point", as
   ];
   for (const [command, message] of exact) {
     const { $, calls } = makeFake();
-    const res = payload(await handleNodSudo($, { command }));
+    const res = payload(await handleNodSudo($, { reason: REASON, command }));
     assert.equal(res.error, message);
     assert.deepEqual(calls.ask, []);
     assert.deepEqual(calls.run, []);
@@ -978,7 +1015,7 @@ test("T7: exactly 40 whitespace characters inside a line stay allowed", async ()
 
 test("T7: the inline-whitespace error is exact", async () => {
   const { $, calls } = makeFake();
-  const res = payload(await handleNodSudo($, { command: `echo ok${" ".repeat(41)}x` }));
+  const res = payload(await handleNodSudo($, { reason: REASON, command: `echo ok${" ".repeat(41)}x` }));
   assert.equal(
     res.error,
     "invalid input: command contains a run of more than 40 whitespace characters inside a line with visible content; inline whitespace padding is not allowed",
@@ -1001,7 +1038,7 @@ test("T7: end-marker spoofing with Unicode hyphen lookalikes is refused after no
     await assertRejectedCommand(command, /end-of-command marker/i);
     // Re-assert the label is named for debuggability when a case regresses.
     const { $ } = makeFake();
-    const res = payload(await handleNodSudo($, { command }));
+    const res = payload(await handleNodSudo($, { reason: REASON, command }));
     assert.equal(res.ok, false, `lookalike ${label} is refused`);
   }
   // Fullwidth parentheses/comma fold to ASCII under NFKC, so those spoofs are
@@ -1118,7 +1155,7 @@ test("T7-verify2 (T7a/c): the total-whitespace cap only rejects whitespace-domin
   ];
   for (const [command, expectedAllowed] of boundary) {
     const { $, calls } = makeFake();
-    const res = payload(await handleNodSudo($, { command }));
+    const res = payload(await handleNodSudo($, { reason: REASON, command }));
     assert.deepEqual(calls.ask, [], "ui.ask is never called");
     assert.equal(calls.run.length, expectedAllowed ? 2 : 0, JSON.stringify(command).slice(0, 30));
     if (!expectedAllowed) {
@@ -1126,4 +1163,156 @@ test("T7-verify2 (T7a/c): the total-whitespace cap only rejects whitespace-domin
       assert.match(res.error, /whitespace/i);
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// S2 — the reason argument: required, one line, <= 200 code points, validated
+// before any core call (nothing is probed or spawned).
+
+const BAD_REASONS = [
+  ["missing", undefined, /reason is required/],
+  ["not a string", 5, /reason is required/],
+  ["empty", "", /reason is required/],
+  ["blank", "   ", /reason is required/],
+  ["newline", "one\ntwo", /one line without control characters/],
+  ["carriage return", "a\rb", /one line without control characters/],
+  ["tab", "a\tb", /one line without control characters/],
+  ["escape", "a\u001bb", /one line without control characters/],
+  ["DEL", "a\u007fb", /one line without control characters/],
+  ["C1", "a\u0085b", /one line without control characters/],
+  ["too long", "x".repeat(201), /over 200 characters/],
+  ["too long in code points", "😀".repeat(201), /over 200 characters/],
+];
+
+test("an invalid reason is refused for both tools before any core call, nothing run", async () => {
+  for (const [name, handler, base] of [
+    ["nod_sudo", handleNodSudo, { command: "echo hola" }],
+    ["nod_secrets", handleNodSecrets, { command: "echo $T", secrets: ["T"] }],
+  ]) {
+    for (const [label, reason, re] of BAD_REASONS) {
+      const input = reason === undefined ? { ...base } : { ...base, reason };
+      const { $, calls } = makeFake();
+      const res = payload(await handler($, input));
+      assert.equal(res.ok, false, `${name}/${label}: refused`);
+      assert.equal(res.exit_code, -1);
+      assert.match(res.error, re, `${name}/${label}: ${res.error}`);
+      assert.match(res.error, /one line of at most 200 characters/, `${name}/${label}: tells the agent what to write`);
+      assert.deepEqual(calls.run, [], `${name}/${label}: no probe, no exec`);
+      assert.deepEqual(calls.ask, []);
+    }
+  }
+});
+
+test("a reason of exactly 200 code points (astral included) is accepted and sent unchanged", async () => {
+  for (const reason of ["x".repeat(200), "😀".repeat(200)]) {
+    const { request } = await expectRuns(handleNodSudo, { command: "echo hola", reason });
+    assert.equal(request.reason, reason);
+  }
+});
+
+test("the reason is validated before the command and the secrets", async () => {
+  const { $, calls } = makeFake();
+  const res = payload(await handleNodSecrets($, { command: "x\u001by", secrets: ["9bad"] }));
+  assert.match(res.error, /reason is required/);
+  assert.deepEqual(calls.run, []);
+});
+
+// ---------------------------------------------------------------------------
+// S1 — response handling (protocol v2)
+
+const resp = (over) => ({
+  stdout: JSON.stringify({ version: 2, ok: false, exit_code: -1, output: "", truncated: false, error: "", ...over }),
+});
+
+nodBinIsolated("a response with another protocol version is refused naming what to update", async () => {
+  for (const [version, re] of [
+    [1, /protocol 1.*speaks protocol 2.*nod update/s],
+    [3, /protocol 3.*speaks protocol 2.*nod setup --agents claude-code/s],
+    [undefined, /speaks protocol 2.*nod update.*nod setup --agents claude-code/s],
+  ]) {
+    const { $ } = makeFake({
+      execResult: { stdout: JSON.stringify({ ...(version === undefined ? {} : { version }), ok: true, exit_code: 0, output: "ran\n" }) },
+    });
+    const res = payload(await handleNodSudo($, SUDO_INPUT));
+    assert.equal(res.ok, false, `version ${version}`);
+    assert.match(res.error, /^protocol mismatch: /);
+    assert.match(res.error, re, res.error);
+    assert.ok(!res.output, "the output of a mismatched response is not trusted");
+  }
+});
+
+nodBinIsolated("a core older or newer than the adapter is refused at the version probe naming what to update", async () => {
+  for (const [protocol, re] of [
+    [1, /requires protocol 2.*reports protocol 1.*nod update/s],
+    [3, /requires protocol 2.*reports protocol 3.*nod setup --agents claude-code/s],
+  ]) {
+    const { $, calls } = makeFake({ versionStdout: JSON.stringify({ nod: "x", protocol }) });
+    const res = payload(await handleNodSudo($, SUDO_INPUT));
+    assert.equal(res.ok, false);
+    assert.match(res.error, re, res.error);
+    assert.equal(calls.run.length, 1, "exec never runs");
+  }
+});
+
+test("a core version_mismatch is relayed once, without a doubled prefix", async () => {
+  for (const error of ["protocol mismatch: adapter speaks 1, core 2. Run `nod setup --agents claude-code`.", "adapter speaks 1, core wants 2"]) {
+    const { $ } = makeFake({ execResult: resp({ error_code: "version_mismatch", error }) });
+    const res = payload(await handleNodSudo($, SUDO_INPUT));
+    assert.equal(res.ok, false);
+    assert.equal(res.error.match(/protocol mismatch:/g).length, 1, res.error);
+    assert.ok(res.error.includes(error.replace(/^protocol mismatch: /, "")));
+  }
+  const { $ } = makeFake({ execResult: resp({ error_code: "version_mismatch" }) });
+  const res = payload(await handleNodSudo($, SUDO_INPUT));
+  assert.match(res.error, /nod update.*nod setup --agents claude-code/s, "names what to update when the core gives no text");
+});
+
+test("missing_reason, denied and window_unavailable are clear errors", async () => {
+  let res = payload(await handleNodSudo(makeFake({ execResult: resp({ error_code: "missing_reason", error: "reason is empty" }) }).$, SUDO_INPUT));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /^refused, nothing ran: reason is empty\. Call again with a one-line reason of at most 200 characters/);
+
+  res = payload(await handleNodSudo(makeFake({ execResult: resp({ error_code: "denied", error: "denied by the user" }) }).$, SUDO_INPUT));
+  assert.equal(res.ok, false);
+  assert.equal(res.error, "denied: the user denied the command in nod's window; nothing ran. (denied by the user)");
+
+  res = payload(await handleNodSudo(makeFake({ execResult: resp({ error_code: "window_unavailable", error: "no webview runtime" }) }).$, SUDO_INPUT));
+  assert.equal(res.ok, false);
+  assert.equal(res.error, "nod's approval window could not open, nothing ran: no webview runtime");
+});
+
+test("a core timeout keeps the output, exit code and truncation", async () => {
+  const { $ } = makeFake({
+    execResult: resp({ error_code: "timeout", error: "command timed out", exit_code: 124, output: "partial\n", truncated: true }),
+  });
+  const res = payload(await handleNodSudo($, SUDO_INPUT));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /^timeout: command timed out/);
+  assert.equal(res.exit_code, 124);
+  assert.equal(res.output, "partial\n");
+  assert.equal(res.truncated, true);
+});
+
+test("an ordinary v2 result still passes through", async () => {
+  const { $ } = makeFake({ execResult: resp({ ok: true, exit_code: 0, output: "fine\n" }) });
+  const res = payload(await handleNodSudo($, SUDO_INPUT));
+  assert.deepEqual(res, { ok: true, exit_code: 0, output: "fine\n" });
+});
+
+// ---------------------------------------------------------------------------
+// S9 — the core window is the only approval: the adapter has no value
+// collection or approval path of its own.
+
+test("S9: the adapter source has no value-collection or approval path", async () => {
+  const src = readFileSync(new URL("../nod/hooks/register.js", import.meta.url), "utf8");
+  for (const re of [/collect_secrets/, /collect_sudo_password/, /sudo_password/, /\bui\.ask\b/, /zenity|kdialog|pinentry|osascript|askpass/i, /child_process/]) {
+    assert.ok(!re.test(src.replace(/^\s*\/\/.*$/gm, "")), `register.js has no ${re}`);
+  }
+});
+
+// HARD RULE: this suite never reaches a real core or a real dialog program;
+// every core is the fake $ above. A real-window test must be opt-in.
+test("the suite uses only fake cores: no real process is spawned", () => {
+  const self = readFileSync(new URL(import.meta.url), "utf8");
+  assert.ok(!/^import[^\n]*child_process/m.test(self));
 });
