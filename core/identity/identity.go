@@ -56,11 +56,9 @@ func Of(command, cwd string, secretNames []string, sudo bool) Identity {
 	return id
 }
 
-// Fields returns the parts in fixed order: secrets, programs, folder. Lists
-// are joined with NUL, which no name or program can contain.
-// undeterminedPrograms is the programs field of an undeterminable identity:
-// never equal to any real program list, the empty one included.
-const undeterminedPrograms = "\x01undetermined"
+// undeterminedPrograms is the programs field of an undeterminable identity: a
+// lone NUL, which no real program list (empty included) can join to.
+const undeterminedPrograms = "\x00"
 
 func (id Identity) programsField() string {
 	if !id.Determinable {
@@ -69,6 +67,8 @@ func (id Identity) programsField() string {
 	return strings.Join(id.Programs, "\x00")
 }
 
+// Fields returns the parts in fixed order: secrets, programs, folder. Lists
+// are joined with NUL, which no name or program can contain.
 func (id Identity) Fields() []Field {
 	return []Field{
 		{"secrets", strings.Join(id.Secrets, "\x00")},
@@ -181,13 +181,28 @@ var flagLetters = map[string]string{
 	"timeout": "v", "exec": "cl", "command": "pvV",
 }
 
+// longFlags lists, per wrapper, the long options that take no value.
+var longFlags = map[string]map[string]bool{
+	"env":     {"--ignore-environment": true, "--null": true},
+	"sudo":    {"--preserve-env": true, "--login": true, "--shell": true, "--non-interactive": true, "--stdin": true, "--askpass": true, "--background": true, "--edit": true, "--reset-timestamp": true},
+	"timeout": {"--foreground": true, "--preserve-status": true, "--verbose": true},
+	"time":    {"--portability": true, "--verbose": true, "--append": true, "--quiet": true},
+}
+
 // optionTakesNext reports whether option a of wrapper name consumes the next
 // argument as its value, and false for known when a is a short-option
 // cluster with a letter nod does not know (it might take a value, so the
 // program cannot be told apart from that value).
 func optionTakesNext(name, a string, opts map[string]bool) (takesNext, known bool) {
-	if strings.HasPrefix(a, "--") || len(a) == 2 {
-		return opts[a] && !strings.Contains(a, "="), true
+	if strings.HasPrefix(a, "--") {
+		long, _, inline := strings.Cut(a, "=")
+		switch {
+		case opts[long]:
+			return !inline, true
+		case longFlags[name][long]:
+			return false, true
+		}
+		return false, false // unknown: it may take a value
 	}
 	if name == "nice" && strings.Trim(a[1:], "0123456789") == "" {
 		return false, true // nice -10

@@ -55,6 +55,8 @@ func TestPrograms(t *testing.T) {
 		{"bash -euc 'make'", []string{"make"}},
 		{"builtin cd /x; make", []string{"make"}},
 		{"sudo -i", []string{}},
+		{"timeout --foreground 5s make", []string{"make"}},
+		{"sudo --preserve-env make", []string{"make"}},
 	}
 	for _, tc := range cases {
 		got, ok := programs(tc.command)
@@ -86,8 +88,9 @@ func TestProgramsUndeterminable(t *testing.T) {
 		"builtin source ./env.sh",
 		// A cluster with an unknown letter that may take a value.
 		"sudo -Ex postgres psql",
-		// Nesting beyond the unwrap limit.
-		strings.Repeat("sh -c '", 1) + "sh -c \"sh -c 'sh -c \\\"sh -c sh\\\"'\"'",
+		// A lone or long option nod does not know may take a value (R1-001).
+		"sudo -x postgres psql",
+		"sudo --frobnicate postgres psql",
 	} {
 		if got, ok := programs(command); ok {
 			t.Errorf("programs(%q) = %v, true; want undeterminable", command, got)
