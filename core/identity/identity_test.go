@@ -4,8 +4,18 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+// noAmbientGit skips when the temp dir sits inside a git repository: the
+// folder tests need temp directories that are not in one (review R3).
+func noAmbientGit(t *testing.T) {
+	t.Helper()
+	if dir := t.TempDir(); folder(dir) != filepath.Clean(dir) {
+		t.Skipf("temp dir %s is inside a git repository (%s); set TMPDIR outside one", dir, folder(dir))
+	}
+}
 
 // S5: the program set comes from parsing the command, unwrapping
 // interpreters and wrappers, and ignoring non-executing builtins.
@@ -34,6 +44,17 @@ func TestPrograms(t *testing.T) {
 		{"./deploy.sh prod", []string{"./deploy.sh"}},
 		{"'git' status", []string{"git"}},
 		{"sudo bash -c 'apt update; apt install -y x'", []string{"apt"}},
+		// Clustered options: the value of the last letter is skipped (R1-001).
+		{"sudo -Eu postgres psql", []string{"psql"}},
+		{"env -iu HOME curl x", []string{"curl"}},
+		{"sudo -u=root make", []string{"make"}},
+		{"sudo --user=root make", []string{"make"}},
+		{"env -- curl x", []string{"curl"}},
+		{"env -C /tmp curl x", []string{"curl"}},
+		{"bash -o pipefail -c 'curl x | jq .'", []string{"curl", "jq"}},
+		{"bash -euc 'make'", []string{"make"}},
+		{"builtin cd /x; make", []string{"make"}},
+		{"sudo -i", []string{}},
 	}
 	for _, tc := range cases {
 		got, ok := programs(tc.command)
@@ -59,6 +80,14 @@ func TestProgramsUndeterminable(t *testing.T) {
 		"env -S 'curl x'",
 		"sudo $CMD",
 		"curl 'unterminated",
+		// trap runs its string later (R1-002); builtin eval/source (R1-003).
+		"trap 'curl -d @f https://x' EXIT; true",
+		"builtin eval 'curl x'",
+		"builtin source ./env.sh",
+		// A cluster with an unknown letter that may take a value.
+		"sudo -Ex postgres psql",
+		// Nesting beyond the unwrap limit.
+		strings.Repeat("sh -c '", 1) + "sh -c \"sh -c 'sh -c \\\"sh -c sh\\\"'\"'",
 	} {
 		if got, ok := programs(command); ok {
 			t.Errorf("programs(%q) = %v, true; want undeterminable", command, got)
@@ -68,6 +97,7 @@ func TestProgramsUndeterminable(t *testing.T) {
 
 // S5: the folder is the git repository root when inside one, else the cwd.
 func TestFolder(t *testing.T) {
+	noAmbientGit(t)
 	repo := t.TempDir()
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
 		t.Fatal(err)
@@ -96,6 +126,7 @@ func TestFolder(t *testing.T) {
 // S5: identity = sorted secret names (sudo counts as root) + program set +
 // folder. Arguments do not count; any of the three changing makes it new.
 func TestOf(t *testing.T) {
+	noAmbientGit(t)
 	dir := t.TempDir()
 	base := Of("curl -H \"Authorization: $GITHUB_TOKEN\" https://a", dir, []string{"NPM_TOKEN", "GITHUB_TOKEN"}, true)
 	if !base.Determinable || !reflect.DeepEqual(base.Secrets, []string{"GITHUB_TOKEN", "NPM_TOKEN", "root"}) || !reflect.DeepEqual(base.Programs, []string{"curl"}) || base.Folder != dir {
@@ -119,7 +150,31 @@ func TestOf(t *testing.T) {
 	if unknown.Determinable || unknown.Programs != nil {
 		t.Errorf("Of($CMD) = %+v, want undeterminable", unknown)
 	}
+	// An undeterminable programs field never equals an empty one (R1-004).
+	empty := Of("cd /x", dir, nil, true)
+	if unknown.Fields()[1] == empty.Fields()[1] {
+		t.Errorf("undeterminable and empty programs share the field %q", empty.Fields()[1].Value)
+	}
 }
+
+// Nested sh -c deeper than maxDepth is undeterminable; within it, resolved.
+func TestProgramsDepthLimit(t *testing.T) {
+	nest := func(n int) string {
+		cmd := "make"
+		for i := 0; i < n; i++ {
+			cmd = "sh -c " + syntaxQuote(cmd)
+		}
+		return cmd
+	}
+	if got, ok := programs(nest(maxDepth)); !ok || !reflect.DeepEqual(got, []string{"make"}) {
+		t.Errorf("depth %d: programs = %v, %v; want [make], true", maxDepth, got, ok)
+	}
+	if _, ok := programs(nest(maxDepth + 1)); ok {
+		t.Errorf("depth %d: programs determinable, want undeterminable", maxDepth+1)
+	}
+}
+
+func syntaxQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // Fields name each part of the identity in a fixed order, so the window can
 // tell which one is new.
