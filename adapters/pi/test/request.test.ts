@@ -1,117 +1,126 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildRequest, formatResult, redact } from "../src/request.ts";
+import { readFileSync } from "node:fs";
+import {
+  ADAPTER_NAME,
+  ADAPTER_VERSION,
+  MAX_REASON_CHARS,
+  buildRequest,
+  formatResult,
+  reasonError,
+  responseProblem,
+} from "../src/request.ts";
 
-test("buildRequest: builds the protocol v1 request shape", () => {
+const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+
+test("adapter identity: name pi, version from package.json", () => {
+  assert.equal(ADAPTER_NAME, "pi");
+  assert.equal(typeof pkg.version, "string");
+  assert.equal(ADAPTER_VERSION, pkg.version);
+});
+
+test("buildRequest: protocol v2 shape with names only", () => {
   const req = buildRequest({
     command: `curl -H "Authorization: Bearer $API_TOKEN" https://example.com`,
+    reason: "call the API",
     cwd: "/tmp/proj",
-    secrets: { API_TOKEN: "s3cret" },
-    sudoPassword: "pw",
+    secretNames: ["API_TOKEN"],
+    sudo: true,
     timeoutSeconds: 42,
   });
   assert.deepEqual(req, {
-    version: 1,
+    version: 2,
+    adapter: { name: "pi", version: pkg.version },
+    reason: "call the API",
     command: `curl -H "Authorization: Bearer $API_TOKEN" https://example.com`,
     cwd: "/tmp/proj",
-    secrets: { API_TOKEN: "s3cret" },
-    sudo_password: "pw",
+    secrets: ["API_TOKEN"],
+    sudo: true,
     timeout_seconds: 42,
   });
 });
 
-test("buildRequest: omits empty optional fields", () => {
-  assert.deepEqual(buildRequest({ command: "echo hi" }), {
-    version: 1,
+test("buildRequest: omits empty optional fields and carries no v1 value fields", () => {
+  const req = buildRequest({ command: "echo hi", reason: "r", cwd: "/w" });
+  assert.deepEqual(req, {
+    version: 2,
+    adapter: { name: "pi", version: pkg.version },
+    reason: "r",
     command: "echo hi",
+    cwd: "/w",
   });
+  for (const k of ["collect_secrets", "collect_sudo_password", "sudo_password"]) assert.ok(!(k in req));
 });
 
-test("buildRequest: collect fields carry NAMES/flags only, never values (pi-rpc-mode S3)", () => {
-  const req = buildRequest({
-    command: "curl -H \"Authorization: Bearer $API_TOKEN\" https://example.com",
-    cwd: "/tmp/proj",
-    collectSecrets: ["API_TOKEN"],
-    collectSudoPassword: true,
-    timeoutSeconds: 42,
-  });
-  assert.deepEqual(req, {
-    version: 1,
-    command: `curl -H \"Authorization: Bearer $API_TOKEN\" https://example.com`,
-    cwd: "/tmp/proj",
-    collect_secrets: ["API_TOKEN"],
-    collect_sudo_password: true,
-    timeout_seconds: 42,
-  });
-  assert.ok(!("secrets" in req));
-  assert.ok(!("sudo_password" in req));
+test("reasonError: accepts a one-line reason up to 200 code points", () => {
+  assert.equal(reasonError("install the package"), null);
+  assert.equal(reasonError("a".repeat(MAX_REASON_CHARS)), null);
+  assert.equal(reasonError("😀".repeat(MAX_REASON_CHARS)), null); // code points, not UTF-16 units
 });
 
-test("buildRequest: empty collect fields are omitted", () => {
-  const req = buildRequest({ command: "echo hi", collectSecrets: [], collectSudoPassword: false });
-  assert.deepEqual(req, { version: 1, command: "echo hi" });
+test("reasonError: refuses missing, empty, blank, non-string, long and control-character reasons", () => {
+  assert.match(reasonError(undefined)!, /^invalid input: reason is required: /);
+  assert.match(reasonError("")!, /^invalid input: reason is required: /);
+  assert.match(reasonError("   ")!, /^invalid input: reason is required: /);
+  assert.match(reasonError(5)!, /^invalid input: reason is required: /);
+  assert.match(reasonError("a".repeat(201))!, /^invalid input: reason is over 200 characters: /);
+  assert.match(reasonError("two\nlines")!, /^invalid input: reason must be one line without control characters: /);
+  assert.match(reasonError("tab\there")!, /control characters/);
+  assert.match(reasonError("esc\x1b[0m")!, /control characters/);
 });
 
-test("formatResult: ok prints the first line and the output", () => {
-  const text = formatResult(
-    { version: 1, ok: true, exit_code: 0, output: "hi\n", truncated: false, error: "" },
-    [],
+const ok = { version: 2, ok: true, exit_code: 0, output: "hi\n", truncated: false, error: "" };
+
+test("responseProblem: an ordinary result is not a problem", () => {
+  assert.equal(responseProblem(ok), null);
+  assert.equal(responseProblem({ ...ok, ok: false, exit_code: 3, error_code: "" } as any), null);
+});
+
+test("responseProblem: a response of another protocol version names what to update", () => {
+  assert.match(responseProblem({ ...ok, version: 1 })!, /^protocol mismatch: .*protocol 1.*protocol 2\. Update the core with `nod update`\./);
+  assert.match(responseProblem({ ...ok, version: 3 })!, /Update this adapter by re-running `nod setup --agents pi`/);
+});
+
+test("responseProblem: version_mismatch passes the core text with the mismatch prefix", () => {
+  const p = responseProblem({ ...ok, ok: false, exit_code: -1, error_code: "version_mismatch", error: "the core is older, run `nod update`" } as any)!;
+  assert.equal(p, "protocol mismatch: the core is older, run `nod update`");
+  const q = responseProblem({ ...ok, ok: false, error_code: "version_mismatch", error: "protocol mismatch: x" } as any)!;
+  assert.equal(q, "protocol mismatch: x");
+  assert.match(responseProblem({ ...ok, ok: false, error_code: "version_mismatch" } as any)!, /nod update.*nod setup --agents pi/s);
+});
+
+test("responseProblem: missing_reason, denied, window_unavailable", () => {
+  assert.match(
+    responseProblem({ ...ok, ok: false, error_code: "missing_reason", error: "reason is empty" } as any)!,
+    /^refused, nothing ran: reason is empty\. Call again with a one-line reason of at most 200 characters/,
   );
-  assert.equal(text, "ok (exit 0)\nhi");
-});
-
-test("formatResult: ok with no output is just the first line", () => {
-  const text = formatResult(
-    { version: 1, ok: true, exit_code: 0, output: "", truncated: false, error: "" },
-    [],
+  assert.equal(
+    responseProblem({ ...ok, ok: false, error_code: "denied", error: "" } as any),
+    "denied: the user denied the command in nod's window; nothing ran.",
   );
-  assert.equal(text, "ok (exit 0)");
-});
-
-test("formatResult: a non-zero exit prints failed with the exit code", () => {
-  const text = formatResult(
-    { version: 1, ok: false, exit_code: 3, output: "boom\n", truncated: false, error: "" },
-    [],
+  assert.equal(
+    responseProblem({ ...ok, ok: false, error_code: "window_unavailable", error: "no webkit" } as any),
+    "nod's approval window could not open, nothing ran: no webkit",
   );
-  assert.equal(text, "failed (exit 3)\nboom");
 });
 
-test("formatResult: an error response prints error: <error>", () => {
-  const text = formatResult(
-    { version: 1, ok: false, exit_code: -1, output: "", truncated: false, error: "command timed out" },
-    [],
-  );
-  assert.equal(text, "error: command timed out");
+test("responseProblem: timeout keeps the output and the exit code", () => {
+  const p = responseProblem({ ...ok, ok: false, exit_code: 124, output: "partial\n", truncated: true, error_code: "timeout", error: "timed out" } as any)!;
+  assert.equal(p, "timeout: timed out (exit 124)\npartial\n(output truncated)");
+  assert.equal(responseProblem({ ...ok, ok: false, exit_code: -1, output: "", error_code: "timeout", error: "t" } as any), "timeout: t");
 });
 
-test("formatResult: truncated output is noted", () => {
-  const text = formatResult(
-    { version: 1, ok: true, exit_code: 0, output: "tail", truncated: true, error: "" },
-    [],
-  );
-  assert.equal(text, "ok (exit 0)\ntail\n(output truncated)");
+test("formatResult: ok, failed, error, truncated", () => {
+  assert.equal(formatResult(ok), "ok (exit 0)\nhi");
+  assert.equal(formatResult({ ...ok, output: "" }), "ok (exit 0)");
+  assert.equal(formatResult({ ...ok, ok: false, exit_code: 3, output: "boom\n" }), "failed (exit 3)\nboom");
+  assert.equal(formatResult({ ...ok, ok: false, exit_code: -1, output: "", error: "bad" }), "error: bad");
+  assert.equal(formatResult({ ...ok, output: "tail", truncated: true }), "ok (exit 0)\ntail\n(output truncated)");
 });
 
-test("redact: replaces every secret value with [REDACTED]", () => {
-  const out = redact("token=s3cr3t used pw here s3cr3t again", ["s3cr3t", "pw"]);
-  assert.equal(out, "token=[REDACTED] used [REDACTED] here [REDACTED] again");
-});
-
-test("redact: skips empty values so nothing spurious is replaced", () => {
-  assert.equal(redact("plain text", [""]), "plain text");
-});
-
-test("formatResult: adapter-side redaction covers output and error (defense in depth)", () => {
-  const text = formatResult(
-    {
-      version: 1,
-      ok: false,
-      exit_code: 1,
-      output: "leaked s3cr3t value",
-      truncated: false,
-      error: "failed with s3cr3t",
-    },
-    ["s3cr3t"],
-  );
-  assert.equal(text, "error: failed with [REDACTED]\nleaked [REDACTED] value");
+test("the adapter has no redaction left: output is passed through as the core redacted it", async () => {
+  const mod = await import("../src/request.ts");
+  assert.ok(!("redact" in mod));
+  assert.ok(!("runExecRedacted" in mod));
+  assert.equal(formatResult({ ...ok, output: "[REDACTED:API_TOKEN] seen\n" }), "ok (exit 0)\n[REDACTED:API_TOKEN] seen");
 });

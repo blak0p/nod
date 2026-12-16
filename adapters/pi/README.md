@@ -7,42 +7,50 @@ nod exposes **two** Pi tools:
 - `nod_secrets` — run a shell command with **named secret environment variables**
   injected (refer to each secret as `$NAME`).
 
-Every call of either tool opens nod's own approval window, and that window —
-Pi's centered modal in the TUI, or the core's native masked dialog in RPC mode —
-is the **only** approval. There is no extra confirm step. The core binary runs
-the command and returns the output with every secret value replaced by
-`[REDACTED]`; this adapter redacts the values again before the agent sees them —
-including in any error thrown after the secrets are known (for example a core
-that prints a secret to stderr while failing). Secret values are typed into
-masked fields (bullets only), are never stored, and never appear in the command
-text, the session file or the logs.
+Every call of either tool opens **nod's own approval window**, drawn by the core
+binary, and that window is the **only** approval, in every Pi mode (the terminal
+UI and RPC mode alike). Pi draws nothing and this adapter collects no value: the
+request carries the secret **names** and a sudo flag, and the core asks the human
+for the values in its window. The core runs the command and returns the output
+with the secret values redacted.
+
+Every call must carry a **`reason`**: one line, at most 200 characters, no
+control characters, written by the agent to say why it runs the command. The
+core shows it above the command. A missing or invalid reason is refused before
+anything runs.
 
 Anything that does not need sudo or secrets should use the agent's normal shell
-tool (`bash`); nod refuses a request that neither collects nor carries a secret
-or a sudo password.
+tool (`bash`); nod refuses a request that neither names a secret nor asks for sudo.
 
 The logic lives in pure modules (`src/tools.ts`, `src/tool.ts`, `src/core.ts`,
-`src/request.ts`, `src/masked-input.ts`, `src/approval-modal.ts`, `src/rpc.ts`,
-`src/rpc-approval.ts`, `src/safety.ts`, `src/mode.ts`) with no Pi imports,
-tested with `node --test`. `src/index.ts` is thin glue around the Pi extension
-API that injects the real pi-tui functions, the typebox `Type` builder and the
-real core calls.
+`src/request.ts`, `src/safety.ts`, `src/mode.ts`) with no Pi imports, tested with
+`node --test`. `src/index.ts` is thin glue around the Pi extension API that
+injects the typebox `Type` builder and the real core calls.
+
+## Protocol and versions
+
+The adapter speaks **protocol v2**: `version: 2`, `adapter: {name: "pi", version}`
+(the version comes from this package's `package.json`), `reason`, `command`,
+absolute `cwd`, `secrets` as names, `sudo`, `timeout_seconds`. There is no
+compatibility with v1. On a version mismatch the tool refuses and says what to
+update: the core with `nod update`, or this adapter through its channel,
+`nod setup --agents pi` (it pins the latest `@blak0p/nod-pi` package).
 
 ## Modes
 
 | Pi mode | When | Behaviour |
 | --- | --- | --- |
-| `tui` | interactive terminal session | centered overlay modal (below) with masked fields; the modal **is** the approval; secret values are typed into the Pi UI, never stored |
-| `rpc` | Pi driven over RPC, e.g. **Gentle Shell Desktop** (`gentle-shell --mode rpc`) | **no Pi-side approval**: the request carries secret NAMES / a sudo flag only (`collect_secrets` / `collect_sudo_password`), and the **core's native masked window** is the only Run/Deny — values never transit Pi |
+| `tui` | interactive terminal session | the core's window asks for approval and values |
+| `rpc` | Pi driven over RPC, e.g. **Gentle Shell Desktop** (`gentle-shell --mode rpc`) | the same core window |
 | `print` / `json` | non-interactive runs | refuses with `nod_run needs the interactive Pi UI to ask for approval; it never runs from subagents or print mode.` |
 | no UI (subagents) | any mode without `ctx.hasUI` | same refusal as above |
 
-In both interactive modes the only question is nod's own window; Deny/cancel
-there runs nothing. Commands with terminal control characters or invisible/bidi
-Unicode are rejected before anything spawns, as in the Claude Code adapter
+Deny, Esc or closing the window runs nothing and the agent gets
+`denied: the user denied the command in nod's window; nothing ran.` If the window
+cannot open, nothing runs and the error says why. Commands with terminal control
+characters or invisible/bidi Unicode are rejected before anything spawns
 (`src/safety.ts`); so are invalid secret names (bad characters, the reserved
-`NOD_` prefix, duplicates — the same rules the core enforces), with errors that
-never echo the raw name.
+`NOD_` prefix, duplicates), with errors that never echo the raw name.
 
 Most users should run `nod setup` instead (see the [main README](../../README.md#connect-your-agents) and [docs/adapters.md](../../docs/adapters.md)); the steps below are for installing from a checkout.
 
@@ -78,41 +86,12 @@ Then run `/reload` in Pi (or restart it).
 ## Use it
 
 Ask the agent to run something that needs root (`nod_sudo`) or a secret
-(`nod_secrets`, referencing secrets as `$NAME`). A centered overlay modal opens
-in the chat, styled with your configured Pi theme, and it is the only approval:
+(`nod_secrets`, referencing secrets as `$NAME`). Both take a required `reason`.
+The core opens its window with the reason, the full command and the facts of the
+call; you approve or deny there.
 
-- It shows the exact, complete command (wrapped, never truncated), plus the
-  cwd, the secret names and whether sudo is used. For `nod_sudo` a
-  `runs as root` warning is shown.
-- Each line of a multi-line command gets its own row, marked with a muted `↵`
-  at the break, so trailing newlines and empty lines stay visible; each row is
-  still wrapped to the box width.
-- Other control characters in the command (`\t`, `\r`, `\xNN`, C1, DEL) and
-  all control characters in the secret names are shown escaped, so the
-  approved text cannot hide what actually runs (a raw `\r` could overwrite
-  earlier text); the command sent to the core is unchanged.
-- One masked field per secret name (plus one for the sudo password): bullets
-  only, never the value. `Tab`/`Up`/`Down` move between fields, `Enter` runs
-  once every field is filled (it jumps to the first empty one otherwise).
-- The overlay is height-bounded to 80% of the terminal: when a long command
-  does not fit, its section becomes a scrollable viewport with a muted
-  `↑ N` / `↓ N more` indicator while the title, the fields/buttons and the
-  footer stay visible. `PageUp`/`PageDown` scroll it (in buttons mode
-  `Up`/`Down` do too), and the footer adds a `pgup/pgdn scroll` hint only when
-  scrolling is possible.
-- Keys work with both legacy terminal sequences and the kitty keyboard
-  protocol (`Enter`, `Esc`, `Tab`/`Shift+Tab`, arrows, `PageUp`/`PageDown`,
-  `Backspace`); kitty key-release events are ignored.
-- Approval fails closed: `Enter`/`Run` only approves after the modal has
-  rendered with a known, bounded height that shows the command. Before the
-  first render, when the terminal height is unknown, or in a too-small box,
-  `Enter` does nothing — the box says why and that `Esc` cancels.
-- `Esc` anywhere denies; the agent receives the explicit rejection
-  `Denied by the user: the command was not run.` and nothing is executed.
-
-Interrupting the tool call while the modal is open denies; interrupting it
-while the command runs kills the core process and reports that the command may
-have partially run.
+Interrupting the tool call while the command runs kills the core process and
+reports that the command may have partially run.
 
 The tools behave like `bash` (same shell syntax, cwd, pipes, redirects), so
 `nod_secrets` can also write secrets into files. The tool tells the agent to
@@ -129,24 +108,27 @@ the agent's own guards.
 
 ## Threat model
 
-Accidental leakage: approval lives in nod's own window, the channel to the core
-is local stdio, and there is no channel auth. Commands that deliberately
-transform a secret (base64, hashing, reversing) can still print a derived form.
+Accidental leakage, not a malicious agent. The approval lives in nod's own
+window, the channel to the core is local stdio, and there is no channel auth:
+any process of the same user can run `nod exec`, so the window is the gate.
+Files the command writes are not covered, and a command that deliberately
+transforms a secret (hex, reversing) can print a derived form the redaction does
+not catch. Tested only on Linux; macOS, Windows and WSL are implemented but untested.
 
 ## Limits
 
 - No interactive UI (subagents, print/json mode): the tools refuse instead of
   running, because they cannot ask for approval.
-- `ctx.ui.input` has no masking, so secrets are never collected through it; in
-  TUI mode the masked entry is a custom component, and in RPC mode the core
-  collects the values in its native window instead.
-- The sudo password is served to sudo once, so a wrong password costs one
-  attempt (see `core/README.md`).
+- The adapter never sees a secret value or the sudo password, so it has nothing
+  to redact; the redaction is the core's.
 
 ## Test
 
 ```sh
-node --test test/*.test.ts
+CI=1 node --test test/*.test.ts
 ```
 
-Needs Go: the core tests build the real core into a temp directory.
+Needs Go: some tests build the real core into a temp directory, but only for
+paths that never open a window (`nod version`, a refused reason, a v1 request).
+Everything else uses a fake core. The one test that opens the real system window
+is skipped unless `NOD_TEST_REAL_WINDOW=1`.

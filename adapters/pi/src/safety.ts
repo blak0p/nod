@@ -144,13 +144,3 @@ export function validateSecretNames(names: string[]): string | null {
   }
   return null;
 }
-
-/** A word-boundary `sudo` token (warning only, never a block). */
-export function hasSudoToken(command: string): boolean {
-  return /(^|[^A-Za-z0-9_])sudo([^A-Za-z0-9_]|$)/i.test(command);
-}
-
-/** The end-of-command marker text, with the exact character count. */
-export function endMarkerText(command: string): string {
-  return `(--- end of command, ${command.length} chars ---)`;
-}

@@ -4,8 +4,8 @@
 
 import { spawn } from "node:child_process";
 
-/** The protocol version this adapter speaks (protocol v1). */
-export const PROTOCOL_VERSION = 1;
+/** The protocol version this adapter speaks (protocol v2). */
+export const PROTOCOL_VERSION = 2;
 
 /** The exact error required by the spec when the core is missing (S11). */
 export const CORE_NOT_FOUND_MESSAGE =
@@ -23,6 +23,7 @@ export interface CoreResponse {
   output: string;
   truncated?: boolean;
   error?: string;
+  error_code?: string;
 }
 
 export class CoreNotFoundError extends Error {
@@ -33,10 +34,13 @@ export class CoreNotFoundError extends Error {
 }
 
 export class ProtocolMismatchError extends Error {
-  constructor(coreProtocol: number) {
+  constructor(coreProtocol: number, adapterName: string = "pi") {
     super(
       `nod core protocol mismatch: this adapter requires protocol ${PROTOCOL_VERSION}, ` +
-        `but the core reports protocol ${coreProtocol}. Update the core or use an adapter that speaks protocol ${coreProtocol}.`,
+        `but the core reports protocol ${coreProtocol}. ` +
+        (coreProtocol < PROTOCOL_VERSION
+          ? "Update the core with `nod update`."
+          : `Update this adapter: re-run \`nod setup --agents ${adapterName}\` (it pins the latest @blak0p/nod-pi package).`),
     );
     this.name = "ProtocolMismatchError";
   }
@@ -44,7 +48,6 @@ export class ProtocolMismatchError extends Error {
 
 interface Capture {
   stdout: string;
-  stderr: string;
   code: number | null;
 }
 
@@ -67,7 +70,6 @@ function runCapture(
       return;
     }
     let stdout = "";
-    let stderr = "";
     let settled = false;
     const onAbort = () => {
       if (settled) return;
@@ -78,7 +80,7 @@ function runCapture(
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (d: Buffer) => (stdout += d));
-    child.stderr.on("data", (d: Buffer) => (stderr += d));
+    child.stderr.on("data", () => {}); // drained, never surfaced
     child.on("error", (err: NodeJS.ErrnoException) => {
       if (settled) return;
       settled = true;
@@ -93,7 +95,7 @@ function runCapture(
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
-      resolve({ stdout, stderr, code });
+      resolve({ stdout, code });
     });
     child.stdin.end(stdinData);
   });
@@ -105,6 +107,7 @@ function runCapture(
  */
 export async function findCore(
   env: NodeJS.ProcessEnv = process.env,
+  adapterName: string = "pi",
 ): Promise<{ bin: string; version: CoreVersion }> {
   const bin = (env.NOD_BIN ?? "").trim() || "nod";
   const { stdout, code } = await runCapture(bin, ["version"]);
@@ -122,7 +125,7 @@ export async function findCore(
     throw new CoreNotFoundError();
   }
   if (version.protocol !== PROTOCOL_VERSION) {
-    throw new ProtocolMismatchError(version.protocol);
+    throw new ProtocolMismatchError(version.protocol, adapterName);
   }
   return { bin, version: version as CoreVersion };
 }
@@ -136,7 +139,7 @@ export async function runExec(
   request: unknown,
   signal?: AbortSignal,
 ): Promise<CoreResponse> {
-  const { stdout, stderr, code } = await runCapture(
+  const { stdout, code } = await runCapture(
     bin,
     ["exec"],
     `${JSON.stringify(request)}\n`,
@@ -146,12 +149,11 @@ export async function runExec(
   try {
     resp = JSON.parse(stdout) as CoreResponse;
   } catch {
-    const detail = stderr.trim().slice(0, 200);
-    throw new Error(
-      `nod core exec produced no response${detail ? `: ${detail}` : ""}${
-        code !== null ? ` (exit ${code})` : ""
-      }`,
-    );
+    // The core's stderr is deliberately not echoed.
+    throw new Error(`nod core exec produced no response${code !== null ? ` (exit ${code})` : ""}`);
+  }
+  if (!resp || typeof resp !== "object" || typeof resp.ok !== "boolean") {
+    throw new Error("nod core exec produced no valid response");
   }
   return resp;
 }
