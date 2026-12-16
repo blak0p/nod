@@ -1,6 +1,7 @@
 {
   "name": "nod-codex",
   "description": "nod MCP server for Codex CLI: run commands with sudo or named secrets behind nod's native approval window",
+  "version": "0.1.0",
   "license": "MIT",
   "bin": {
     "nod-codex": "src/server.js"

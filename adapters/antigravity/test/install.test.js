@@ -20,7 +20,8 @@ test("install.sh writes the plugin with the absolute Codex server path and no ho
     assert.ok(!existsSync(join(dest, "hooks.json")));
     assert.ok(!existsSync(join(dest, "hooks")));
     const cfg = JSON.parse(readFileSync(join(dest, "mcp_config.json"), "utf8"));
-    const [server] = cfg.mcpServers.nod.args;
+    const [server, ...rest] = cfg.mcpServers.nod.args;
+    assert.deepEqual(rest, ["--adapter", "antigravity"], "the shared server reports itself as antigravity");
     assert.equal(cfg.mcpServers.nod.command, "node");
     assert.ok(server.startsWith("/") && server.endsWith("/codex/src/server.js"), server);
     assert.ok(existsSync(server), server);
@@ -78,7 +79,7 @@ test("install.sh from the published package (no monorepo) pins npx nod-codex to 
     const version = JSON.parse(readFileSync(join(plugins, "nod", "plugin.json"), "utf8")).version;
     const cfg = JSON.parse(readFileSync(join(plugins, "nod", "mcp_config.json"), "utf8"));
     assert.equal(cfg.mcpServers.nod.command, "npx");
-    assert.deepEqual(cfg.mcpServers.nod.args, ["-y", `nod-codex@${version}`]);
+    assert.deepEqual(cfg.mcpServers.nod.args, ["-y", `nod-codex@${version}`, "--adapter", "antigravity"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -3,17 +3,28 @@
 // JSON-RPC 2.0, newline-delimited. No harness-side prompt: every call opens
 // nod's own native window (Run/Deny), the only approval. Secret
 // and sudo values never pass through here: the request carries names only and
-// the core collects the values in its native masked dialog. Nothing is
+// the core collects the values itself. Nothing is
 // written to stderr or logs.
 
 import { createInterface } from "node:readline";
 import { findCore, runExec } from "./core.js";
-import { buildRequest, formatResult } from "./request.js";
+import { buildRequest, formatResult, reasonError, responseProblem, DEFAULT_ADAPTER_NAME } from "./request.js";
+
+// The adapter name sent to the core: `--adapter <name>` lets another agent
+// (Antigravity) reuse this server and still show its own name in the window.
+const argIdx = process.argv.indexOf("--adapter");
+const ADAPTER_NAME = (argIdx >= 0 && process.argv[argIdx + 1]) || DEFAULT_ADAPTER_NAME;
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 // Never readOnlyHint: true — that would make Codex skip approval entirely.
 const ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+const REASON = {
+  type: "string",
+  maxLength: 200,
+  description:
+    "Required. One line, at most 200 characters: why you run this command. The user reads it above the command in nod's window.",
+};
 const TIMEOUT = { type: "number", description: "Run timeout in seconds (core default: 600)." };
 
 export const SUDO_TOOL = {
@@ -21,11 +32,16 @@ export const SUDO_TOOL = {
   title: "sudo",
   description:
     "Run a shell command as root. The user approves it (and types the sudo password) in nod's native window; " +
-    "the password never reaches you. You only see the output, with every secret value redacted.",
+    "the password never reaches you. You only see the output, with every secret value redacted. " +
+    "You must give a `reason`: one line, at most 200 characters, saying why you run this command.",
   inputSchema: {
     type: "object",
-    properties: { command: { type: "string", description: "The shell command to run." }, timeout_seconds: TIMEOUT },
-    required: ["command"],
+    properties: {
+      command: { type: "string", description: "The shell command to run." },
+      reason: REASON,
+      timeout_seconds: TIMEOUT,
+    },
+    required: ["command", "reason"],
   },
   annotations: ANNOTATIONS,
 };
@@ -35,7 +51,8 @@ export const SECRETS_TOOL = {
   title: "secrets",
   description:
     "Run a shell command with the named secrets available as environment variables ($NAME). The user types the values " +
-    "in nod's native window; the values are never shown to you. You only see the output, with every secret value redacted.",
+    "in nod's native window; the values are never shown to you. You only see the output, with every secret value redacted. " +
+    "You must give a `reason`: one line, at most 200 characters, saying why you run this command.",
   inputSchema: {
     type: "object",
     properties: {
@@ -46,9 +63,10 @@ export const SECRETS_TOOL = {
         minItems: 1,
         description: "Names of the environment variables to provide (NAMES only, never values).",
       },
+      reason: REASON,
       timeout_seconds: TIMEOUT,
     },
-    required: ["command", "secrets"],
+    required: ["command", "reason", "secrets"],
   },
   annotations: ANNOTATIONS,
 };
@@ -79,6 +97,8 @@ function parseArgs(name, a) {
   if (typeof e.command !== "string" || e.command.trim() === "") {
     return { error: "invalid input: command must be a non-empty string" };
   }
+  const badReason = reasonError(e.reason);
+  if (badReason) return { error: badReason };
   let secretNames = [];
   if (name === "secrets") {
     if (!Array.isArray(e.secrets) || e.secrets.length === 0 || e.secrets.some((s) => typeof s !== "string" || s === "")) {
@@ -93,7 +113,7 @@ function parseArgs(name, a) {
     }
     timeoutSeconds = Math.floor(e.timeout_seconds);
   }
-  return { command: e.command, secretNames, sudo: name === "sudo", timeoutSeconds };
+  return { command: e.command, reason: e.reason, secretNames, sudo: name === "sudo", timeoutSeconds };
 }
 
 const textResult = (text, isError) => ({ content: [{ type: "text", text }], isError });
@@ -103,7 +123,9 @@ async function runTool(name, args, signal) {
   if (p.error) return textResult(p.error, true);
   try {
     const { bin } = await findCore(process.env, { signal });
-    const resp = await runExec(bin, buildRequest(p), signal);
+    const resp = await runExec(bin, buildRequest({ ...p, cwd: process.cwd(), adapterName: ADAPTER_NAME }), signal);
+    const problem = responseProblem(resp, ADAPTER_NAME);
+    if (problem) return textResult(problem, true);
     return textResult(formatResult(resp), resp.ok !== true);
   } catch (err) {
     return textResult(String(err?.message ?? err), true);

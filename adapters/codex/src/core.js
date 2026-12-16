@@ -1,10 +1,10 @@
-// Core detection and execution for the nod core binary (protocol v1), ported
+// Core detection and execution for the nod core binary (protocol v2), ported
 // from adapters/opencode/nod/src/core.js. Pure module, no dependencies.
 // The core is `$NOD_BIN` when set, else `nod` on the PATH of the Codex process.
 
 import { spawn } from "node:child_process";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 export const CORE_NOT_FOUND_MESSAGE =
   "nod core not found: install it with `cd core && go build -o ~/.local/bin/nod ./cmd/nod` (it must be on the PATH of the Codex process) or set NOD_BIN.";
@@ -20,7 +20,10 @@ export class ProtocolMismatchError extends Error {
   constructor(coreProtocol) {
     super(
       `nod core protocol mismatch: this adapter requires protocol ${PROTOCOL_VERSION}, ` +
-        `but the core reports protocol ${coreProtocol}.`,
+        `but the core reports protocol ${coreProtocol}. ` +
+        (coreProtocol < PROTOCOL_VERSION
+          ? "Update the core with `nod update`."
+          : "Update this adapter: re-run `nod setup` for this agent (it pins the latest nod-codex package)."),
     );
     this.name = "ProtocolMismatchError";
   }
@@ -142,7 +145,7 @@ function runCapture(bin, args, stdinData, signal, opts = {}) {
   });
 }
 
-/** Find the core and check protocol v1. */
+/** Find the core and check protocol v2. */
 export async function findCore(env = process.env, opts = {}) {
   const bin = (env.NOD_BIN ?? "").trim() || "nod";
   const { stdout, code } = await runCapture(bin, ["version"], undefined, opts.signal, {

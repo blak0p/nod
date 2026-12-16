@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { createNodPlugin } from "../nod/src/plugin.js";
 import { SpawnAbortedError, CoreNotFoundError } from "../nod/src/core.js";
 import {
@@ -19,10 +20,16 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 
+const PKG_VERSION = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+).version;
+
 const LOCATION_DIR = "/srv/proj";
-const SUDO_INPUT = { command: "systemctl restart nginx" };
+const REASON = "restart nginx after the config change";
+const SUDO_INPUT = { command: "systemctl restart nginx", reason: REASON };
 const SECRETS_INPUT = {
   command: 'curl -H "Authorization: Bearer $API_TOKEN" x',
+  reason: "check the API with the token",
   secrets: ["API_TOKEN"],
 };
 
@@ -85,7 +92,7 @@ function makeDeps(
       (async (_bin: string, request: Any) => {
         log.push("runExec");
         requests.push(request);
-        return { version: 1, ok: true, exit_code: 0, output: "hi\n" };
+        return { version: 2, ok: true, exit_code: 0, output: "hi\n" };
       }),
   };
   return { deps, requests, log };
@@ -113,13 +120,17 @@ test("S1: setup registers exactly nod_sudo and nod_secrets with their schemas an
   assert.equal(plugin.id, "nod");
   assert.deepEqual(h.registered.map((t: Any) => t.name).sort(), ["nod_secrets", "nod_sudo"]);
   const sudo = h.sudo();
-  assert.deepEqual(Object.keys(sudo.input.properties).sort(), ["command", "timeout_seconds"]);
-  assert.deepEqual(sudo.input.required, ["command"]);
+  assert.deepEqual(Object.keys(sudo.input.properties).sort(), ["command", "reason", "timeout_seconds"]);
+  assert.deepEqual(sudo.input.required.slice().sort(), ["command", "reason"]);
+  assert.equal(sudo.input.properties.reason.type, "string");
+  assert.equal(sudo.input.properties.reason.maxLength, 200);
+  assert.match(sudo.description, /reason.*200 characters/);
   assert.match(sudo.description, /as root/);
   assert.match(sudo.description, /nod's native window/);
   const secrets = h.secrets();
-  assert.deepEqual(Object.keys(secrets.input.properties).sort(), ["command", "secrets", "timeout_seconds"]);
-  assert.deepEqual(secrets.input.required, ["command", "secrets"]);
+  assert.deepEqual(Object.keys(secrets.input.properties).sort(), ["command", "reason", "secrets", "timeout_seconds"]);
+  assert.deepEqual(secrets.input.required.slice().sort(), ["command", "reason", "secrets"]);
+  assert.match(secrets.description, /reason.*200 characters/);
   assert.equal(secrets.input.properties.secrets.type, "array");
   assert.equal(secrets.input.properties.secrets.minItems, 1);
   assert.match(secrets.description, /environment variables/);
@@ -146,39 +157,43 @@ test("S4: a call of either tool makes no OpenCode permission request", async () 
   assert.deepEqual(h.log, ["findCore", "runExec", "findCore", "runExec"]);
 });
 
-test("S1: nod_sudo builds a core request with collect_sudo_password and no secrets", async () => {
+test("S1: nod_sudo builds a v2 core request with sudo and no secrets", async () => {
   const h = makeCtx();
   const { deps, requests } = makeDeps();
   setupPlugin(h.ctx, deps);
   await h.sudo().execute({ ...SUDO_INPUT, timeout_seconds: 42 }, run());
   assert.deepEqual(requests, [
     {
-      version: 1,
+      version: 2,
+      adapter: { name: "opencode", version: PKG_VERSION },
+      reason: REASON,
       command: "systemctl restart nginx",
-      collect_sudo_password: true,
+      sudo: true,
       timeout_seconds: 42,
       cwd: LOCATION_DIR,
     },
   ]);
 });
 
-test("S1: nod_secrets builds a core request with collect_secrets names only and no sudo", async () => {
+test("S1: nod_secrets builds a v2 core request with secret names only and no sudo", async () => {
   const h = makeCtx();
   const { deps, requests } = makeDeps();
   setupPlugin(h.ctx, deps);
   await h.secrets().execute({ ...SECRETS_INPUT, secrets: ["API_TOKEN", "API_TOKEN", "DB_PASS"], timeout_seconds: 7 }, run());
   assert.deepEqual(requests, [
     {
-      version: 1,
+      version: 2,
+      adapter: { name: "opencode", version: PKG_VERSION },
+      reason: SECRETS_INPUT.reason,
       command: SECRETS_INPUT.command,
-      collect_secrets: ["API_TOKEN", "DB_PASS"],
+      secrets: ["API_TOKEN", "DB_PASS"],
       timeout_seconds: 7,
       cwd: LOCATION_DIR,
     },
   ]);
-  assert.ok(!("secrets" in requests[0]));
-  assert.ok(!("sudo_password" in requests[0]));
-  assert.ok(!("collect_sudo_password" in requests[0]));
+  for (const gone of ["collect_secrets", "collect_sudo_password", "sudo_password", "sudo"]) {
+    assert.ok(!(gone in requests[0]), gone);
+  }
 });
 
 test("S1: a missing core fails and nothing runs", async () => {
@@ -215,7 +230,7 @@ test("the core lookup is tied to context.signal", async () => {
   assert.equal(seen.env, process.env);
 });
 
-test("cwd: the session directory is sent; a context directory wins; with none the request has no cwd", async () => {
+test("cwd: the session directory is sent; a context directory wins; with none (or a relative one) the call is refused and nothing runs", async () => {
   const a = makeCtx();
   const da = makeDeps();
   setupPlugin(a.ctx, da.deps);
@@ -225,13 +240,18 @@ test("cwd: the session directory is sent; a context directory wins; with none th
   assert.equal(da.requests[1].cwd, "/from-context");
   // T8: `cwd` is NOT a tool argument — the schema keeps the exact two-tool
   // arguments (S1) and no caller supplies it (OpenCode passes the directory
-  // through the context/session, never as a tool input). With no directory
-  // source the request simply carries no cwd.
+  // through the context/session, never as a tool input). Protocol v2 requires
+  // an absolute cwd: with no directory source the call is refused.
   const b = makeCtx({ location: null });
   const db = makeDeps();
   setupPlugin(b.ctx, db.deps);
-  await b.sudo().execute(SUDO_INPUT, run());
-  assert.ok(!("cwd" in db.requests[0]));
+  await assert.rejects(() => b.sudo().execute(SUDO_INPUT, run()), /absolute working directory/);
+  assert.equal(db.requests.length, 0);
+  await assert.rejects(
+    () => a.sudo().execute(SUDO_INPUT, EXEC_CTX(new AbortController().signal, { directory: "relative/dir" })),
+    /absolute working directory/,
+  );
+  assert.equal(da.requests.length, 2, "a relative cwd never reaches the core");
 });
 
 test("T8: a stray argument the tool does not declare is rejected and nothing runs", async () => {
@@ -260,7 +280,7 @@ test("T8: a stray argument the tool does not declare is rejected and nothing run
   const dc = makeDeps({ log: c.log });
   setupPlugin(c.ctx, dc.deps);
   await assert.rejects(
-    () => c.sudo().execute({ command: "echo hi", secrets: ["A"], sudo: true, cwd: "/tmp" }, run()),
+    () => c.sudo().execute({ command: "echo hi", reason: REASON, secrets: ["A"], sudo: true, cwd: "/tmp" }, run()),
     (err: unknown) => err instanceof Error && err.message === "invalid input: unexpected arguments: cwd, secrets, sudo",
   );
   for (const [h, d] of [[a, da], [b, db], [c, dc]] as const) {
@@ -274,7 +294,7 @@ test("the tool returns only the redacted output, exit code and ok flag (echo pro
   const h = makeCtx();
   const { deps } = makeDeps({
     runExec: async (_bin, request) => ({
-      version: 1,
+      version: 2,
       ok: false,
       exit_code: 3,
       output: `token=[REDACTED] boom\nrequest=${JSON.stringify(request)}`,
@@ -286,7 +306,7 @@ test("the tool returns only the redacted output, exit code and ok flag (echo pro
   const text = result.content.map((c: Any) => c.text).join("\n");
   assert.ok(text.includes("token=[REDACTED] boom"));
   assert.ok(text.includes("failed (exit 3)"));
-  assert.ok(text.includes("collect_secrets"));
+  assert.ok(text.includes('"secrets":["API_TOKEN"]'));
   assert.ok(!text.includes("s3cret"));
   assert.equal(result.metadata.ok, false);
   assert.equal(result.metadata.exit_code, 3);
@@ -338,7 +358,7 @@ test("the real findCore honors NOD_BIN (integration)", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "nod-plugin-findcore-"));
   const marker = join(dir, "invoked");
   const fakeNod = join(dir, "nod");
-  writeFileSync(fakeNod, `#!/bin/sh\necho invoked >> "${marker}"\nif [ "$1" = "version" ]; then echo '{"nod":"0.1.0","protocol":1}'; exit 0; fi\nexit 1\n`);
+  writeFileSync(fakeNod, `#!/bin/sh\necho invoked >> "${marker}"\nif [ "$1" = "version" ]; then echo '{"nod":"0.1.0","protocol":2}'; exit 0; fi\nexit 1\n`);
   chmodSync(fakeNod, 0o755);
   const saved = process.env.NOD_BIN;
   process.env.NOD_BIN = fakeNod;
@@ -352,7 +372,7 @@ test("the real findCore honors NOD_BIN (integration)", async (t) => {
   setupPlugin(h.ctx, {
     runExec: async (bin: string, request: Any) => {
       sent.push({ bin, request });
-      return { version: 1, ok: true, exit_code: 0, output: "" };
+      return { version: 2, ok: true, exit_code: 0, output: "" };
     },
   });
   await h.sudo().execute(SUDO_INPUT, run());
@@ -362,22 +382,27 @@ test("the real findCore honors NOD_BIN (integration)", async (t) => {
 
 test("invalid input is rejected before any core lookup or spawn, with no permission request", async () => {
   const sudoCases: [Any, RegExp][] = [
-    [{ command: "echo hi", timeout_seconds: 0 }, /at least 1/],
-    [{ command: "echo hi", timeout_seconds: "5" }, /at least 1/],
-    [{ command: "echo hi", cwd: 5 }, /unexpected argument: cwd/],
-    [{}, /non-empty string/],
-    [{ command: "   " }, /non-empty string/],
+    [{ command: "echo hi", reason: REASON, timeout_seconds: 0 }, /at least 1/],
+    [{ command: "echo hi", reason: REASON, timeout_seconds: "5" }, /at least 1/],
+    [{ command: "echo hi", reason: REASON, cwd: 5 }, /unexpected argument: cwd/],
+    [{ reason: REASON }, /non-empty string/],
+    [{ command: "   ", reason: REASON }, /non-empty string/],
+    [{ command: "echo hi" }, /reason is required/],
+    [{ command: "echo hi", reason: "" }, /reason is required/],
+    [{ command: "echo hi", reason: "a\nb" }, /one line without control/],
+    [{ command: "echo hi", reason: "x".repeat(201) }, /over 200 characters/],
     [null, /expected an object/],
   ];
   const secretsCases: [Any, RegExp][] = [
-    [{ command: "echo hi", secrets: ["NOD_TOKEN"] }, /reserved/],
-    [{ command: "echo hi", secrets: ["bad-name"] }, /invalid secret name/],
-    [{ command: "echo hi", secrets: "API_TOKEN" }, /array of names/],
-    [{ command: "echo hi", secrets: [] }, /at least one secret name/],
-    [{ command: "echo hi" }, /at least one secret name/],
-    [{ command: "echo hi", secrets: ["A"], timeout_seconds: 0 }, /at least 1/],
-    [{ secrets: ["API_TOKEN"] }, /non-empty string/],
-    [{ command: "  ", secrets: ["API_TOKEN"] }, /non-empty string/],
+    [{ command: "echo hi", reason: REASON, secrets: ["NOD_TOKEN"] }, /reserved/],
+    [{ command: "echo hi", reason: REASON, secrets: ["bad-name"] }, /invalid secret name/],
+    [{ command: "echo hi", reason: REASON, secrets: "API_TOKEN" }, /array of names/],
+    [{ command: "echo hi", reason: REASON, secrets: [] }, /at least one secret name/],
+    [{ command: "echo hi", reason: REASON }, /at least one secret name/],
+    [{ command: "echo hi", reason: REASON, secrets: ["A"], timeout_seconds: 0 }, /at least 1/],
+    [{ reason: REASON, secrets: ["API_TOKEN"] }, /non-empty string/],
+    [{ command: "echo hi", secrets: ["API_TOKEN"] }, /reason is required/],
+    [{ command: "  ", reason: REASON, secrets: ["API_TOKEN"] }, /non-empty string/],
   ];
   for (const [which, cases] of [["sudo", sudoCases], ["secrets", secretsCases]] as const) {
     for (const [input, pattern] of cases) {
@@ -397,5 +422,60 @@ test("invalid input is rejected before any core lookup or spawn, with no permiss
       assert.equal(requests.length, 0);
       assert.deepEqual(h.log, []);
     }
+  }
+});
+
+
+test("S2: a 200-character reason (counted in characters, not bytes) is accepted", async () => {
+  const h = makeCtx();
+  const { deps, requests } = makeDeps();
+  setupPlugin(h.ctx, deps);
+  await h.sudo().execute({ ...SUDO_INPUT, reason: "é".repeat(200) }, run());
+  assert.equal(requests[0].reason, "é".repeat(200));
+});
+
+test("S1: a response of another version is refused naming what to update", async () => {
+  const cases: [Any, RegExp[]][] = [
+    [{ version: 1, ok: true, exit_code: 0, output: "" }, [/protocol 1/, /`nod update`/]],
+    [{ version: 3, ok: true, exit_code: 0, output: "" }, [/protocol 3/, /opencode plugin add nod-opencode/]],
+    [{ ok: true, exit_code: 0, output: "" }, [/protocol undefined/, /nod update/, /nod-opencode/]],
+    [
+      { version: 2, ok: false, exit_code: 0, output: "", error: "unsupported protocol version 1 (this nod speaks 2)", error_code: "version_mismatch" },
+      [/^protocol mismatch: unsupported protocol version 1/, /`nod update`/, /nod-opencode/],
+    ],
+  ];
+  for (const [resp, patterns] of cases) {
+    const h = makeCtx();
+    const { deps } = makeDeps({ runExec: async () => resp });
+    setupPlugin(h.ctx, deps);
+    await assert.rejects(
+      () => h.sudo().execute(SUDO_INPUT, run()),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        for (const p of patterns) assert.match(err.message, p);
+        return true;
+      },
+    );
+  }
+});
+
+test("S1/S2: error_code values surface as clear tool errors", async () => {
+  const cases: [string, string, RegExp][] = [
+    ["missing_reason", "reason is required", /^refused, nothing ran: reason is required.*at most 200 characters/],
+    ["denied", "user denied", /^denied: the user denied the command.*nothing ran/],
+    ["window_unavailable", "no webkit", /^nod's approval window could not open, nothing ran: no webkit/],
+    ["timeout", "timed out", /^timeout: timed out/],
+  ];
+  for (const [error_code, error, pattern] of cases) {
+    const h = makeCtx();
+    const { deps } = makeDeps({
+      runExec: async () => ({ version: 2, ok: false, exit_code: 0, output: "", error, error_code }),
+    });
+    setupPlugin(h.ctx, deps);
+    await assert.rejects(
+      () => h.sudo().execute(SUDO_INPUT, run()),
+      (err: unknown) => err instanceof Error && pattern.test(err.message),
+      error_code,
+    );
   }
 });
