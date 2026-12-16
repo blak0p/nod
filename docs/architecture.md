@@ -25,6 +25,7 @@ flowchart LR
 | Prompt | `core/prompt` | The approval window and masked fields, one backend per dialog program |
 | OS adapters | `core/osadapter` | Everything that differs per OS |
 | Identity | `core/identity` | What makes two requests "the same": secret names (sudo as `root`), the programs the command runs (parsed with `mvdan.cc/sh`, wrappers unwrapped), and the folder (git root or cwd) |
+| Repeat | `core/repeat` | Per-user state file (temp dir, 0600, atomic) of keyed HMAC-SHA256 hashes of each identity and each field, 4 h expiry (`NOD_REPEAT_TTL`); not wired yet |
 | Redact | `core/redact` | Replaces secret values, literal or encoded, with `[REDACTED:NAME]` |
 | Setup | `core/setup` | `nod setup`: detect agents, picker, install each adapter |
 | Update | `core/update` | `nod update` and the new-version notice |
