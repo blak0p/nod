@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nod/core/internal/testguard"
 )
 
 // fakeSudoDir holds the package-wide fake sudo. Every request with a sudo
@@ -19,6 +21,8 @@ import (
 var fakeSudoDir string
 
 func TestMain(m *testing.M) {
+	// Fake dialogs and a neutral display first: no test may open a real window.
+	guardCleanup := testguard.Install()
 	// Isolate this test binary's temp state: the approval window lock (S3)
 	// lives under os.TempDir(), and `go test ./...` runs packages in
 	// parallel — without a private TMPDIR, another package's dialog could
@@ -62,6 +66,7 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	os.RemoveAll(tmp)
+	guardCleanup()
 	os.Exit(code)
 }
 

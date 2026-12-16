@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"nod/core/internal/testguard"
 )
 
 // TestMain isolates this test binary's temp state: the approval window lock
@@ -15,6 +17,7 @@ import (
 // tests below carry short deadlines and would report the stall as their own
 // outcome). The directory is a fresh system temp dir, removed at the end.
 func TestMain(m *testing.M) {
+	guardCleanup := testguard.Install()
 	tmp, err := os.MkdirTemp("", "nod-test-tmp-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -27,5 +30,6 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	os.RemoveAll(tmp)
+	guardCleanup()
 	os.Exit(code)
 }
