@@ -67,7 +67,7 @@ func TestRunCollectsSecretInjectsItAndRedactsIt(t *testing.T) {
 		Command: `test "$API_TOKEN" = "collected-tok-42" && echo "using $API_TOKEN"`,
 		Secrets: []string{"API_TOKEN"},
 	})
-	if !res.OK || res.ExitCode != 0 || res.Error != "" || res.Output != "using [REDACTED]\n" {
+	if !res.OK || res.ExitCode != 0 || res.Error != "" || res.Output != "using [REDACTED:API_TOKEN]\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
 	if strings.Contains(res.Output, "collected-tok-42") {
@@ -89,7 +89,7 @@ func TestRunRedactsCollectedSecretPrintedByFailingCommand(t *testing.T) {
 	if res.OK || res.ExitCode != 1 {
 		t.Fatalf("unexpected response: %+v", res)
 	}
-	if strings.Contains(res.Output, "collected-db-pass") || res.Output != "error: bad password [REDACTED]\n" {
+	if strings.Contains(res.Output, "collected-db-pass") || res.Output != "error: bad password [REDACTED:DB_PASS]\n" {
 		t.Fatalf("output leaked or wrong: %q", res.Output)
 	}
 }

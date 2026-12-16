@@ -1,7 +1,7 @@
 # nod core
 
 The core runs one shell command per call and returns its output with every
-secret value replaced by `[REDACTED]`. It stores nothing: secret values are
+secret value replaced by `[REDACTED:NAME]`. It stores nothing: secret values are
 collected by the core itself through its approval window and die with the
 process; a request never carries a value.
 

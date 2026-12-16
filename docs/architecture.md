@@ -24,7 +24,7 @@ flowchart LR
 | Runner | `core/runner` | Runs the command, timeouts, process-tree kill, redaction of the output |
 | Prompt | `core/prompt` | The approval window and masked fields, one backend per dialog program |
 | OS adapters | `core/osadapter` | Everything that differs per OS |
-| Redact | `core/redact` | Replaces secret values with `[REDACTED]` |
+| Redact | `core/redact` | Replaces secret values, literal or encoded, with `[REDACTED:NAME]` |
 | Setup | `core/setup` | `nod setup`: detect agents, picker, install each adapter |
 | Update | `core/update` | `nod update` and the new-version notice |
 | Adapters | `adapters/<agent>/` | One package per agent, see [adapters.md](adapters.md) |
@@ -78,11 +78,23 @@ Limits and details: [core/README.md](../core/README.md#sudo).
 
 ## Redaction
 
-Every secret value and the sudo password is replaced by `[REDACTED]` in the
-output and in `error`, including multi-line values line by line (lines of 4+
-characters). Matching is by exact bytes, so a command that transforms a secret
-(base64, hash) can still print a derived form. That is outside the threat model
-(accidental leakage only). Adapters redact once more on their side.
+Every secret value is replaced by `[REDACTED:NAME]` (the sudo password by
+`[REDACTED:sudo]`) in the output and in `error`, including multi-line values
+line by line (lines of 4+ characters). For values of 8 bytes or more, the
+encodings a secret takes by accident are redacted too:
+
+- base64, standard and URL-safe, at any byte alignment, with or without
+  padding; a match replaces the whole surrounding base64 run (e.g. the
+  `user:token` payload of `Authorization: Basic …`);
+- URL escaping, query and path forms, upper and lower hex;
+- JSON string escaping as common encoders write it (with or without HTML
+  escaping, with or without `\/`, `\uXXXX` for non-ASCII).
+
+Redaction runs before the output is cut to its limit, and when the capture
+already lost its head, a partial secret left at the start is removed. Hex,
+hashes, reversed text and other deliberate transforms are not redacted: they
+belong to a malicious agent, which is outside the threat model (accidental
+leakage only). Adapters redact once more on their side.
 
 ## One adapter per OS (`core/osadapter`)
 

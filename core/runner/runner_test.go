@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"nod/core/protocol"
+	"nod/core/redact"
 )
 
 // skipOnWindows skips a test of Unix-only behaviour.
@@ -78,7 +79,7 @@ func TestRunInjectsSecretsAsEnvAndRedactsThem(t *testing.T) {
 		Command: `test "$API_TOKEN" = "tok-12345" && echo "using $API_TOKEN"`,
 		Secrets: []string{"API_TOKEN"},
 	})
-	if !res.OK || lines(res.Output) != "using [REDACTED]\n" {
+	if !res.OK || lines(res.Output) != "using [REDACTED:API_TOKEN]\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
 }
@@ -93,7 +94,7 @@ func TestRunRedactsSecretPrintedByFailingCommand(t *testing.T) {
 	if res.OK || res.ExitCode != 1 {
 		t.Fatalf("unexpected response: %+v", res)
 	}
-	if strings.Contains(res.Output, "hunter2-db") || lines(res.Output) != "error: bad password [REDACTED]\n" {
+	if strings.Contains(res.Output, "hunter2-db") || lines(res.Output) != "error: bad password [REDACTED:DB_PASS]\n" {
 		t.Fatalf("output leaked or wrong: %q", res.Output)
 	}
 }
@@ -162,5 +163,21 @@ func TestRunReportsMissingCwd(t *testing.T) {
 	res := run(t, protocol.Request{Command: "true", Cwd: "/nonexistent/nod-dir"})
 	if res.OK || res.ExitCode != -1 || !strings.HasPrefix(res.Error, "could not start command:") {
 		t.Fatalf("unexpected response: %+v", res)
+	}
+}
+
+// S4: redaction runs before the cut, so a value straddling the cut never
+// leaves its tail in the output; and when the capture already lost its head,
+// a partial value at the start is removed.
+func TestFinishRedactsBeforeCutAndStripsCutHead(t *testing.T) {
+	vals := []redact.Secret{{Name: "GITHUB_TOKEN", Value: "abcdefgh12345678"}}
+	captured := "abcdefgh12345678" + strings.Repeat("y", MaxOutputBytes-6)
+	out, truncated := finish(captured, false, vals)
+	if !truncated || len(out) != MaxOutputBytes || strings.Contains(out, "5678") {
+		t.Fatalf("finish leaked the value tail or cut wrong: truncated=%v len=%d head=%q", truncated, len(out), out[:20])
+	}
+	out, truncated = finish("12345678 tail\n", true, vals)
+	if !truncated || out != " tail\n" {
+		t.Fatalf("finish(cut head) = %q, %v; want %q, true", out, truncated, " tail\n")
 	}
 }
