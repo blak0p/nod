@@ -24,6 +24,7 @@ flowchart LR
 | Runner | `core/runner` | Runs the command, timeouts, process-tree kill, redaction of the output |
 | Prompt | `core/prompt` | The approval window and masked fields, one backend per dialog program |
 | OS adapters | `core/osadapter` | Everything that differs per OS |
+| Identity | `core/identity` | What makes two requests "the same": secret names (sudo as `root`), the programs the command runs (parsed with `mvdan.cc/sh`, wrappers unwrapped), and the folder (git root or cwd) |
 | Redact | `core/redact` | Replaces secret values, literal or encoded, with `[REDACTED:NAME]` |
 | Setup | `core/setup` | `nod setup`: detect agents, picker, install each adapter |
 | Update | `core/update` | `nod update` and the new-version notice |
