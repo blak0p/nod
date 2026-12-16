@@ -2,29 +2,12 @@
 
 package repeat
 
-import (
-	"os"
-	"os/user"
-	"path/filepath"
-)
+import "nod/core/internal/userdir"
 
 // DefaultDir is the per-user state directory under the OS temp dir:
-// <tmp>/nod-<user> (same naming as the window lock directory). Windows has
-// no uid; the account name is the per-user key.
-func DefaultDir() (string, error) {
-	who := "currentuser"
-	if u, err := user.Current(); err == nil && u.Username != "" {
-		who = u.Username
-	} else if env := os.Getenv("USERNAME"); env != "" {
-		who = env
-	}
-	return filepath.Join(os.TempDir(), "nod-"+who), nil
-}
+// <tmp>\nod-<SID>, shared with the window lock directory.
+func DefaultDir() (string, error) { return userdir.Path() }
 
-// prepareDir creates dir if missing. Unix modes do not exist on Windows: the
-// access control comes from the ACL inherited from the user's own temp
-// directory (%TEMP% under the profile), which is not readable by other
-// standard users. Not verified on a real Windows machine.
-func prepareDir(dir string) error {
-	return os.MkdirAll(dir, 0o700)
-}
+// prepareDir creates dir with a user-only DACL and refuses reparse points
+// and directories owned by another account. Unexecuted on real Windows (T11).
+func prepareDir(dir string) error { return userdir.Prepare(dir) }

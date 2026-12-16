@@ -5,37 +5,22 @@ package prompt
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"strconv"
-	"syscall"
 	"time"
 
+	"os"
+
 	"golang.org/x/sys/unix"
+	"nod/core/internal/userdir"
 )
 
-// windowLockDir returns the per-user lock directory under the OS temp dir:
-// <tmp>/nod-<uid>, created with user-only permissions (0700), so the lock is
-// private to the user and a reboot clears it.
+// windowLockDir returns the per-user lock directory under the OS temp dir
+// (<tmp>/nod-<uid>, mode 0700), shared with the repeat state.
 func windowLockDir() (string, error) {
-	dir := filepath.Join(os.TempDir(), "nod-"+strconv.Itoa(os.Getuid()))
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", err
-	}
-	// The temp dir is shared: another user may have created this path first,
-	// possibly as a symlink. Accept only a real directory owned by us.
-	info, err := os.Lstat(dir)
+	dir, err := userdir.Path()
 	if err != nil {
 		return "", err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ok || int(st.Uid) != os.Getuid() {
-		return "", fmt.Errorf("%s is not a directory owned by this user; remove it and retry", dir)
-	}
-	// MkdirAll leaves an existing directory's permissions untouched: enforce
-	// them, so a directory created with wider permissions is tightened.
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := userdir.Prepare(dir); err != nil {
 		return "", err
 	}
 	return dir, nil
