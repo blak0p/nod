@@ -1,7 +1,7 @@
 // Registration of the two nod tools (S1) for the Pi extension. Pure module:
 // no Pi package import. src/index.ts passes the Pi API, the typebox `Type`
-// builder, the real core calls and the pi-tui functions, so node --test can
-// exercise this through stubs and the source stays free of Pi dependencies.
+// builder and the real core calls, so node --test can exercise this through
+// stubs and the source stays free of Pi dependencies.
 
 import { createExecute } from "./tool.ts";
 import type { NodCoreDeps, NodToolKind } from "./tool.ts";

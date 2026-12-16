@@ -54,7 +54,7 @@ function validateParams(kind: NodToolKind, params: unknown): ValidatedParams {
     if (typeof t !== "number" || !Number.isFinite(t) || t < 1) {
       throw new Error("invalid input: timeout_seconds must be at least 1 second");
     }
-    timeoutSeconds = t;
+    timeoutSeconds = Math.floor(t); // the core decodes an integer
   }
 
   let names: string[] = [];

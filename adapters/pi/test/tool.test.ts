@@ -47,6 +47,15 @@ for (const [mode, hasUI] of [["print", true], ["json", true], ["rpc", false], ["
   });
 }
 
+// The core decodes timeout_seconds as an integer: a fraction is floored like
+// Codex does, never sent as 1.5 (which the core refuses as invalid_request).
+test("a fractional timeout_seconds is floored before it reaches the core", async () => {
+  const { core, requests } = fakeCore();
+  const { ctx } = makeCtx("tui", true);
+  await createExecute("sudo", core)("id", { ...sudoParams, timeout_seconds: 1.5 }, undefined, undefined, ctx);
+  assert.equal(requests[0].timeout_seconds, 1);
+});
+
 for (const mode of ["tui", "rpc"]) {
   test(`nod_sudo ${mode}: sends the v2 request with sudo, no Pi ui call`, async () => {
     const { core, requests, log } = fakeCore();

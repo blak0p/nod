@@ -134,9 +134,8 @@ malicious agent or a prompt injection that tricks you into pressing Run. Always
 read the command in the window before you approve.
 
 **Does the agent see my password or secrets?** No. The window is opened by
-nod, not by the agent, and the output is redacted before it goes back. The
-exception is Pi in its terminal mode, where Pi's own masked modal collects the
-value for nod; Pi never stores it and redacts it again.
+nod, not by the agent, and the output is redacted before it goes back. This
+holds for every agent, Pi included: no adapter ever sees a value.
 
 **What if I have no desktop (SSH, server)?** On Linux nod falls back to
 `systemd-ask-password` in the terminal. If no prompt program exists, the
