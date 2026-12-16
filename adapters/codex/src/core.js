@@ -17,13 +17,13 @@ export class CoreNotFoundError extends Error {
 }
 
 export class ProtocolMismatchError extends Error {
-  constructor(coreProtocol) {
+  constructor(coreProtocol, adapterName = "codex") {
     super(
       `nod core protocol mismatch: this adapter requires protocol ${PROTOCOL_VERSION}, ` +
         `but the core reports protocol ${coreProtocol}. ` +
         (coreProtocol < PROTOCOL_VERSION
           ? "Update the core with `nod update`."
-          : "Update this adapter: re-run `nod setup` for this agent (it pins the latest nod-codex package)."),
+          : `Update this adapter: re-run \`nod setup --agents ${adapterName}\` (it pins the latest nod-codex package).`),
     );
     this.name = "ProtocolMismatchError";
   }
@@ -146,7 +146,7 @@ function runCapture(bin, args, stdinData, signal, opts = {}) {
 }
 
 /** Find the core and check protocol v2. */
-export async function findCore(env = process.env, opts = {}) {
+export async function findCore(env = process.env, opts = {}, adapterName = "codex") {
   const bin = (env.NOD_BIN ?? "").trim() || "nod";
   const { stdout, code } = await runCapture(bin, ["version"], undefined, opts.signal, {
     timeoutMs: opts.timeoutMs ?? VERSION_TIMEOUT_MS,
@@ -161,7 +161,7 @@ export async function findCore(env = process.env, opts = {}) {
   if (!info || typeof info !== "object" || typeof info.protocol !== "number") {
     throw new CoreNotFoundError();
   }
-  if (info.protocol !== PROTOCOL_VERSION) throw new ProtocolMismatchError(info.protocol);
+  if (info.protocol !== PROTOCOL_VERSION) throw new ProtocolMismatchError(info.protocol, adapterName);
   return { bin, version: info };
 }
 

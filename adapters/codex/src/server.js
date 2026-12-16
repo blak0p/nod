@@ -13,6 +13,10 @@ import { buildRequest, formatResult, reasonError, responseProblem, DEFAULT_ADAPT
 // The adapter name sent to the core: `--adapter <name>` lets another agent
 // (Antigravity) reuse this server and still show its own name in the window.
 const argIdx = process.argv.indexOf("--adapter");
+if (argIdx >= 0 && (!process.argv[argIdx + 1] || process.argv[argIdx + 1].startsWith("-"))) {
+  process.stderr.write("nod: --adapter needs a value, e.g. `--adapter antigravity`\n");
+  process.exit(1);
+}
 const ADAPTER_NAME = (argIdx >= 0 && process.argv[argIdx + 1]) || DEFAULT_ADAPTER_NAME;
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -122,7 +126,7 @@ async function runTool(name, args, signal) {
   const p = parseArgs(name, args);
   if (p.error) return textResult(p.error, true);
   try {
-    const { bin } = await findCore(process.env, { signal });
+    const { bin } = await findCore(process.env, { signal }, ADAPTER_NAME);
     const resp = await runExec(bin, buildRequest({ ...p, cwd: process.cwd(), adapterName: ADAPTER_NAME }), signal);
     const problem = responseProblem(resp, ADAPTER_NAME);
     if (problem) return textResult(problem, true);

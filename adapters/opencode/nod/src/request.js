@@ -42,6 +42,16 @@ export function reasonError(reason) {
   return null;
 }
 
+/** What the command produced before the timeout: exit code, redacted output, truncation. */
+function timeoutDetail(resp) {
+  const output = typeof resp.output === "string" ? resp.output.replace(/\n+$/, "") : "";
+  const parts = [];
+  if (typeof resp.exit_code === "number" && output.length > 0) parts.push(` (exit ${resp.exit_code})`);
+  if (output.length > 0) parts.push(`\n${output}`);
+  if (output.length > 0 && resp.truncated) parts.push("\n(output truncated)");
+  return parts.join("");
+}
+
 /**
  * A refusal message when the response must not be taken at face value: a
  * version other than the adapter's, a `version_mismatch` from the core, or one
@@ -61,7 +71,8 @@ export function responseProblem(resp) {
   const error = typeof resp.error === "string" ? resp.error : "";
   switch (resp.error_code) {
     case "version_mismatch":
-      return `protocol mismatch: ${error || "the core refused this plugin's protocol version"}. Update the core with \`nod update\` or ${UPDATE_ADAPTER}, whichever is older.`;
+      if (error) return error.startsWith("protocol mismatch:") ? error : `protocol mismatch: ${error}`;
+      return `protocol mismatch: the core refused this plugin's protocol version. Update the core with \`nod update\` or ${UPDATE_ADAPTER}, whichever is older.`;
     case "missing_reason":
       return `refused, nothing ran: ${error || "the reason is missing or invalid"}. Call again with a one-line reason of at most ${MAX_REASON_CHARS} characters saying why you run this command.`;
     case "denied":
@@ -69,7 +80,7 @@ export function responseProblem(resp) {
     case "window_unavailable":
       return `nod's approval window could not open, nothing ran: ${error || "no window available"}`;
     case "timeout":
-      return `timeout: ${error || "the approval window or the command ran out of time"}`;
+      return `timeout: ${error || "the approval window or the command ran out of time"}${timeoutDetail(resp)}`;
     default:
       return null;
   }

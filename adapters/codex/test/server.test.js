@@ -9,6 +9,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsS
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { responseProblem } from "../src/request.js";
+import { ProtocolMismatchError } from "../src/core.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SERVER = join(here, "..", "src", "server.js");
@@ -56,7 +58,8 @@ case "$cmd" in
   garbage) echo 'not json' ;;
   oldv) echo '{"version":1,"ok":false,"exit_code":0,"output":"","error":"x"}' ;;
   newv) echo '{"version":3,"ok":true,"exit_code":0,"output":"","error":""}' ;;
-  vmis) echo '{"version":2,"ok":false,"exit_code":0,"output":"","error":"unsupported protocol version 1 (this nod speaks 2)","error_code":"version_mismatch"}' ;;
+  vmis) echo '{"version":2,"ok":false,"exit_code":0,"output":"","error":"protocol mismatch: the adapter speaks protocol 1 and this core speaks protocol 2: update the nod adapter through your agent channel","error_code":"version_mismatch"}' ;;
+  tmoout) echo '{"version":2,"ok":false,"exit_code":-1,"output":"partial [REDACTED]","truncated":false,"error":"timed out","error_code":"timeout"}' ;;
   noreason) echo '{"version":2,"ok":false,"exit_code":0,"output":"","error":"reason is required","error_code":"missing_reason"}' ;;
   denied) echo '{"version":2,"ok":false,"exit_code":0,"output":"","error":"user denied","error_code":"denied"}' ;;
   nowin) echo '{"version":2,"ok":false,"exit_code":0,"output":"","error":"no webkit","error_code":"window_unavailable"}' ;;
@@ -424,9 +427,9 @@ test("the server writes nothing to stderr and ignores malformed lines", T, async
 const FAKE_SUDO_STUB = "#!/bin/sh\nif [ \"$1\" = -A ]; then shift; fi\nprintf '%s\\n' \"$*\" >> \"$SUDO_LOG\"\nexec \"$@\"\n";
 
 test("real nod: cancel kills the command's process tree (grandchild dies)", { timeout: 30000 }, async (t) => {
-  // Needs a human to approve nod's native window: never in CI.
-  if (process.env.CI) {
-    t.skip("needs a human to approve a native window (CI is set)");
+  // Opens a real window on the desktop and needs a human: opt-in only.
+  if (process.env.NOD_TEST_REAL_WINDOW !== "1") {
+    t.skip("opens a real nod approval window: set NOD_TEST_REAL_WINDOW=1 to run it");
     return;
   }
   const found = spawnSync("sh", ["-c", "command -v nod"], { encoding: "utf8" });
@@ -518,9 +521,9 @@ test("a response of another version is refused naming what to update (S1)", T, a
   assert.match(neu.result.content[0].text, /nod setup --agents codex/);
   const vm = await c.response(c.call({ command: "vmis", reason: R }));
   assert.equal(vm.result.isError, true);
-  assert.match(vm.result.content[0].text, /^protocol mismatch: unsupported protocol version 1/);
-  assert.match(vm.result.content[0].text, /`nod update`/);
-  assert.match(vm.result.content[0].text, /nod setup --agents codex/);
+  assert.match(vm.result.content[0].text, /^protocol mismatch: the adapter speaks protocol 1/);
+  assert.doesNotMatch(vm.result.content[0].text, /protocol mismatch: protocol mismatch/);
+  assert.doesNotMatch(vm.result.content[0].text, /whichever is older/);
 });
 
 test("error_code values surface as clear tool errors (S1, S2)", T, async (t) => {
@@ -537,4 +540,41 @@ test("error_code values surface as clear tool errors (S1, S2)", T, async (t) => 
     assert.equal(r.result.isError, true, command);
     assert.match(r.result.content[0].text, re, command);
   }
+});
+
+test("responseProblem relays the core's version_mismatch once, without the generic hint (A1)", () => {
+  const p = responseProblem({ version: 2, error_code: "version_mismatch", error: "protocol mismatch: x" });
+  assert.equal(p, "protocol mismatch: x");
+  assert.doesNotMatch(p, /protocol mismatch: protocol mismatch/);
+  const bare = responseProblem({ version: 2, error_code: "version_mismatch", error: "unsupported" });
+  assert.equal(bare, "protocol mismatch: unsupported");
+  const none = responseProblem({ version: 2, error_code: "version_mismatch" });
+  assert.match(none, /whichever is older/);
+});
+
+test("a timeout keeps the output and exit code the command produced (R3)", T, async (t) => {
+  const { c } = await start(t);
+  await c.init();
+  const r = await c.response(c.call({ command: "tmoout", reason: R }));
+  assert.equal(r.result.isError, true);
+  assert.match(r.result.content[0].text, /^timeout: timed out/);
+  assert.match(r.result.content[0].text, /exit -1/);
+  assert.match(r.result.content[0].text, /partial \[REDACTED\]/);
+  const p = responseProblem({ version: 2, error_code: "timeout", error: "t", output: "out\n", exit_code: 2, truncated: true });
+  assert.match(p, /^timeout: t/);
+  assert.match(p, /out/);
+  assert.match(p, /\(output truncated\)/);
+});
+
+test("--adapter without a value exits at startup with a clear stderr error (R2-003)", T, async () => {
+  for (const args of [["--adapter"], ["--adapter", "--other"]]) {
+    const r = spawnSync(process.execPath, [SERVER, ...args], { encoding: "utf8", timeout: 5000 });
+    assert.equal(r.status, 1, args.join(" "));
+    assert.match(r.stderr, /--adapter needs a value/);
+  }
+});
+
+test("ProtocolMismatchError for a newer core names the exact setup command (D5)", () => {
+  assert.match(new ProtocolMismatchError(3, "antigravity").message, /`nod setup --agents antigravity`/);
+  assert.match(new ProtocolMismatchError(3).message, /`nod setup --agents codex`/);
 });

@@ -440,8 +440,8 @@ test("S1: a response of another version is refused naming what to update", async
     [{ version: 3, ok: true, exit_code: 0, output: "" }, [/protocol 3/, /opencode plugin add nod-opencode/]],
     [{ ok: true, exit_code: 0, output: "" }, [/protocol undefined/, /nod update/, /nod-opencode/]],
     [
-      { version: 2, ok: false, exit_code: 0, output: "", error: "unsupported protocol version 1 (this nod speaks 2)", error_code: "version_mismatch" },
-      [/^protocol mismatch: unsupported protocol version 1/, /`nod update`/, /nod-opencode/],
+      { version: 2, ok: false, exit_code: 0, output: "", error: "protocol mismatch: the adapter speaks protocol 1 and this core speaks protocol 2: update the nod adapter", error_code: "version_mismatch" },
+      [/^protocol mismatch: the adapter speaks protocol 1/],
     ],
   ];
   for (const [resp, patterns] of cases) {

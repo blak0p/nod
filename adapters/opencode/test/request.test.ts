@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildRequest, formatResult } from "../nod/src/request.js";
+import { buildRequest, formatResult, responseProblem } from "../nod/src/request.js";
 import { ADAPTER_VERSION } from "../nod/src/version.js";
 
 const PKG_VERSION = JSON.parse(
@@ -66,4 +66,18 @@ test("formatResult: the core's redacted output, exit code and ok flag pass throu
     formatResult({ version: 2, ok: true, exit_code: 0, output: "tail", truncated: true }),
     "ok (exit 0)\ntail\n(output truncated)",
   );
+});
+test("responseProblem relays the core's version_mismatch once, without the generic hint (A1)", () => {
+  const p = responseProblem({ version: 2, error_code: "version_mismatch", error: "protocol mismatch: x" });
+  assert.equal(p, "protocol mismatch: x");
+  assert.doesNotMatch(p ?? "", /protocol mismatch: protocol mismatch/);
+  assert.match(responseProblem({ version: 2, error_code: "version_mismatch" }) ?? "", /whichever is older/);
+});
+
+test("a timeout keeps the output and exit code the command produced (R3)", () => {
+  const p = responseProblem({ version: 2, error_code: "timeout", error: "t", output: "out\n", exit_code: 2, truncated: true }) ?? "";
+  assert.match(p, /^timeout: t/);
+  assert.match(p, /exit 2/);
+  assert.match(p, /out/);
+  assert.match(p, /\(output truncated\)/);
 });
