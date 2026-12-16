@@ -3,6 +3,8 @@
 package prompt
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,5 +26,26 @@ func TestWindowLockDirRefusesSymlink(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(target, windowLockFile)); !os.IsNotExist(err) {
 		t.Fatalf("lock file created through the symlink: %v", err)
+	}
+}
+
+// S7: when the window lock cannot be taken (here a planted symlink), the
+// approval fails closed as "window unavailable" and no dialog opens.
+func TestWindowLockFailureIsWindowUnavailable(t *testing.T) {
+	dir := fakeBin(t)
+	graphical(t, "Hyprland")
+	log := filepath.Join(t.TempDir(), "dialog.log")
+	installBlockingDialog(t, dir, log, 0)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	if err := os.Symlink(t.TempDir(), filepath.Join(tmp, "nod-"+strconv.Itoa(os.Getuid()))); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := CollectApproval(context.Background(), Approval{Command: "deploy.sh", Secrets: []string{"TOKEN"}})
+	if !errors.Is(err, ErrWindowUnavailable) {
+		t.Fatalf("err = %v, want ErrWindowUnavailable", err)
+	}
+	if _, statErr := os.Stat(log); !os.IsNotExist(statErr) {
+		t.Fatalf("a dialog opened although the lock failed: %v", statErr)
 	}
 }

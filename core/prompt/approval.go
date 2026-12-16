@@ -138,6 +138,11 @@ func CollectApproval(ctx context.Context, ap Approval) (map[string]string, strin
 	// is open, never while the command runs; the wait honors ctx.
 	unlock, err := acquireWindowLock(ctx)
 	if err != nil {
+		// A cancel/timeout while waiting keeps its context error; any other
+		// lock failure means the window cannot open: fail closed (S7).
+		if ctx.Err() == nil {
+			err = fmt.Errorf("%w: %v", ErrWindowUnavailable, err)
+		}
 		return nil, "", err
 	}
 	defer unlock()
