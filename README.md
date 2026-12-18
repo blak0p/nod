@@ -6,7 +6,7 @@ Coding agents (Claude Code, OpenCode, Codex, Pi, Antigravity) sometimes need
 root to install a package, or an API token to call a service. Giving the agent
 your password or your token is risky. nod is the middle step: the agent asks,
 a native window shows you the exact command, you type the secret there and
-press **Run** or **Deny**. The agent gets back only the command's output, with
+press **Ejecutar** (run) or **Denegar** (deny). The agent gets back only the command's output, with
 every secret replaced by a marker such as `[REDACTED:GITHUB_TOKEN]`.
 
 ## How it works
@@ -17,8 +17,8 @@ sequenceDiagram
     participant N as nod
     participant Y as You
     A->>N: run this command as root / with secret API_TOKEN
-    N->>Y: window: exact command, Run or Deny, masked field
-    Y->>N: Run + the secret value
+    N->>Y: window: exact command, Ejecutar or Denegar, masked field
+    Y->>N: Ejecutar + the secret value
     N->>N: runs the command
     N->>A: exit code + output (secrets shown as [REDACTED:NAME])
 ```
@@ -84,7 +84,7 @@ How each one is wired: [docs/adapters.md](docs/adapters.md).
 
 Ask your agent, in plain words:
 
-- *"Use nod to run `apt update` as root."* A window shows the command with a root warning. Press **Run** and enter your sudo password.
+- *"Use nod to run `apt update` as root."* A window shows the command with a root warning. Press **Ejecutar** and enter your sudo password.
 - *"Use nod to call my API with the secret `API_TOKEN`."* The agent writes the command with `$API_TOKEN`. nod asks you for the value and fills it in.
 
 Everything that needs neither root nor a secret keeps using the agent's normal
@@ -92,23 +92,48 @@ shell tool. nod refuses those on purpose.
 
 ## Supported platforms
 
-| Platform | Secret / password window |
-|----------|--------------------------|
-| Linux | pinentry, kdialog or zenity, else a terminal prompt (`systemd-ask-password`) |
-| macOS | system dialog (`osascript`) |
-| Windows | PowerShell credential dialog; `sudo` runs through Windows 11 `sudo` or `gsudo` and UAC confirms |
-| WSL | the Windows dialog, else the Linux ones |
+nod draws its own approval window with the system webview. It is the only
+approval: if it cannot open, nod refuses and runs nothing.
 
-The native windows on macOS, Windows and WSL have not been tried on real
-machines yet. If something fails, please open an issue with your OS version
-and the error. Details: [docs/architecture.md](docs/architecture.md).
+| Platform | Needs |
+|----------|-------|
+| Linux | a graphical session and `webkit2gtk-4.1` |
+| macOS | the system WebKit |
+| Windows | the Microsoft Edge WebView2 Runtime; `sudo` runs through Windows 11 `sudo` or `gsudo` and UAC confirms |
+| WSL | a graphical session (WSLg) and `webkit2gtk-4.1` |
+
+Tested on Linux only. macOS, Windows and WSL are implemented but untested. If
+something fails, please open an issue with your OS version and the error.
+Details: [docs/architecture.md](docs/architecture.md).
+
+## Limits
+
+- The threat model is an accidental leak by an honest agent, not a malicious
+  agent or a prompt injection that tricks you into approving.
+- Files the command writes are not covered: the agent can read them later.
+- Chaining a network call with a secret is out of scope. So is redaction of hex
+  or reversed text. Base64, URL-encoded and JSON-escaped forms are redacted.
+- Any process of the same user can run `nod exec`. The window is the gate.
+- The paths the window depends on (temp dir, cache dir, config dir, taken from
+  `TMPDIR`, `XDG_*`, `HOME`, `AppData`) come from the agent's environment. They
+  are not a defence against a hostile agent.
+- You can still approve without reading. The window makes it harder (full
+  command, a cooldown, a scroll gate, new parts marked), not impossible.
+- Tested on Linux only. macOS, Windows and WSL are implemented but untested.
+
+Platform notes: [docs/security.md](docs/security.md).
 
 ## Update
 
 ```sh
-nod update            # download, verify and replace the binary, then re-pin the adapters
+nod update            # replace the binary, then re-pin the adapters already installed
 nod update --check    # only say whether a newer release exists
 ```
+
+After replacing the binary, `nod update` runs `nod setup --upgrade`, which
+re-pins nod to the new version in each agent where it is already set up,
+through that agent's own command. It never adds nod to a new agent. Details:
+[core/README.md](core/README.md#nod-update).
 
 nod also prints a one-line notice on stderr after `nod setup` and on the usage
 screen when a newer version exists. It never updates on its own, checks at most
@@ -130,17 +155,17 @@ nod has no uninstall command. Remove it by hand:
 
 **Is it safe?** nod protects against *accidental* leakage: secrets staying out
 of the chat, the logs and the transcript. It does not defend against a
-malicious agent or a prompt injection that tricks you into pressing Run. Always
-read the command in the window before you approve.
+malicious agent or a prompt injection that tricks you into pressing Ejecutar.
+Always read the command in the window before you approve. See [Limits](#limits).
 
 **Does the agent see my password or secrets?** No. The window is opened by
 nod, not by the agent, and the output is redacted before it goes back. This
 holds for every agent, Pi included: no adapter ever sees a value.
 
-**What if I have no desktop (SSH, server)?** On Linux nod falls back to
-`systemd-ask-password` in the terminal. If no prompt program exists, the
-command is not run and the error says which to install. You can also point
-`NOD_ASKPASS_PROGRAM` at your own program.
+**What if I have no desktop (SSH, server)?** nod needs a graphical session.
+Without one, or without the webview runtime, the command is not run and the
+error (`window_unavailable`) says what is missing. There is no terminal
+fallback.
 
 **`nod: command not found`.** Open a new terminal, or add `~/.local/bin` to your `PATH`.
 

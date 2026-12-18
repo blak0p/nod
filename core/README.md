@@ -12,6 +12,7 @@ process; a request never carries a value.
 | `nod version` | Prints `{"nod":"0.1.0","protocol":2}` |
 | `nod exec` | Reads one JSON request on stdin, runs it, prints one JSON response |
 | `nod setup` | Detects installed agents and configures the nod adapter for the chosen ones (`--agents a,b`, `--all-detected`, `--dry-run`; see the top-level README). Exit 0 success, 1 an agent failed, 2 usage error |
+| `nod update` | Replaces the binary with the latest release (`--check` only reports, `--version X.Y.Z` picks one), then re-pins the installed adapters (see [nod update](#nod-update)) |
 | `nod stats` | Prints, for the last 7 days, the number of approvals and the median time the human took to approve, one line per level (`heavy`, then `medium`), and the path of the data file. Exit 0, or 1 if the cache directory cannot be found |
 
 ### Local approval-time measurement
@@ -31,6 +32,28 @@ refused. Test binaries never write it. To delete it, remove that file (or the
 `nod` cache directory).
 
 Any other argument prints the usage to stderr and exits with code 2.
+
+## nod update
+
+`nod update` (`core/update/update.go`) downloads the release binary, checks its
+SHA-256 against `checksums.txt`, replaces the running binary, and then runs
+`nod setup --upgrade` (`update.go:219`). That re-pins the adapters; it does not
+update only the core. `setup --upgrade` (`core/setup/upgrade.go:16`) works
+per agent, only where nod is already set up, never adding it to a new agent,
+and always to the core's own version (`cmd/nod/main.go:50`):
+
+| Agent | How its adapter is updated |
+|-------|----------------------------|
+| Claude Code | `claude plugin marketplace remove/add blak0p/nod#core-v<version>`, then reinstalls the plugin if needed |
+| OpenCode | `opencode plugin add nod-opencode@<version>` |
+| Pi, Gentle Shell | `pi install npm:@blak0p/nod-pi@<version>` (`gentle-shell -- install …`) |
+| Codex | rewrites the `nod-codex@<version>` entry in `~/.codex/config.toml` |
+| Antigravity | re-renders the plugin in `~/.gemini/config/plugins/nod` |
+
+The adapter packages must already be published at the core's version. Known
+gaps: if the binary is already the latest, `nod update` stops there and
+re-pins nothing (run `nod setup --upgrade`); if the re-pin fails, the binary
+is already replaced and the error says to run `nod setup --upgrade`.
 
 ## Protocol v2
 
@@ -66,7 +89,7 @@ Request (stdin):
 | `cwd` | yes | The working directory: must be absolute |
 | `secrets` | no | Secret NAMES injected as environment variables; the core collects every value through its own approval window (see below). Refer to them as `$NAME` so the value never appears in the command text. Names use letters, digits and `_`; the `NOD_` prefix is reserved; no duplicates |
 | `sudo` | no | `true` runs the command elevated (as root); the core collects the sudo password through the approval window |
-| `timeout_seconds` | no | Defaults to 600; bounds only the command and starts after Run (the approval dialog waits up to 5 minutes on its own limit); the whole process tree is killed on timeout |
+| `timeout_seconds` | no | Defaults to 600; bounds only the command and starts after Run (the approval window waits up to 5 minutes on its own limit); the whole process tree is killed on timeout |
 
 Unknown JSON fields are refused: the request is decoded strictly, so a field
 this version does not define never runs. Value-carrying fields are gone: v1's
@@ -117,26 +140,30 @@ Response (stdout):
 Supported: Linux, macOS, Windows and WSL (a Linux whose
 `/proc/sys/kernel/osrelease` contains `microsoft`, case-insensitive).
 
-| Platform | Shell | Process-tree kill | `sudo: true` | Default secret dialog |
+| Platform | Shell | Process-tree kill | `sudo: true` | Old dialog (not used by `nod exec`) |
 |----------|-------|-------------------|--------------|-----------------------|
 | Linux | `/bin/sh -c` | process group (`SIGKILL`) | `sudo -A`, `SUDO_ASKPASS` served by nod | pinentry → kdialog/zenity → systemd-ask-password |
 | macOS | `/bin/sh -c` | process group | as Linux | osascript |
 | Windows | `pwsh` if on `PATH`, else `powershell.exe`, with `-NoProfile -NonInteractive -Command` | `taskkill /T /F` | Windows 11 `sudo` if on `PATH`, else `gsudo`, else the command is not run and the error names both; UAC confirms, no password is collected | `powershell.exe` credential dialog (CredUI), masked; title and prompt passed as environment data |
 | WSL | `/bin/sh -c` | process group | as Linux | the Windows dialog through `powershell.exe` interop (found on `PATH` or at `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`); falls back to the Linux chain when unreachable |
 
-`NOD_ASKPASS_PROGRAM` overrides the dialog on every platform (see below). On
-Windows `sudo` opens no password dialog: UAC confirms the elevation.
+On Windows `sudo` collects no password: UAC confirms the elevation.
 
 Known limitation: on Windows an unelevated `taskkill` may be denied against an
 elevated command. nod reports it in the timeout/cancel error (`could not stop
 the elevated command (taskkill: …); it may still be running`).
 
-Testing status: CI runs the test suite on Linux (Ubuntu, Fedora, Arch),
-Windows and WSL. macOS is covered by the darwin cross-build
-(`GOOS=darwin go build ./...`) until a macOS runner is available. The native
-dialogs, UAC elevation and killing elevated commands on Windows, WSL and macOS
-have **not** been tested on real machines yet. Please open an issue with your
-OS version and the error.
+Tested on Linux only. macOS, Windows and WSL are implemented but untested. CI
+runs the test suite on Linux (Ubuntu, Fedora, Arch), Windows and WSL; macOS is
+covered only by the darwin cross-build (`GOOS=darwin go build ./...`). The
+approval window, UAC elevation and killing elevated commands on Windows, WSL
+and macOS have **not** been tried on real machines. Please open an issue with
+your OS version and the error.
+
+The "Old dialog" column and the `NOD_ASKPASS_PROGRAM` text below describe
+the old system-dialog chain. In release builds `nod exec` never reaches it:
+the window is the only approval. The chain stays in `core/prompt` behind the
+`nodtestchain` test tag until T9 removes it.
 
 ## Adding an OS adapter
 
@@ -393,9 +420,26 @@ again. Limits:
 
 Every secret value, and the sudo password, is replaced in the output and in
 `error`. Multi-line values (keys, certificates) are also redacted line by line
-for lines of 4 characters or more. Redaction matches exact bytes: a command that
-transforms a secret (base64, hashing, reversing) can still print a derived form.
-That is outside the threat model (accidental leakage).
+for lines of 4 characters or more. Besides the literal value, the core redacts base64 (three alignments,
+standard and URL-safe, with or without padding; the whole surrounding base64
+run goes), URL-encoded and JSON-escaped forms, for secrets of 8 bytes or more.
+The marker is `[REDACTED:NAME]`. Hex, reversed text, hashes and other
+transforms are not redacted: that is outside the threat model (accidental
+leakage).
+
+## Declared limits
+
+- Threat model: an accidental leak by an honest agent, not a malicious agent.
+- Files the command writes are not covered; the agent can read them later.
+- Chaining a network call with a secret is out of scope, and so is hex or
+  reversed-text redaction.
+- Any process of the same user can run `nod exec`; the window is the gate.
+- The window's environment-derived paths (temp dir, cache dir, config dir, from
+  `TMPDIR`, `XDG_*`, `HOME`, `AppData`) are not a defence against a hostile
+  agent.
+- Approving without reading stays possible; the design makes it harder, not
+  impossible.
+- Tested on Linux only. macOS, Windows and WSL are implemented but untested.
 
 ## Repeat state (`core/repeat`)
 
