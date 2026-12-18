@@ -413,3 +413,70 @@ func TestCollectApprovalUndeterminableIsAlwaysHeavy(t *testing.T) {
 		t.Fatalf("second = %q, want heavy", (*pages)[1].Level)
 	}
 }
+
+type recorded struct {
+	level string
+	d     time.Duration
+}
+
+func captureRecord(t *testing.T) *[]recorded {
+	t.Helper()
+	var got []recorded
+	old := recordApprovalTime
+	recordApprovalTime = func(level string, d time.Duration) { got = append(got, recorded{level, d}) }
+	t.Cleanup(func() { recordApprovalTime = old })
+	return &got
+}
+
+func TestApprovalTimeRecordedOnceForHeavyThenMedium(t *testing.T) {
+	dir := t.TempDir()
+	old := openRepeatStore
+	openRepeatStore = func() (*repeat.Store, error) { return repeat.Open(dir, time.Now, time.Hour) }
+	t.Cleanup(func() { openRepeatStore = old })
+	got := captureRecord(t)
+	fakeOpen(t, func(ctx context.Context, p window.Page) (window.Result, error) {
+		time.Sleep(20 * time.Millisecond)
+		return window.Result{Approved: true, Values: []string{"v1", "v2", "pw"}}, nil
+	})
+	for _, want := range []string{"heavy", "medium"} {
+		if _, _, err := CollectApproval(context.Background(), windowApproval()); err != nil {
+			t.Fatal(err)
+		}
+		if len(*got) == 0 || (*got)[len(*got)-1].level != want {
+			t.Fatalf("want last level %s, got %v", want, *got)
+		}
+	}
+	if len(*got) != 2 {
+		t.Fatalf("records = %v", *got)
+	}
+	for _, r := range *got {
+		if r.d < 20*time.Millisecond || r.d > 5*time.Second {
+			t.Fatalf("duration = %v", r.d)
+		}
+	}
+}
+
+func TestApprovalTimeNotRecordedWhenNotApproved(t *testing.T) {
+	cases := map[string]func(context.Context, window.Page) (window.Result, error){
+		"denied":  func(context.Context, window.Page) (window.Result, error) { return window.Result{}, nil },
+		"failure": func(context.Context, window.Page) (window.Result, error) { return window.Result{}, errors.New("boom") },
+		"wrong count": func(context.Context, window.Page) (window.Result, error) {
+			return window.Result{Approved: true, Values: []string{"x"}}, nil
+		},
+		"empty value": func(context.Context, window.Page) (window.Result, error) {
+			return window.Result{Approved: true, Values: []string{"a", "", "c"}}, nil
+		},
+	}
+	for name, f := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := captureRecord(t)
+			fakeOpen(t, f)
+			if _, _, err := CollectApproval(context.Background(), windowApproval()); err == nil {
+				t.Fatal("expected an error")
+			}
+			if len(*got) != 0 {
+				t.Fatalf("recorded %v", *got)
+			}
+		})
+	}
+}

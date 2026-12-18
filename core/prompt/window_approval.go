@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"nod/core/identity"
+	"nod/core/measure"
 	"nod/core/repeat"
 	"nod/core/window"
 )
@@ -39,6 +40,17 @@ var openRepeatStore = func() (*repeat.Store, error) {
 		ttl = repeat.TTLFromConfig(cfg)
 	}
 	return repeat.Open(dir, time.Now, ttl)
+}
+
+// recordApprovalTime stores how long the human took to approve (S10). A
+// variable so tests replace it; the default ignores every error: measuring
+// never fails or delays an approval.
+var recordApprovalTime = func(level string, d time.Duration) {
+	dir, err := measure.Dir()
+	if err != nil {
+		return
+	}
+	_ = measure.Record(dir, time.Now(), level, d)
 }
 
 // CollectApproval shows the core's approval window (S7) and returns the
@@ -79,7 +91,10 @@ func CollectApproval(ctx context.Context, ap Approval) (map[string]string, strin
 		store = nil
 		look = repeat.Result{NewFields: fieldNames(id)}
 	}
-	res, err := window.Open(ctx, approvalPage(ap, look))
+	page := approvalPage(ap, look)
+	started := time.Now()
+	res, err := window.Open(ctx, page)
+	elapsed := time.Since(started)
 	if err != nil {
 		return nil, "", windowError(err)
 	}
@@ -94,6 +109,7 @@ func CollectApproval(ctx context.Context, ap Approval) (map[string]string, strin
 			return nil, "", fmt.Errorf("%w: an empty value was returned; nothing was approved", ErrDenied)
 		}
 	}
+	recordApprovalTime(page.Level, elapsed)
 	if store != nil {
 		_ = store.Record(id) // a write failure never fails the approval
 	}

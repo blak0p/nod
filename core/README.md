@@ -12,6 +12,19 @@ process; a request never carries a value.
 | `nod version` | Prints `{"nod":"0.1.0","protocol":2}` |
 | `nod exec` | Reads one JSON request on stdin, runs it, prints one JSON response |
 | `nod setup` | Detects installed agents and configures the nod adapter for the chosen ones (`--agents a,b`, `--all-detected`, `--dry-run`; see the top-level README). Exit 0 success, 1 an agent failed, 2 usage error |
+| `nod stats` | Prints, for the last 7 days, the number of approvals and the median time the human took to approve, one line per level (`heavy`, then `medium`), and the path of the data file. Exit 0, or 1 if the cache directory cannot be found |
+
+### Local approval-time measurement
+
+After each approved window, nod appends one line to `approvals.jsonl` in
+`nod/` under the user cache directory (`~/.cache/nod` on Linux): `{"t": unix
+seconds, "level": "heavy"|"medium", "ms": milliseconds}`. Nothing else is
+stored (no command, reason, folder, program or secret name or value), the
+file is `0600` in a `0700` directory, it keeps at most the newest 1000 to 2000
+lines, and nothing leaves the machine. It lets you check that a heavy window
+is read (the median time to approve). Denied or closed windows record
+nothing; a failure to write never affects an approval. To delete it, remove
+that file (or the `nod` cache directory).
 
 Any other argument prints the usage to stderr and exits with code 2.
 

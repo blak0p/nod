@@ -27,6 +27,7 @@ flowchart LR
 | OS adapters | `core/osadapter` | Everything that differs per OS |
 | Identity | `core/identity` | What makes two requests "the same": secret names (sudo as `root`), the programs the command runs (parsed with `mvdan.cc/sh`, wrappers unwrapped), and the folder (git root or cwd) |
 | Repeat | `core/repeat` | Per-user state file (temp dir, 0600, atomic) of keyed HMAC-SHA256 hashes of each identity and each field, 4 h expiry (`repeat_ttl` in the user config `config.json`; the environment is ignored); read by `core/prompt` to pick the level, recorded after an approval |
+| Measure | `core/measure` | Local approval-time record (`approvals.jsonl` in the user cache dir, 0600: timestamp, level, milliseconds only; bounded; never sent); written by `core/prompt` after an approval, read by `nod stats` |
 | Redact | `core/redact` | Replaces secret values, literal or encoded, with `[REDACTED:NAME]` |
 | Setup | `core/setup` | `nod setup`: detect agents, picker, install each adapter |
 | Update | `core/update` | `nod update` and the new-version notice |
