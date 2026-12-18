@@ -1,9 +1,11 @@
 package window
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -83,5 +85,84 @@ func TestExtractLibraryRefusesBadDigestAndOpenDirectory(t *testing.T) {
 	}
 	if _, err := extractLibrary(good, root); err == nil || !strings.Contains(err.Error(), "writable by others") {
 		t.Fatalf("err = %v, want refusal of a group/world-writable directory", err)
+	}
+}
+
+// The approved command inherits nod's environment after the window closes
+// (runner builds it from os.Environ), so loading the webview library must
+// leave WEBVIEW_PATH and PATH exactly as they were.
+func TestPrepareNativeLibraryRestoresEnvironment(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("WEBVIEW_PATH is only used on Linux and macOS")
+	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WEBVIEW_PATH", "/caller/value")
+	path := os.Getenv("PATH")
+
+	restore, err := prepareNativeLibrary()
+	if err != nil {
+		t.Fatalf("prepareNativeLibrary: %v", err)
+	}
+	dir := os.Getenv("WEBVIEW_PATH")
+	if dir == "/caller/value" {
+		t.Fatal("while loading, WEBVIEW_PATH must point at the verified library directory")
+	}
+	if _, err := os.Stat(filepath.Join(dir, platformLibrary().name)); err != nil {
+		t.Fatalf("verified library missing in %s: %v", dir, err)
+	}
+	restore()
+	if got := os.Getenv("WEBVIEW_PATH"); got != "/caller/value" {
+		t.Fatalf("WEBVIEW_PATH after restore = %q, want the caller's value", got)
+	}
+	if got := os.Getenv("PATH"); got != path {
+		t.Fatalf("PATH changed: %q", got)
+	}
+
+	os.Unsetenv("WEBVIEW_PATH")
+	restore, err = prepareNativeLibrary()
+	if err != nil {
+		t.Fatalf("prepareNativeLibrary: %v", err)
+	}
+	restore()
+	if v, ok := os.LookupEnv("WEBVIEW_PATH"); ok {
+		t.Fatalf("WEBVIEW_PATH left set to %q when the caller had none", v)
+	}
+}
+
+// The committed libraries must be byte-identical to the ones go-webview ships
+// at the pinned version: the digests alone only prove the committed bytes did
+// not change. Skipped when the module is not in the local module cache.
+func TestEmbeddedLibrariesMatchPinnedModule(t *testing.T) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/abemedia/go-webview").Output()
+	dir := strings.TrimSpace(string(out))
+	if err != nil || dir == "" {
+		t.Skip("github.com/abemedia/go-webview is not in the module cache (run go mod download)")
+	}
+	sums, err := os.ReadFile(filepath.Join("native", "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(sums)), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			t.Fatalf("malformed SHA256SUMS line %q", line)
+		}
+		ours, err := os.ReadFile(filepath.Join("native", filepath.FromSlash(f[1])))
+		if err != nil {
+			t.Fatal(err)
+		}
+		upstream, err := os.ReadFile(filepath.Join(dir, "embedded", filepath.FromSlash(f[1])))
+		if err != nil {
+			t.Fatalf("upstream copy of %s: %v", f[1], err)
+		}
+		if !bytes.Equal(ours, upstream) {
+			t.Errorf("%s differs from go-webview's embedded copy", f[1])
+		}
+		n++
+	}
+	if n != 6 {
+		t.Fatalf("SHA256SUMS lists %d libraries, want 6", n)
 	}
 }

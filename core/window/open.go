@@ -46,10 +46,16 @@ func realOpen(ctx context.Context, p Page) (Result, error) {
 	if !displayAvailable(runtime.GOOS, os.Getenv) {
 		return Result{}, fmt.Errorf("%w: no graphical session (DISPLAY and WAYLAND_DISPLAY are empty). %s", ErrUnavailable, missingRuntimeHelp(runtime.GOOS))
 	}
-	if err := prepareNativeLibrary(); err != nil {
+	restore, err := prepareNativeLibrary()
+	if err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	return open(ctx, p, func() nativeWindow { return webview.New(false) })
+	// go-webview loads the library inside its first New; restore right after
+	// (also on a panic) so the approved command never inherits the loader env.
+	return open(ctx, p, func() nativeWindow {
+		defer restore()
+		return webview.New(false)
+	})
 }
 
 // displayAvailable reports whether a graphical session can exist. Only Linux

@@ -28,26 +28,48 @@ type nativeLibrary struct {
 	data   []byte
 }
 
-// prepareNativeLibrary extracts and verifies the library, then points
-// go-webview at it. A failure is reported as the reason the window is
-// unavailable.
-func prepareNativeLibrary() error {
+// prepareNativeLibrary extracts and verifies the library, then makes sure
+// go-webview loads exactly that file. Call restore once the webview has been
+// created: the approved command inherits nod's environment, so nothing nod
+// set for the loader may leak into it. A failure is reported as the reason
+// the window is unavailable.
+//
+// Linux and macOS: go-webview loads $WEBVIEW_PATH/<name> by absolute path,
+// so WEBVIEW_PATH is set only until restore. Windows: go-webview loads
+// "webview.dll" by bare name, which the DLL search order would look up in
+// the current directory (the agent's project) too; preloadLibrary loads the
+// verified file by absolute path first, and Windows then reuses that module
+// for the bare name without searching.
+func prepareNativeLibrary() (restore func(), err error) {
 	lib := platformLibrary()
 	if lib.data == nil {
-		return fmt.Errorf("no embedded webview library for %s/%s", runtime.GOOS, runtime.GOARCH)
+		return nil, fmt.Errorf("no embedded webview library for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 	base, err := os.UserCacheDir()
 	if err != nil {
-		return fmt.Errorf("no user cache directory for the webview library: %v", err)
+		return nil, fmt.Errorf("no user cache directory for the webview library: %v", err)
 	}
 	dir, err := extractLibrary(lib, filepath.Join(base, "nod"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if runtime.GOOS == "windows" {
-		return os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if err := preloadLibrary(filepath.Join(dir, lib.name)); err != nil {
+			return nil, fmt.Errorf("loading the verified webview library: %v", err)
+		}
+		return func() {}, nil
 	}
-	return os.Setenv("WEBVIEW_PATH", dir)
+	old, had := os.LookupEnv("WEBVIEW_PATH")
+	if err := os.Setenv("WEBVIEW_PATH", dir); err != nil {
+		return nil, err
+	}
+	return func() {
+		if had {
+			os.Setenv("WEBVIEW_PATH", old)
+		} else {
+			os.Unsetenv("WEBVIEW_PATH")
+		}
+	}, nil
 }
 
 // extractLibrary verifies lib against its digest and makes sure

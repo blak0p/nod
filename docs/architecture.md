@@ -119,8 +119,17 @@ listed in `core/window/native/SHA256SUMS`. At the first window the library is
 written (only if absent or different) to
 `<user cache>/nod/webview-<digest prefix>/` created `0700` (refused when the
 directory is group/world-writable), after checking the embedded bytes against
-the digest, and go-webview loads it through `WEBVIEW_PATH` (Linux, macOS) or
-`PATH` (Windows). Verify a copy against the pinned module:
+the digest. On Linux and macOS go-webview loads it by absolute path through
+`WEBVIEW_PATH`, which nod sets only while the webview is created and then
+restores, so the approved command never inherits it. On Windows go-webview
+asks for `webview.dll` by bare name, which the DLL search order would also
+look up in the current directory (the agent's project); nod first loads the
+verified file by absolute path with `LoadLibraryEx`, and Windows reuses that
+module for the bare name without searching. `PATH` is never changed.
+
+`TestEmbeddedLibrariesMatchPinnedModule` (core/window) compares the committed
+libraries byte for byte with go-webview's own embedded copies whenever the
+module is in the module cache. The same check by hand:
 
 ```sh
 cd core && go mod download github.com/abemedia/go-webview
