@@ -11,12 +11,12 @@ import (
 // page never carries a secret value (values travel only from the page to Go
 // through the webview binding).
 type Page struct {
-	// Level and LevelLabel fill the level band (T8: "medium"/"heavy" and
-	// REPETIDO/NUEVO). Empty until the levels are wired.
+	// Level and LevelLabel fill the level band ("medium"/"heavy" and
+	// REPETIDO/NUEVO).
 	Level      string
 	LevelLabel string
-	// CooldownMS and RequireScroll are the T8 gate hooks: the page reads
-	// them from data attributes and the approve button waits for every gate.
+	// CooldownMS and RequireScroll configure the page gates: it reads them
+	// from data attributes and the approve button waits for every gate.
 	CooldownMS    int
 	RequireScroll bool
 
@@ -31,14 +31,14 @@ type Page struct {
 	Fields []Field
 }
 
-// Fact is one labelled line of nod's facts.
-type Fact struct{ Label, Value string }
-
-// Field is one masked value field; New marks it «◆ nuevo» (T8 sets it).
-type Field struct {
-	Label string
-	New   bool
+// Fact is one labelled line of nod's facts; New marks it «◆ nuevo».
+type Fact struct {
+	Label, Value string
+	New          bool
 }
+
+// Field is one masked value field.
+type Field struct{ Label string }
 
 //go:embed approval.html
 var approvalTemplateText string
@@ -48,7 +48,6 @@ var approvalTemplate = template.Must(template.New("approval").Parse(approvalTemp
 type viewField struct {
 	Index int
 	Label string
-	New   bool
 }
 
 type view struct {
@@ -76,13 +75,13 @@ func Render(p Page) (string, error) {
 		Command:       Visible(p.Command),
 	}
 	if v.LevelLabel == "" {
-		v.LevelLabel = "—" // placeholder until T8 wires the level
+		v.LevelLabel = "—" // no level set
 	}
 	for _, f := range p.Facts {
-		v.Facts = append(v.Facts, Fact{Label: LineVisible(f.Label), Value: LineVisible(f.Value)})
+		v.Facts = append(v.Facts, Fact{Label: LineVisible(f.Label), Value: LineVisible(f.Value), New: f.New})
 	}
 	for i, f := range p.Fields {
-		v.Fields = append(v.Fields, viewField{Index: i, Label: LineVisible(f.Label), New: f.New})
+		v.Fields = append(v.Fields, viewField{Index: i, Label: LineVisible(f.Label)})
 	}
 	var b strings.Builder
 	if err := approvalTemplate.Execute(&b, v); err != nil {

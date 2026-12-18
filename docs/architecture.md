@@ -23,10 +23,10 @@ flowchart LR
 | Protocol | `core/protocol` | Request/response types and validation |
 | Runner | `core/runner` | Runs the command, timeouts, process-tree kill, redaction of the output |
 | Window | `core/window` | The approval window: embedded HTML in the system webview (`go-webview`, purego), page rendering, escaping of hidden characters, fail-closed opener, the pinned native library |
-| Prompt | `core/prompt` | Builds the window data from a request (facts, fields), the window lock and the outcome mapping; the old system-dialog backends stay until T9 |
+| Prompt | `core/prompt` | Builds the window data from a request (level from the repeat lookup, facts with the new ones marked, fields), records the identity after an approval, the window lock and the outcome mapping; the old system-dialog backends stay until T9 |
 | OS adapters | `core/osadapter` | Everything that differs per OS |
 | Identity | `core/identity` | What makes two requests "the same": secret names (sudo as `root`), the programs the command runs (parsed with `mvdan.cc/sh`, wrappers unwrapped), and the folder (git root or cwd) |
-| Repeat | `core/repeat` | Per-user state file (temp dir, 0600, atomic) of keyed HMAC-SHA256 hashes of each identity and each field, 4 h expiry (`NOD_REPEAT_TTL`); not wired yet |
+| Repeat | `core/repeat` | Per-user state file (temp dir, 0600, atomic) of keyed HMAC-SHA256 hashes of each identity and each field, 4 h expiry (`repeat_ttl` in the user config `config.json`; the environment is ignored); read by `core/prompt` to pick the level, recorded after an approval |
 | Redact | `core/redact` | Replaces secret values, literal or encoded, with `[REDACTED:NAME]` |
 | Setup | `core/setup` | `nod setup`: detect agents, picker, install each adapter |
 | Update | `core/update` | `nod update` and the new-version notice |
@@ -99,6 +99,17 @@ the first answer. Outcomes: approved → values by field; Denegar/Esc/closed
 window → `denied`; context cancel or timeout → the loop is terminated and the
 context error returns; any failure to open → `window_unavailable`. Values only
 travel through the binding and are never logged or put in an error.
+
+**Levels and gates (S8).** Before opening, `CollectApproval` looks the identity
+up in `core/repeat`. Repeated → medium (`REPETIDO`, 1 s cooldown); new →
+heavy (`NUEVO`, 3 s) with each new fact marked «◆ nuevo»; each value seen but
+not together → heavy, `NUEVO · combinación nueva`; undeterminable or no store →
+heavy. The identity is recorded only after a successful approval. The page
+keeps Ejecutar disabled until every gate passes: the cooldown (countdown in the
+button; it closes on window blur and restarts from the full value on focus) and
+the scroll gate (a command that overflows must be scrolled to its end). Denegar
+has the initial focus; Enter alone never approves; Ctrl+Enter or a pointer click
+does, both respecting the gates; Esc denies.
 
 **Fail closed.** `window.Open` returns `ErrUnavailable` when there is no
 graphical session (Linux without `DISPLAY` and `WAYLAND_DISPLAY`), when the

@@ -12,10 +12,10 @@ func samplePage() Page {
 		Reason:         "deploy the site",
 		Command:        "deploy.sh --prod",
 		Facts: []Fact{
-			{"Programa", "deploy.sh"},
-			{"Carpeta", "/srv/site"},
-			{"Secretos", "TOKEN"},
-			{"Root", "no"},
+			{Label: "Programa", Value: "deploy.sh"},
+			{Label: "Carpeta", Value: "/srv/site"},
+			{Label: "Secretos", Value: "TOKEN"},
+			{Label: "Root", Value: "no"},
 		},
 		Fields: []Field{{Label: "TOKEN"}},
 	}
@@ -65,9 +65,9 @@ func TestRenderEscapesHTMLAndHiddenCharacters(t *testing.T) {
 	}
 }
 
-func TestRenderOneInputPerFieldAndNewMarker(t *testing.T) {
+func TestRenderOneInputPerField(t *testing.T) {
 	p := samplePage()
-	p.Fields = []Field{{Label: "A"}, {Label: "B", New: true}, {Label: "sudo password"}}
+	p.Fields = []Field{{Label: "A"}, {Label: "B"}, {Label: "sudo password"}}
 	html, err := Render(p)
 	if err != nil {
 		t.Fatal(err)
@@ -75,11 +75,72 @@ func TestRenderOneInputPerFieldAndNewMarker(t *testing.T) {
 	if n := strings.Count(html, `type="password"`); n != 3 {
 		t.Fatalf("%d password inputs, want 3", n)
 	}
-	if n := strings.Count(html, "◆ nuevo"); n != 1 {
-		t.Fatalf("%d new markers, want 1", n)
+	if strings.Contains(html, "◆ nuevo") {
+		t.Fatal("no fact is new: no marker expected")
 	}
 	if strings.Contains(html, "value=") {
 		t.Fatal("inputs must not carry a value attribute")
+	}
+}
+
+func TestRenderNewMarkOnTheNewFactOnly(t *testing.T) {
+	p := samplePage()
+	p.Facts[1].New = true
+	html, err := Render(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(html, "◆ nuevo"); n != 1 {
+		t.Fatalf("%d new markers, want 1", n)
+	}
+	want := `<dt>Carpeta</dt><dd>/srv/site <span class="new">◆ nuevo</span></dd>`
+	if !strings.Contains(html, want) {
+		t.Fatalf("marker not inside the Carpeta dd; want %q", want)
+	}
+	if !strings.Contains(html, `<dt>Programa</dt><dd>deploy.sh</dd>`) {
+		t.Fatal("a non-new fact must render with no marker")
+	}
+}
+
+func TestRenderLevelAttributes(t *testing.T) {
+	p := samplePage()
+	p.Level, p.LevelLabel, p.CooldownMS, p.RequireScroll = "heavy", "NUEVO", 3000, true
+	html, err := Render(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`data-level="heavy"`, `data-cooldown-ms="3000"`, `data-require-scroll="true"`, `>NUEVO<`,
+		`[data-level="medium"]`, `[data-level="heavy"]`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+}
+
+func TestRenderGateScriptStatic(t *testing.T) {
+	html, err := Render(samplePage())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"cooldownMs",                // cooldown setting read from the body
+		"addEventListener('blur'",   // gate closes on blur
+		"addEventListener('focus'",  // countdown restarts on focus
+		"getElementById('command')", // scroll gate reads the command box
+		"scrollHeight > ",           // overflow check
+		"scrollTop + ",              // scrolled to the end
+		"requireScroll",             //
+		"addEventListener('resize'", // re-check after layout changes
+		"Desplaza el comando hasta el final para poder ejecutar",
+		"e.detail > 0",
+		"e.ctrlKey",
+		"e.key === 'Escape'",
+		"denyBtn.focus()",
+		"if (!ready()) return;",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("page script lacks %q", want)
+		}
 	}
 }
 

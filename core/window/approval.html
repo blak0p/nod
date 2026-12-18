@@ -17,6 +17,12 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .field label { display: block; }
 .field input { width: 100%; box-sizing: border-box; }
 .new { font-weight: bold; }
+#level { background: #ddd; }
+#level[data-level="medium"] { background: #cfd8e3; color: #1d3557; }
+#level[data-level="heavy"] { background: #e76f2e; color: #fff; }
+body[data-level="heavy"] .new { background: #e76f2e; color: #fff; padding: 0 6px; border-radius: 3px; }
+body[data-level="medium"] .new { color: #1d3557; }
+#status { color: #7a4b00; }
 #buttons { display: flex; gap: 12px; margin-top: 16px; }
 #status { min-height: 1.2em; }
 </style>
@@ -29,9 +35,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 <h2>Comando</h2>
 <pre id="command">{{.Command}}</pre>
 <h2>Datos de nod</h2>
-<dl id="facts">{{range .Facts}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
+<dl id="facts">{{range .Facts}}<dt>{{.Label}}</dt><dd>{{.Value}}{{if .New}} <span class="new">◆ nuevo</span>{{end}}</dd>{{end}}</dl>
 <h2>Valores</h2>
-<div id="fields">{{range .Fields}}<div class="field"><label for="f{{.Index}}">{{.Label}}{{if .New}} <span class="new">◆ nuevo</span>{{end}}</label><input id="f{{.Index}}" type="password" autocomplete="off" spellcheck="false"></div>{{end}}</div>
+<div id="fields">{{range .Fields}}<div class="field"><label for="f{{.Index}}">{{.Label}}</label><input id="f{{.Index}}" type="password" autocomplete="off" spellcheck="false"></div>{{end}}</div>
 <p id="status" role="status"></p>
 <div id="buttons">
 <button id="deny" type="button">Denegar</button>
@@ -45,13 +51,64 @@ dd { margin: 0; overflow-wrap: anywhere; }
   var status = document.getElementById('status');
   var inputs = Array.prototype.slice.call(document.querySelectorAll('#fields input'));
 
-  // T8 hooks: push a function that returns true when approving is allowed
-  // (cooldown elapsed, command scrolled to its end) and call nodRefresh()
-  // when it changes. Settings: document.body.dataset.cooldownMs,
-  // requireScroll and level.
+  // Gates: each function returns true when approving is allowed. Every
+  // gate calls refresh() when it changes. Settings come from the body's
+  // data attributes (cooldownMs, requireScroll, level).
   var gates = [];
   window.nodGates = gates;
   window.nodRefresh = refresh;
+
+  var baseLabel = approveBtn.textContent;
+  var command = document.getElementById('command');
+  var SCROLL_HINT = 'Desplaza el comando hasta el final para poder ejecutar';
+
+  // Cooldown: Ejecutar waits cooldownMs with a visible countdown. It
+  // closes when the window loses focus and restarts from the full value
+  // when it regains it.
+  var cooldownMs = parseInt(document.body.dataset.cooldownMs, 10) || 0;
+  var cooldownEnd = 0;
+  var cooldownTimer = null;
+  function cooldownDone() { return cooldownMs <= 0 || (cooldownEnd > 0 && Date.now() >= cooldownEnd); }
+  function tick() {
+    var left = cooldownEnd - Date.now();
+    if (left <= 0) {
+      clearInterval(cooldownTimer); cooldownTimer = null;
+      approveBtn.textContent = baseLabel;
+    } else {
+      approveBtn.textContent = baseLabel + ' (' + Math.ceil(left / 1000) + ')';
+    }
+    refresh();
+  }
+  function startCooldown() {
+    if (cooldownMs <= 0) return;
+    cooldownEnd = Date.now() + cooldownMs;
+    if (cooldownTimer) clearInterval(cooldownTimer);
+    cooldownTimer = setInterval(tick, 100);
+    tick();
+  }
+  function closeCooldown() {
+    if (cooldownMs <= 0) return;
+    cooldownEnd = 0;
+    if (cooldownTimer) { clearInterval(cooldownTimer); cooldownTimer = null; }
+    approveBtn.textContent = baseLabel;
+    refresh();
+  }
+  gates.push(cooldownDone);
+  window.addEventListener('blur', closeCooldown);
+  window.addEventListener('focus', startCooldown);
+
+  // Scroll gate: a command that overflows must be scrolled to its end.
+  var requireScroll = document.body.dataset.requireScroll === 'true';
+  function overflows() { return command.scrollHeight > command.clientHeight + 1; }
+  function atEnd() { return command.scrollTop + command.clientHeight >= command.scrollHeight - 2; }
+  function scrollDone() { return !requireScroll || !overflows() || atEnd(); }
+  function scrollHint() {
+    if (scrollDone()) { if (status.textContent === SCROLL_HINT) status.textContent = ''; }
+    else { status.textContent = SCROLL_HINT; }
+  }
+  gates.push(scrollDone);
+  command.addEventListener('scroll', function () { scrollHint(); refresh(); });
+  window.addEventListener('resize', function () { scrollHint(); refresh(); });
 
   function ready() {
     for (var i = 0; i < inputs.length; i++) { if (inputs[i].value === '') return false; }
@@ -82,6 +139,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
   });
 
   denyBtn.focus();
+  startCooldown();
+  scrollHint();
+  // Layout may not be final yet: check the overflow again after it.
+  window.addEventListener('load', function () { scrollHint(); refresh(); });
   refresh();
 })();
 </script>

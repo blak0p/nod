@@ -178,11 +178,24 @@ mouse click on **Ejecutar** approves (a keyboard-triggered click is ignored);
 **Esc**, **Denegar** and closing the window deny. Ejecutar stays disabled while
 any masked field is empty. Values travel from the page to Go only through the
 webview binding (`nodApprove`), never in the URL or the HTML, and are never
-logged. Cooldowns, the scroll gate, the focus restart and the «◆ nuevo» mark are
-T8: the page has `window.nodGates` (functions that must all return true) and
-`data-cooldown-ms`, `data-require-scroll` and `data-level` on `<body>`; the Go
-side has `window.Page.CooldownMS`, `RequireScroll`, `Level`, `LevelLabel` and
-`Field.New`. T7 restyles the page (the ids are what the script uses).
+logged.
+
+Levels (S8): the core looks the request identity up in the repeat store before
+opening. A **repeated** call is **medium** (band `REPETIDO`, 1 s cooldown); a
+new one is **heavy** (band `NUEVO`, 3 s cooldown) and each new fact (Programa,
+Carpeta, Secretos, Root) is marked «◆ nuevo», strongly highlighted in heavy.
+When each value was seen before but not together, the band reads
+`NUEVO · combinación nueva` with no fact marked. An undeterminable command, or a
+store that cannot be opened, is always heavy. The identity is recorded only
+after a successful approval. The response never carries the level. Gates in the
+page (`window.nodGates`, all must return true): **cooldown** (Ejecutar shows a
+countdown, e.g. `Ejecutar (3)`; it closes when the window loses focus and
+restarts from the full value when it regains it) and **scroll** (a command that
+overflows its box must be scrolled to its end; the page says so in the status
+line). `Ctrl+Enter` respects the gates too. Page data attributes on `<body>`:
+`data-level`, `data-cooldown-ms`, `data-require-scroll`; Go side:
+`window.Page.Level`, `LevelLabel`, `CooldownMS`, `RequireScroll`, `Fact.New`.
+T7 restyles the page (the ids are what the script uses).
 
 Requirements: Linux needs `webkit2gtk-4.1` (Debian/Ubuntu
 `libwebkit2gtk-4.1-0`, Fedora `webkit2gtk4.1`, Arch `webkit2gtk-4.1`) and a
@@ -367,15 +380,20 @@ for lines of 4 characters or more. Redaction matches exact bytes: a command that
 transforms a secret (base64, hashing, reversing) can still print a derived form.
 That is outside the threat model (accidental leakage).
 
-## Repeat state (`core/repeat`, not wired yet)
+## Repeat state (`core/repeat`)
 
 Remembers which request identities were approved, to tell repeated from new.
 It keeps only HMAC-SHA256 hashes (random per-state key in the same file) of each
 identity and of each field, never plain folders, programs or secret names. The
 file `repeat.json` sits in a per-user directory under the OS temp dir
 (`nod-<uid>`, 0700 on Unix; the file is 0600 and replaced atomically), so a
-reboot clears it. Entries unused for 4 hours expire; set `NOD_REPEAT_TTL` to a
-Go duration (`30m`, `8h`) to change it; an invalid value falls back to 4 hours.
+reboot clears it. Entries unused for 4 hours expire; to change it set
+`{"repeat_ttl": "30m"}` (a Go duration) in `config.json` in the user config
+directory: Linux `~/.config/nod/config.json`, macOS
+`~/Library/Application Support/nod/config.json`, Windows
+`%AppData%\nod\config.json`. A missing, malformed or non-positive value falls
+back to 4 hours. `NOD_REPEAT_TTL` has no effect (the environment comes from the
+agent's process, so it cannot stretch the window of "repeated").
 A corrupt file counts as empty. Undeterminable identities are never repeated or
 stored.
 
