@@ -77,7 +77,7 @@ func TestWindowLockSerializesDialogs(t *testing.T) {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			_, _, errs[i] = CollectApproval(ctx, Approval{
+			_, _, errs[i] = collectApprovalChain(ctx, Approval{
 				Command: "deploy.sh",
 				Secrets: []string{"TOKEN", "OTHER"},
 				Sudo:    true,
@@ -114,7 +114,7 @@ func TestWindowLockWaitHonorsContextCancel(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		close(held)
-		_, _, err := CollectApproval(ctx, Approval{Command: "deploy.sh", Secrets: []string{"TOKEN", "OTHER"}, Sudo: true})
+		_, _, err := collectApprovalChain(ctx, Approval{Command: "deploy.sh", Secrets: []string{"TOKEN", "OTHER"}, Sudo: true})
 		heldErr <- err
 	}()
 	<-held
@@ -125,7 +125,7 @@ func TestWindowLockWaitHonorsContextCancel(t *testing.T) {
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer waitCancel()
 	start := time.Now()
-	_, _, err := CollectApproval(waitCtx, Approval{Command: "deploy.sh", Secrets: []string{"TOKEN", "OTHER"}, Sudo: true})
+	_, _, err := collectApprovalChain(waitCtx, Approval{Command: "deploy.sh", Secrets: []string{"TOKEN", "OTHER"}, Sudo: true})
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("the waiter must not succeed while the lock is held")

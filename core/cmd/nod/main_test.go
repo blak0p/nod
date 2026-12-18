@@ -99,7 +99,9 @@ func buildNod(t *testing.T) string {
 		name = "nod.exe"
 	}
 	bin := filepath.Join(t.TempDir(), name)
-	out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput()
+	// nodtestchain: the test binary approves through the fake dialog programs,
+	// never through a real approval window.
+	out, err := exec.Command("go", "build", "-tags", "nodtestchain", "-o", bin, ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("build failed: %v\n%s", err, out)
 	}

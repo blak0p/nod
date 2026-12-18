@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>nod</title>
+<style>
+/* T7 restyles this page; the structure and ids below are what the script uses. */
+body { font-family: sans-serif; margin: 0; padding: 0; }
+main { padding: 12px 16px; }
+#level { padding: 8px 16px; font-weight: bold; display: flex; justify-content: space-between; }
+h2 { font-size: 0.85em; margin: 14px 0 4px; }
+#reason { margin: 0; }
+#command { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow-y: auto; border: 1px solid #888; padding: 6px; margin: 0; }
+dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
+dd { margin: 0; overflow-wrap: anywhere; }
+.field { margin: 6px 0; }
+.field label { display: block; }
+.field input { width: 100%; box-sizing: border-box; }
+.new { font-weight: bold; }
+#buttons { display: flex; gap: 12px; margin-top: 16px; }
+#status { min-height: 1.2em; }
+</style>
+</head>
+<body data-level="{{.Level}}" data-cooldown-ms="{{.CooldownMS}}" data-require-scroll="{{.RequireScroll}}">
+<div id="level" data-level="{{.Level}}"><span id="level-label">{{.LevelLabel}}</span><span id="adapter">{{.Adapter}}</span></div>
+<main>
+<h2>El agente dice</h2>
+<p id="reason">{{.Reason}}</p>
+<h2>Comando</h2>
+<pre id="command">{{.Command}}</pre>
+<h2>Datos de nod</h2>
+<dl id="facts">{{range .Facts}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
+<h2>Valores</h2>
+<div id="fields">{{range .Fields}}<div class="field"><label for="f{{.Index}}">{{.Label}}{{if .New}} <span class="new">◆ nuevo</span>{{end}}</label><input id="f{{.Index}}" type="password" autocomplete="off" spellcheck="false"></div>{{end}}</div>
+<p id="status" role="status"></p>
+<div id="buttons">
+<button id="deny" type="button">Denegar</button>
+<button id="approve" type="button" disabled>Ejecutar</button>
+</div>
+</main>
+<script>
+(function () {
+  var approveBtn = document.getElementById('approve');
+  var denyBtn = document.getElementById('deny');
+  var status = document.getElementById('status');
+  var inputs = Array.prototype.slice.call(document.querySelectorAll('#fields input'));
+
+  // T8 hooks: push a function that returns true when approving is allowed
+  // (cooldown elapsed, command scrolled to its end) and call nodRefresh()
+  // when it changes. Settings: document.body.dataset.cooldownMs,
+  // requireScroll and level.
+  var gates = [];
+  window.nodGates = gates;
+  window.nodRefresh = refresh;
+
+  function ready() {
+    for (var i = 0; i < inputs.length; i++) { if (inputs[i].value === '') return false; }
+    for (var j = 0; j < gates.length; j++) { if (!gates[j]()) return false; }
+    return true;
+  }
+  function refresh() { approveBtn.disabled = !ready(); }
+  function deny() { window.nodDeny(); }
+  function approve() {
+    if (!ready()) return;
+    window.nodApprove(inputs.map(function (i) { return i.value; })).catch(function (err) {
+      status.textContent = String(err);
+    });
+  }
+
+  inputs.forEach(function (i) { i.addEventListener('input', refresh); });
+  denyBtn.addEventListener('click', deny);
+  // Only a pointer click approves: a keyboard-triggered click (Enter or
+  // Space on the focused button) has detail 0 and is ignored.
+  approveBtn.addEventListener('click', function (e) { if (e.detail > 0) approve(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); deny(); return; }
+    if (e.key === 'Enter') {
+      // Enter alone never approves; on Denegar it keeps its normal click.
+      if (e.ctrlKey) { e.preventDefault(); approve(); }
+      else if (e.target !== denyBtn) { e.preventDefault(); }
+    }
+  });
+
+  denyBtn.focus();
+  refresh();
+})();
+</script>
+</body>
+</html>

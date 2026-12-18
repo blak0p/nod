@@ -84,8 +84,12 @@ func (a Approval) fields() []string {
 	return out
 }
 
-// CollectApproval opens the ONE full-detail approval dialog of a collect
-// request and returns the collected secret values by name and the sudo
+// collectApprovalChain is the system-dialog chain CollectApproval used before
+// the core window (S7): NOT reachable from CollectApproval any more — the
+// window is the only approval (S7, S9) and a window that cannot open refuses.
+// The backends stay until T9 removes the old dialog paths; their tests drive
+// this function directly. It opens the ONE full-detail approval dialog of a
+// collect request and returns the collected secret values by name and the sudo
 // password. Deny, cancel, any dialog failure, an empty value, or a command
 // over the fixed limit means nothing is collected and the caller runs
 // nothing. The returned errors never contain a value.
@@ -121,7 +125,7 @@ func (a Approval) fields() []string {
 //
 // Any other program — the generic contract — keeps the per-value collection
 // it had.
-func CollectApproval(ctx context.Context, ap Approval) (map[string]string, string, error) {
+func collectApprovalChain(ctx context.Context, ap Approval) (map[string]string, string, error) {
 	fields := ap.fields()
 	if len(fields) == 0 {
 		return nil, "", errors.New("approval request has no values to collect")

@@ -73,8 +73,8 @@ func TestRunReportsExitCode(t *testing.T) {
 }
 
 func TestRunInjectsSecretsAsEnvAndRedactsThem(t *testing.T) {
-	skipOnWindows(t, "values are collected through the fake prompt program, a /bin/sh script")
-	setFakePrompt(t, fakePromptOpts{value: "tok-12345"})
+	skipOnWindows(t, "the command is /bin/sh syntax")
+	setFakeWindow(t, fakeWindowOpts{value: "tok-12345"})
 	res := run(t, protocol.Request{
 		Command: `test "$API_TOKEN" = "tok-12345" && echo "using $API_TOKEN"`,
 		Secrets: []string{"API_TOKEN"},
@@ -85,8 +85,8 @@ func TestRunInjectsSecretsAsEnvAndRedactsThem(t *testing.T) {
 }
 
 func TestRunRedactsSecretPrintedByFailingCommand(t *testing.T) {
-	skipOnWindows(t, "values are collected through the fake prompt program, a /bin/sh script")
-	setFakePrompt(t, fakePromptOpts{value: "hunter2-db"})
+	skipOnWindows(t, "the command is /bin/sh syntax")
+	setFakeWindow(t, fakeWindowOpts{value: "hunter2-db"})
 	res := run(t, protocol.Request{
 		Command: `echo "error: bad password $DB_PASS" >&2; exit 1`,
 		Secrets: []string{"DB_PASS"},
@@ -100,8 +100,8 @@ func TestRunRedactsSecretPrintedByFailingCommand(t *testing.T) {
 }
 
 func TestRunDoesNotLeakSecretsToCommandStdin(t *testing.T) {
-	skipOnWindows(t, "cat reads stdin, and the fake prompt program is a /bin/sh script")
-	setFakePrompt(t, fakePromptOpts{value: "value-xyz"})
+	skipOnWindows(t, "cat reads stdin")
+	setFakeWindow(t, fakeWindowOpts{value: "value-xyz"})
 	res := run(t, protocol.Request{Command: "cat", Secrets: []string{"S"}})
 	if !res.OK || res.Output != "" {
 		t.Fatalf("unexpected response: %+v", res)

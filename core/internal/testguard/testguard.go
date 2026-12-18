@@ -9,12 +9,15 @@
 package testguard
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"nod/core/window"
 )
 
 // Programs is every dialog program name the prompt chain can pick.
@@ -51,6 +54,16 @@ else
 fi
 `
 
+// fakeWindow is the opener tests get instead of the real webview: it
+// approves with Password for every masked field and draws nothing.
+func fakeWindow(_ context.Context, p window.Page) (window.Result, error) {
+	values := make([]string, len(p.Fields))
+	for i := range values {
+		values[i] = Password
+	}
+	return window.Result{Approved: true, Values: values}, nil
+}
+
 // Dir is the fake dialog directory of this process, empty before Install.
 var Dir string
 
@@ -67,6 +80,9 @@ func Install() (cleanup func()) {
 		os.Unsetenv(k)
 	}
 	os.Setenv("XDG_SESSION_TYPE", "tty")
+	// The approval window is the webview: tests get a fake opener (the real
+	// one also refuses to run inside a test binary).
+	window.Open = fakeWindow
 	if runtime.GOOS == "windows" {
 		// The dialog is powershell.exe, which the tests never reach: they
 		// skip every path that would (their fake programs are /bin/sh).
