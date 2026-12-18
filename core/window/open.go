@@ -50,6 +50,8 @@ func realOpen(ctx context.Context, p Page) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
+	// Also on paths where open never creates the window (restore is idempotent).
+	defer restore()
 	// go-webview loads the library inside its first New; restore right after
 	// (also on a panic) so the approved command never inherits the loader env.
 	return open(ctx, p, func() nativeWindow {

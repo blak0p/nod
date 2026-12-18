@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 )
 
 // The native webview library (webview/webview built by go-webview) is
@@ -63,12 +64,15 @@ func prepareNativeLibrary() (restore func(), err error) {
 	if err := os.Setenv("WEBVIEW_PATH", dir); err != nil {
 		return nil, err
 	}
+	var once sync.Once
 	return func() {
-		if had {
-			os.Setenv("WEBVIEW_PATH", old)
-		} else {
-			os.Unsetenv("WEBVIEW_PATH")
-		}
+		once.Do(func() {
+			if had {
+				os.Setenv("WEBVIEW_PATH", old)
+			} else {
+				os.Unsetenv("WEBVIEW_PATH")
+			}
+		})
 	}, nil
 }
 

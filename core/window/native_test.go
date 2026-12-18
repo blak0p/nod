@@ -95,6 +95,9 @@ func TestPrepareNativeLibraryRestoresEnvironment(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("WEBVIEW_PATH is only used on Linux and macOS")
 	}
+	if platformLibrary().data == nil {
+		t.Skipf("no embedded webview library for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("WEBVIEW_PATH", "/caller/value")
@@ -125,6 +128,7 @@ func TestPrepareNativeLibraryRestoresEnvironment(t *testing.T) {
 		t.Fatalf("prepareNativeLibrary: %v", err)
 	}
 	restore()
+	restore() // idempotent: a second call must not touch the environment
 	if v, ok := os.LookupEnv("WEBVIEW_PATH"); ok {
 		t.Fatalf("WEBVIEW_PATH left set to %q when the caller had none", v)
 	}
@@ -163,6 +167,6 @@ func TestEmbeddedLibrariesMatchPinnedModule(t *testing.T) {
 		n++
 	}
 	if n != 6 {
-		t.Fatalf("SHA256SUMS lists %d libraries, want 6", n)
+		t.Fatalf("SHA256SUMS lists %d libraries, want 6 (linux, darwin, windows × amd64, arm64); update this test when the platform set changes", n)
 	}
 }
