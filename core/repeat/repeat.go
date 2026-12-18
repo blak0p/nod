@@ -39,7 +39,10 @@ const FileName = "repeat.json"
 const DefaultTTL = 4 * time.Hour
 
 // ConfigDir is the user-owned configuration directory of nod:
-// os.UserConfigDir()/nod (~/.config/nod on Linux).
+// os.UserConfigDir()/nod (~/.config/nod on Linux). os.UserConfigDir reads
+// XDG_CONFIG_HOME/HOME (AppData on Windows) from nod's environment, which the
+// agent's process provides: this keeps the TTL out of a plain variable, it
+// does not defend against a malicious agent (outside the threat model).
 func ConfigDir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {

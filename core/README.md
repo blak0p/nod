@@ -392,8 +392,12 @@ reboot clears it. Entries unused for 4 hours expire; to change it set
 directory: Linux `~/.config/nod/config.json`, macOS
 `~/Library/Application Support/nod/config.json`, Windows
 `%AppData%\nod\config.json`. A missing, malformed or non-positive value falls
-back to 4 hours. `NOD_REPEAT_TTL` has no effect (the environment comes from the
-agent's process, so it cannot stretch the window of "repeated").
+back to 4 hours. `NOD_REPEAT_TTL` has no effect: the TTL is not a plain variable in the
+agent's environment. This is not a guarantee against a hostile agent: the
+config directory itself is found through `XDG_CONFIG_HOME`/`HOME` (`AppData` on
+Windows) and the state directory through the temp dir, all inherited from the
+agent's process. That is within the threat model (accidental leak, not a
+malicious agent), and a repeated call still shows the full window.
 A corrupt file counts as empty. Undeterminable identities are never repeated or
 stored.
 
