@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -478,5 +479,22 @@ func TestApprovalTimeNotRecordedWhenNotApproved(t *testing.T) {
 				t.Fatalf("recorded %v", *got)
 			}
 		})
+	}
+}
+
+// Tests approve through fake windows all the time: the default recorder must
+// never write those fake approvals into the developer's real approvals file.
+func TestDefaultApprovalRecorderWritesNothingInsideTests(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LocalAppData", cache)
+	recordApprovalTime("heavy", 20*time.Millisecond)
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("the default recorder wrote %v inside a test binary", entries)
 	}
 }

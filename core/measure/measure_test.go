@@ -55,7 +55,9 @@ func TestRecordPermissions(t *testing.T) {
 	}
 }
 
-func TestRecordRefusesWritableDir(t *testing.T) {
+// A world-writable existing dir is tightened to 0700 before anything is
+// written (it is the user's own cache directory).
+func TestRecordTightensWritableDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix permissions")
 	}
@@ -66,11 +68,11 @@ func TestRecordRefusesWritableDir(t *testing.T) {
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := Record(dir, t0, "heavy", time.Second); err == nil {
-		t.Fatal("expected refusal")
+	if err := Record(dir, t0, "heavy", time.Second); err != nil {
+		t.Fatalf("Record: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "approvals.jsonl")); err == nil {
-		t.Fatal("file written in an unsafe dir")
+	if info, _ := os.Stat(dir); info.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode = %v, want 0700", info.Mode().Perm())
 	}
 }
 
@@ -175,5 +177,48 @@ func TestDirIsUnderUserCacheDir(t *testing.T) {
 	want, _ := os.UserCacheDir()
 	if got != filepath.Join(want, "nod") {
 		t.Fatalf("Dir = %q", got)
+	}
+}
+
+func TestRecordTightensExistingDirAndRefusesSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "nod")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(dir, time.Now(), "heavy", time.Second); err != nil {
+		t.Fatalf("Record on an existing 0755 dir: %v", err)
+	}
+	info, _ := os.Stat(dir)
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("existing dir mode = %v, want 0700", info.Mode().Perm())
+	}
+
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "nod")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(link, time.Now(), "heavy", time.Second); err == nil {
+		t.Fatal("Record followed a symlinked directory")
+	}
+	if entries, _ := os.ReadDir(target); len(entries) != 0 {
+		t.Fatalf("wrote through the symlink: %v", entries)
+	}
+
+	real := t.TempDir()
+	os.Chmod(real, 0o700)
+	other := filepath.Join(t.TempDir(), "elsewhere")
+	os.WriteFile(other, nil, 0o600)
+	if err := os.Symlink(other, filepath.Join(real, "approvals.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(real, time.Now(), "heavy", time.Second); err == nil {
+		t.Fatal("Record followed a symlinked approvals file")
+	}
+	if b, _ := os.ReadFile(other); len(b) != 0 {
+		t.Fatalf("wrote through the file symlink: %q", b)
 	}
 }

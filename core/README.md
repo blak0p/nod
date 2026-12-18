@@ -22,9 +22,13 @@ seconds, "level": "heavy"|"medium", "ms": milliseconds}`. Nothing else is
 stored (no command, reason, folder, program or secret name or value), the
 file is `0600` in a `0700` directory, it keeps at most the newest 1000 to 2000
 lines, and nothing leaves the machine. It lets you check that a heavy window
-is read (the median time to approve). Denied or closed windows record
-nothing; a failure to write never affects an approval. To delete it, remove
-that file (or the `nod` cache directory).
+is read (the median time to approve). The time runs from the moment the
+window opens until Ejecutar is pressed, so it includes the cooldown (3 s
+heavy, 1 s medium): no value is below it. Denied or closed windows record
+nothing; a failure to write never affects an approval. An existing `nod`
+cache directory is tightened to `0700`; a symlinked directory or file is
+refused. Test binaries never write it. To delete it, remove that file (or the
+`nod` cache directory).
 
 Any other argument prints the usage to stderr and exits with code 2.
 

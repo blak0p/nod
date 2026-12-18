@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"testing"
 	"time"
 
 	"nod/core/identity"
@@ -43,9 +44,14 @@ var openRepeatStore = func() (*repeat.Store, error) {
 }
 
 // recordApprovalTime stores how long the human took to approve (S10). A
-// variable so tests replace it; the default ignores every error: measuring
-// never fails or delays an approval.
+// variable so tests replace it. The default ignores every error, so
+// measuring never fails an approval (it is one small append, synchronous).
+// Inside a test binary it writes nothing: tests approve through fake windows
+// and must never skew the developer's real approvals file.
 var recordApprovalTime = func(level string, d time.Duration) {
+	if testing.Testing() {
+		return
+	}
 	dir, err := measure.Dir()
 	if err != nil {
 		return

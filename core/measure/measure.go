@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 )
@@ -49,15 +50,32 @@ func ensureDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	info, err := os.Stat(dir)
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink; refusing to use it", dir)
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s is writable by others (mode %v); refusing to use it", dir, info.Mode().Perm())
+	// Windows reports every directory as 0777: its access comes from the
+	// inherited ACL of the user's profile, not from these bits.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("%s has mode %v and cannot be made 0700: %v", dir, info.Mode().Perm(), err)
+		}
+	}
+	return nil
+}
+
+// refuseSymlink fails when path exists and is a symlink, so an append or a
+// rewrite never lands in another file.
+func refuseSymlink(path string) error {
+	info, err := os.Lstat(path)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink; refusing to write it", path)
 	}
 	return nil
 }
@@ -72,6 +90,9 @@ func Record(dir string, now time.Time, level string, d time.Duration) error {
 		return err
 	}
 	path := File(dir)
+	if err := refuseSymlink(path); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err

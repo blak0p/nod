@@ -207,7 +207,7 @@ func runStats(stdout, stderr io.Writer) int {
 	sum := measure.Summary(dir, time.Now(), statsWindow)
 	for _, level := range []string{"heavy", "medium"} {
 		st, ok := sum[level]
-		if !ok || st.Count == 0 {
+		if !ok {
 			fmt.Fprintf(stdout, "%s: no approvals in the last 7 days\n", level)
 			continue
 		}
