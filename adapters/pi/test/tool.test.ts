@@ -1,176 +1,173 @@
-// Tool-execute level tests (pi-rpc-mode S11): build the nod_sudo execute
-// (createExecute) and call it with
-// fake contexts. src/tool.ts imports no Pi package, so no dependency is needed.
+// Tool-execute tests: the same path in tui and rpc modes. The adapter never
+// opens an approval UI or collects a value: it sends names/flags to the core,
+// whose own window is the only approval. The core is an injected fake.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createExecute, NO_UI_MESSAGE } from "../src/tool.ts";
-import { DENIED_MESSAGE } from "../src/rpc-approval.ts";
+import { createExecute, NO_UI_MESSAGE, CANCELLED_MESSAGE, ABORTED_MESSAGE } from "../src/tool.ts";
 
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Execute = (...args: any[]) => Promise<unknown>;
-
-function loadTool(kind: "sudo" | "secrets" = "sudo", core?: unknown): Execute {
-  // The TUI path's pi-tui functions are never reached by these tests.
-  const unused = () => { throw new Error("pi-tui function must not be called"); };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return createExecute({ decodeKittyPrintable: unused, isKeyRelease: unused, parseKey: unused, truncateToWidth: unused, visibleWidth: unused, wrapTextWithAnsi: unused } as any, kind, core as any);
-}
-
-function makeCtx(mode: string, hasUI: boolean, answer?: unknown) {
-  const calls: string[] = [];
-  const ui = {
-    select: async () => { calls.push("select"); return answer; },
-    input: async () => { calls.push("input"); return undefined; },
-    custom: async () => { calls.push("custom"); return { approved: false, values: {} }; },
-  };
-  return { ctx: { mode, hasUI, cwd: "/tmp", ui }, calls };
-}
-
-const params = { command: "echo hi" };
-const secretParams = { command: "echo $A", secrets: ["A"] };
-const noUiError = (err: unknown) => {
-  assert.ok(err instanceof Error);
-  assert.equal(err.message, NO_UI_MESSAGE);
-  return true;
-};
-
-for (const [mode, hasUI] of [["print", true], ["json", true], ["rpc", false], ["tui", false]] as const) {
-  test(`nod_sudo execute: mode ${mode} hasUI ${hasUI} refuses and touches no UI`, { timeout: 5000 }, async () => {
-    const execute = loadTool();
-    const { ctx, calls } = makeCtx(mode, hasUI, "Run");
-    await assert.rejects(() => execute("id", params, undefined, undefined, ctx), noUiError);
-    assert.deepEqual(calls, []);
-  });
-}
-
-test("nod_sudo execute: tui mode never calls select (takes the TUI path)", { timeout: 5000 }, async () => {
-  const execute = loadTool();
-  const { ctx, calls } = makeCtx("tui", true, "Run");
-  // A nonexistent core binary makes the TUI path fail deterministically at
-  // findCore, before any modal: nothing real is spawned and nothing hangs.
-  const saved = process.env.NOD_BIN;
-  process.env.NOD_BIN = "/nonexistent/nod-test-binary";
-  try {
-    await assert.rejects(() => execute("id", params, undefined, undefined, ctx));
-  } finally {
-    if (saved === undefined) delete process.env.NOD_BIN;
-    else process.env.NOD_BIN = saved;
-  }
-  assert.ok(!calls.includes("select"));
-  assert.ok(!calls.includes("input"));
-});
-
-// ---- two tools: request building, RPC and UI modes, invalid input (S1, S4, S5)
-
-function fakeCore() {
+function fakeCore(resp: Record<string, unknown> = { version: 2, ok: true, exit_code: 0, output: "hi\n" }, execError?: Error) {
   const requests: any[] = [];
   const log: string[] = [];
   return {
-    requests, log,
+    requests,
+    log,
     core: {
-      findCore: async () => { log.push("findCore"); return { bin: "fake-nod", version: {} }; },
-      runExecRedacted: async (_b: string, req: unknown, secretValues: string[]) => {
-        log.push("exec"); requests.push({ req, secretValues });
-        return { version: 1, ok: true, exit_code: 0, output: "hi\n" };
+      findCore: async () => {
+        log.push("findCore");
+        return { bin: "fake-nod", version: {} };
+      },
+      runExec: async (_b: string, req: unknown, _signal?: AbortSignal) => {
+        log.push("exec");
+        requests.push(req);
+        if (execError) throw execError;
+        return resp as any;
       },
     },
   };
 }
 
-function uiCtx(result: unknown) {
+function makeCtx(mode: string, hasUI: boolean, cwd = "/w") {
   const calls: string[] = [];
-  const ui = {
-    select: async () => { calls.push("select"); return "Run"; },
-    input: async () => { calls.push("input"); return undefined; },
-    confirm: async () => { calls.push("confirm"); return true; },
-    custom: async () => { calls.push("custom"); return result; },
-  };
-  return { ctx: { mode: "tui", hasUI: true, cwd: "/w", ui }, calls };
+  const ui = new Proxy({}, { get: (_t, name) => async () => { calls.push(String(name)); return undefined; } });
+  return { ctx: { mode, hasUI, cwd, ui }, calls };
 }
 
-test("nod_sudo rpc: sends collect_sudo_password, no prompt through Pi's ui", async () => {
-  const { core, requests, log } = fakeCore();
-  const { ctx, calls } = makeCtx("rpc", true);
-  const text = await loadTool("sudo", core)("id", { command: "apt update", timeout_seconds: 9 }, undefined, undefined, ctx);
-  assert.deepEqual(requests[0].req, { version: 1, command: "apt update", cwd: "/tmp", collect_sudo_password: true, timeout_seconds: 9 });
-  assert.deepEqual(calls, []);
-  assert.deepEqual(log, ["findCore", "exec"]);
-  assert.match((text as any).content[0].text, /^ok \(exit 0\)/);
-});
+const R = { reason: "to test it" };
+const sudoParams = { command: "apt update", ...R };
+const secretParams = { command: "echo $A", secrets: ["A"], ...R };
 
-test("nod_secrets rpc: sends collect_secrets with names only, no prompt through Pi's ui", async () => {
+for (const [mode, hasUI] of [["print", true], ["json", true], ["rpc", false], ["tui", false]] as const) {
+  test(`mode ${mode} hasUI ${hasUI} refuses and touches nothing`, async () => {
+    const { core, log } = fakeCore();
+    const { ctx, calls } = makeCtx(mode, hasUI);
+    await assert.rejects(() => createExecute("sudo", core)("id", sudoParams, undefined, undefined, ctx), (e: any) => e.message === NO_UI_MESSAGE);
+    assert.deepEqual(log, []);
+    assert.deepEqual(calls, []);
+  });
+}
+
+// The core decodes timeout_seconds as an integer: a fraction is floored like
+// Codex does, never sent as 1.5 (which the core refuses as invalid_request).
+test("a fractional timeout_seconds is floored before it reaches the core", async () => {
   const { core, requests } = fakeCore();
-  const { ctx, calls } = makeCtx("rpc", true);
-  await loadTool("secrets", core)("id", secretParams, undefined, undefined, ctx);
-  assert.deepEqual(requests[0].req, { version: 1, command: "echo $A", cwd: "/tmp", collect_secrets: ["A"] });
-  assert.deepEqual(calls, []);
+  const { ctx } = makeCtx("tui", true);
+  await createExecute("sudo", core)("id", { ...sudoParams, timeout_seconds: 1.5 }, undefined, undefined, ctx);
+  assert.equal(requests[0].timeout_seconds, 1);
 });
 
-test("nod_sudo ui: the modal is the only approval; sends sudo_password", async () => {
+for (const mode of ["tui", "rpc"]) {
+  test(`nod_sudo ${mode}: sends the v2 request with sudo, no Pi ui call`, async () => {
+    const { core, requests, log } = fakeCore();
+    const { ctx, calls } = makeCtx(mode, true);
+    const out = await createExecute("sudo", core)("id", { ...sudoParams, timeout_seconds: 9 }, undefined, undefined, ctx);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].version, 2);
+    assert.equal(requests[0].adapter.name, "pi");
+    assert.equal(typeof requests[0].adapter.version, "string");
+    assert.equal(requests[0].reason, "to test it");
+    assert.equal(requests[0].command, "apt update");
+    assert.equal(requests[0].cwd, "/w");
+    assert.equal(requests[0].sudo, true);
+    assert.equal(requests[0].timeout_seconds, 9);
+    assert.ok(!("secrets" in requests[0]));
+    assert.deepEqual(calls, []);
+    assert.deepEqual(log, ["findCore", "exec"]);
+    assert.equal(out.content[0].text, "ok (exit 0)\nhi");
+  });
+
+  test(`nod_secrets ${mode}: sends secret NAMES only, no Pi ui call`, async () => {
+    const { core, requests } = fakeCore();
+    const { ctx, calls } = makeCtx(mode, true);
+    await createExecute("secrets", core)("id", secretParams, undefined, undefined, ctx);
+    assert.deepEqual(Object.keys(requests[0]).sort(), ["adapter", "command", "cwd", "reason", "secrets", "version"]);
+    assert.deepEqual(requests[0].secrets, ["A"]);
+    assert.deepEqual(calls, []);
+  });
+}
+
+test("a relative ctx.cwd is sent absolute", async () => {
   const { core, requests } = fakeCore();
-  const { ctx, calls } = uiCtx({ approved: true, values: {}, sudoPassword: "pw" });
-  await loadTool("sudo", core)("id", params, undefined, undefined, ctx);
-  assert.deepEqual(calls, ["custom"]);
-  assert.deepEqual(requests[0].req, { version: 1, command: "echo hi", cwd: "/w", sudo_password: "pw" });
-  assert.deepEqual(requests[0].secretValues, ["pw"]);
+  const { ctx } = makeCtx("rpc", true, "rel/dir");
+  await createExecute("sudo", core)("id", sudoParams, undefined, undefined, ctx);
+  assert.ok(requests[0].cwd.startsWith("/"));
+  assert.ok(requests[0].cwd.endsWith("/rel/dir"));
 });
 
-test("nod_secrets ui: the modal is the only approval; sends secrets values", async () => {
-  const { core, requests } = fakeCore();
-  const { ctx, calls } = uiCtx({ approved: true, values: { A: "v1" } });
-  await loadTool("secrets", core)("id", secretParams, undefined, undefined, ctx);
-  assert.deepEqual(calls, ["custom"]);
-  assert.deepEqual(requests[0].req, { version: 1, command: "echo $A", cwd: "/w", secrets: { A: "v1" } });
-});
-
-test("ui: Deny in the modal runs nothing", async () => {
-  const { core, log } = fakeCore();
-  const { ctx } = uiCtx({ approved: false, values: {} });
-  await assert.rejects(() => loadTool("secrets", core)("id", secretParams, undefined, undefined, ctx), (e: any) => e.message === DENIED_MESSAGE);
-  assert.ok(!log.includes("exec"));
-});
-
-const invalid: [string, "sudo" | "secrets", unknown][] = [
-  ["sudo without command", "sudo", {}],
-  ["sudo with empty command", "sudo", { command: "" }],
-  ["sudo with non-string command", "sudo", { command: 5 }],
-  ["sudo with bad timeout", "sudo", { command: "x", timeout_seconds: -1 }],
-  ["secrets without secrets", "secrets", { command: "x" }],
-  ["secrets with empty list", "secrets", { command: "x", secrets: [] }],
-  ["secrets with non-string name", "secrets", { command: "x", secrets: [1] }],
-  ["secrets with empty name", "secrets", { command: "x", secrets: [""] }],
-  ["secrets without command", "secrets", { secrets: ["A"] }],
+const invalid: [string, "sudo" | "secrets", unknown, RegExp][] = [
+  ["no command", "sudo", { ...R }, /^Error: invalid input: command/],
+  ["empty command", "sudo", { command: "", ...R }, /^Error: invalid input: command/],
+  ["bad timeout", "sudo", { command: "x", ...R, timeout_seconds: 0 }, /^Error: invalid input: timeout_seconds/],
+  ["no reason (sudo)", "sudo", { command: "x" }, /^Error: invalid input: reason is required/],
+  ["no reason (secrets)", "secrets", { command: "x", secrets: ["A"] }, /^Error: invalid input: reason is required/],
+  ["empty reason", "sudo", { command: "x", reason: "" }, /^Error: invalid input: reason is required/],
+  ["multi-line reason", "sudo", { command: "x", reason: "a\nb" }, /^Error: invalid input: reason must be one line/],
+  ["control character in reason", "sudo", { command: "x", reason: "a\x07b" }, /control characters/],
+  ["201-character reason", "sudo", { command: "x", reason: "a".repeat(201) }, /^Error: invalid input: reason is over 200/],
+  ["names missing", "secrets", { command: "x", ...R }, /^Error: invalid input: secrets/],
+  ["names empty list", "secrets", { command: "x", secrets: [], ...R }, /^Error: invalid input: secrets/],
+  ["name empty", "secrets", { command: "x", secrets: [""], ...R }, /^Error: invalid input: each secret/],
+  ["name hostile", "secrets", { command: "x", secrets: ["X\nY"], ...R }, /invalid secret name/],
+  ["name reserved", "secrets", { command: "x", secrets: ["NOD_X"], ...R }, /NOD_ secret prefix/],
+  ["control char in command", "sudo", { command: "echo\x1b", ...R }, /ESC \(U\+001B\)/],
+  ["invisible char in command", "sudo", { command: "echo​ hi", ...R }, /invisible\/format character/],
+  ["padded command", "sudo", { command: "echo hi\n#\n#\n#\n#\n", ...R }, /blank or comment-only lines/],
 ];
 for (const mode of ["tui", "rpc"]) {
-  for (const [name, kind, p] of invalid) {
-    test(`invalid input (${mode}): ${name} is rejected, nothing spawned, no UI`, async () => {
+  for (const [name, kind, p, re] of invalid) {
+    test(`invalid input (${mode}): ${name} is rejected before any core call`, async () => {
       const { core, log } = fakeCore();
       const { ctx, calls } = makeCtx(mode, true);
-      await assert.rejects(() => loadTool(kind, core)("id", p, undefined, undefined, ctx), /^Error: invalid input: /);
+      await assert.rejects(() => createExecute(kind, core)("id", p, undefined, undefined, ctx), re);
       assert.deepEqual(log, []);
       assert.deepEqual(calls, []);
     });
   }
 }
 
-// T8 follow-up: the README promises unsafe-char / unsafe-layout / secret-name
-// screening before anything spawns in EVERY mode; the TUI path must run the
-// same checks (same error messages as handleRpc) before the core probe and the
-// modal, so such a command never reaches nod's window.
-for (const [name, kind, p, re] of [
-  ["terminal control characters", "sudo", { command: "echo hi\x1b" }, /ESC \(U\+001B\)/],
-  ["invisible/bidi Unicode", "sudo", { command: "echo\u200B hi" }, /invisible\/format character/],
-  ["unsafe layout (padding)", "sudo", { command: "echo hi\n#\n#\n#\n#\n" }, /blank or comment-only lines/],
-  ["invalid secret name", "secrets", { command: "echo $A", secrets: ["NOD_TOKEN"] }, /NOD_ secret prefix is reserved/],
-  ["secret name with hostile characters", "secrets", { command: "echo $A", secrets: ["X\nY"] }, /invalid secret name/],
-] as [string, "sudo" | "secrets", unknown, RegExp][]) {
-  test(`tui: ${name} are rejected before the core probe and the modal`, async () => {
-    const { core, log } = fakeCore();
-    const { ctx, calls } = makeCtx("tui", true);
-    await assert.rejects(() => loadTool(kind, core)("id", p, undefined, undefined, ctx), re);
-    assert.deepEqual(log, [], "no core probe and no spawn");
-    assert.deepEqual(calls, [], "the modal never opens");
-  });
-}
+test("core problems become tool errors: denied, missing_reason, window_unavailable, version_mismatch, timeout", async () => {
+  const cases: [Record<string, unknown>, RegExp][] = [
+    [{ version: 2, ok: false, exit_code: -1, error_code: "denied", error: "denied" }, /^denied: the user denied the command in nod's window; nothing ran\./],
+    [{ version: 2, ok: false, exit_code: -1, error_code: "missing_reason", error: "bad reason" }, /^refused, nothing ran: bad reason\./],
+    [{ version: 2, ok: false, exit_code: -1, error_code: "window_unavailable", error: "no window" }, /^nod's approval window could not open, nothing ran: no window/],
+    [{ version: 2, ok: false, exit_code: -1, error_code: "version_mismatch", error: "the core is older, run `nod update`" }, /^protocol mismatch: the core is older/],
+    [{ version: 2, ok: false, exit_code: 124, output: "part\n", error_code: "timeout", error: "timed out" }, /^timeout: timed out \(exit 124\)\npart$/],
+    [{ version: 1, ok: false, exit_code: -1, error: "x" }, /^protocol mismatch: .*Update the core with `nod update`/],
+  ];
+  for (const [resp, re] of cases) {
+    const { core } = fakeCore(resp);
+    const { ctx } = makeCtx("tui", true);
+    await assert.rejects(() => createExecute("secrets", core)("id", secretParams, undefined, undefined, ctx), (e: any) => re.test(e.message));
+  }
+});
+
+test("a failing command is a normal result, not a problem", async () => {
+  const { core } = fakeCore({ version: 2, ok: false, exit_code: 3, output: "boom\n" });
+  const { ctx } = makeCtx("tui", true);
+  const out = await createExecute("sudo", core)("id", sudoParams, undefined, undefined, ctx);
+  assert.equal(out.content[0].text, "failed (exit 3)\nboom");
+});
+
+test("an already-aborted signal runs nothing", async () => {
+  const ac = new AbortController();
+  ac.abort();
+  const { core, log } = fakeCore();
+  const { ctx } = makeCtx("rpc", true);
+  await assert.rejects(() => createExecute("sudo", core)("id", sudoParams, ac.signal, undefined, ctx), (e: any) => e.message === ABORTED_MESSAGE);
+  assert.deepEqual(log, []);
+});
+
+test("an abort while the core runs reports the cancellation", async () => {
+  const ac = new AbortController();
+  const { core } = fakeCore(undefined, new Error("nod core run aborted"));
+  const orig = core.runExec;
+  core.runExec = async (b: string, r: unknown) => { ac.abort(); return orig(b, r); };
+  const { ctx } = makeCtx("tui", true);
+  await assert.rejects(() => createExecute("sudo", core)("id", sudoParams, ac.signal, undefined, ctx), (e: any) => e.message === CANCELLED_MESSAGE);
+});
+
+test("core failures pass through unchanged", async () => {
+  const { core } = fakeCore(undefined, new Error("nod core exec produced no response (exit 1)"));
+  const { ctx } = makeCtx("tui", true);
+  await assert.rejects(() => createExecute("sudo", core)("id", sudoParams, undefined, undefined, ctx), /no response \(exit 1\)/);
+});

@@ -5,32 +5,22 @@ package prompt
 import (
 	"context"
 	"errors"
-	"os"
-	"os/user"
-	"path/filepath"
 	"time"
 
+	"os"
+
 	"golang.org/x/sys/windows"
+	"nod/core/internal/userdir"
 )
 
-// windowLockDir returns the per-user lock directory under the OS temp dir:
-// <tmp>/nod-<user>, created with user-only permissions, so the lock is
-// private to the user. Windows has no uid; the account name is the per-user
-// key (os/user, else the USERNAME environment variable, else "currentuser").
+// windowLockDir returns the per-user lock directory under the OS temp dir
+// (<tmp>\nod-<SID>, user-only DACL, owner and reparse-point checked).
 func windowLockDir() (string, error) {
-	who := "currentuser"
-	if u, err := user.Current(); err == nil && u.Username != "" {
-		who = u.Username
-	} else if env := os.Getenv("USERNAME"); env != "" {
-		who = env
-	}
-	dir := filepath.Join(os.TempDir(), "nod-"+who)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := userdir.Path()
+	if err != nil {
 		return "", err
 	}
-	// MkdirAll leaves an existing directory's permissions untouched: enforce
-	// them, so a directory created with wider permissions is tightened.
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := userdir.Prepare(dir); err != nil {
 		return "", err
 	}
 	return dir, nil
