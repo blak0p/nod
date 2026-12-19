@@ -12,7 +12,7 @@ process; a request never carries a value.
 | `nod version` | Prints `{"nod":"0.1.0","protocol":2}` |
 | `nod exec` | Reads one JSON request on stdin, runs it, prints one JSON response |
 | `nod setup` | Detects installed agents and configures the nod adapter for the chosen ones (`--agents a,b`, `--all-detected`, `--dry-run`; see the top-level README). Exit 0 success, 1 an agent failed, 2 usage error |
-| `nod update` | Replaces the binary with the latest release (`--check` only reports, `--version X.Y.Z` picks one), then re-pins the installed adapters (see [nod update](#nod-update)) |
+| `nod update` | Replaces the binary with the latest release (`--check` only reports, `--version X.Y.Z` picks one), then re-pins the installed adapters — also when the binary is already the latest (see [nod update](#nod-update)) |
 | `nod stats` | Prints, for the last 7 days, the number of approvals and the median time the human took to approve, one line per level (`heavy`, then `medium`), and the path of the data file. Exit 0, or 1 if the cache directory cannot be found |
 
 ### Local approval-time measurement
@@ -37,8 +37,12 @@ Any other argument prints the usage to stderr and exits with code 2.
 
 `nod update` (`core/update/update.go`) downloads the release binary, checks its
 SHA-256 against `checksums.txt`, replaces the running binary, and then runs
-`nod setup --upgrade` (`update.go:219`). That re-pins the adapters; it does not
-update only the core. `setup --upgrade` (`core/setup/upgrade.go:16`) works
+`nod setup --upgrade` (`update.go:238`). That re-pins the adapters; it does not
+update only the core. When the binary is already the latest, `nod update` still
+runs `nod setup --upgrade` (`update.go:173`), without downloading, so adapters
+pinned to an older version are re-pinned to the core's version; `setup
+--upgrade` reports per agent whether it changed or was already configured.
+`--check` only reports and never re-pins. `setup --upgrade` (`core/setup/upgrade.go:16`) works
 per agent, only where nod is already set up, never adding it to a new agent,
 and always to the core's own version (`cmd/nod/main.go:50`):
 
@@ -51,9 +55,8 @@ and always to the core's own version (`cmd/nod/main.go:50`):
 | Antigravity | re-renders the plugin in `~/.gemini/config/plugins/nod` |
 
 The adapter packages must already be published at the core's version. Known
-gaps: if the binary is already the latest, `nod update` stops there and
-re-pins nothing (run `nod setup --upgrade`); if the re-pin fails, the binary
-is already replaced and the error says to run `nod setup --upgrade`.
+gap: if the re-pin fails, the error says to run `nod setup --upgrade` to retry;
+after a replacement the binary is already the new version.
 
 ## Protocol v2
 

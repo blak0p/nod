@@ -44,6 +44,10 @@ type Config struct {
 	Stdout  io.Writer
 	Stderr  io.Writer
 	Client  *http.Client // default: 60s timeout
+	// SetupUpgrade, when set, runs the adapter re-pin (`setup --upgrade`)
+	// instead of executing "<Exe> setup --upgrade". Tests use it to observe
+	// the re-pin without executing a real binary.
+	SetupUpgrade func(stdin io.Reader, stdout, stderr io.Writer) error
 }
 
 var semverRe = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)$`)
@@ -159,6 +163,21 @@ func Run(args []string, cfg Config) int {
 	}
 	if !needed {
 		fmt.Fprintf(cfg.Stdout, "nod is up to date (%s)\n", cfg.Current)
+		if check {
+			return 0
+		}
+		// The core is current, but an installed adapter may still be pinned
+		// to an older version: re-pin through each agent's own channel,
+		// exactly as after replacing the binary. setup --upgrade reports
+		// per agent what changed (or that it is already configured).
+		if err := runSetupUpgrade(cfg); err != nil {
+			hint := fmt.Sprintf("the core is already %s but re-pinning the agents failed; run `nod setup --upgrade` to retry", cfg.Current)
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				return fail(ee.ExitCode(), "%s", hint)
+			}
+			return fail(1, "running setup --upgrade: %v\nnod update: %s", err, hint)
+		}
 		return 0
 	}
 	if check {
@@ -216,9 +235,7 @@ func Run(args []string, cfg Config) int {
 	}
 	fmt.Fprintf(cfg.Stdout, "nod updated: %s -> %s\n", cfg.Current, target)
 
-	cmd := exec.Command(cfg.Exe, "setup", "--upgrade")
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = cfg.Stdin, cfg.Stdout, cfg.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := runSetupUpgrade(cfg); err != nil {
 		// The core is already replaced and a re-run of `nod update` would say
 		// it is up to date, so tell the user how to finish the re-pin.
 		hint := "the core is now " + target + " but re-pinning the agents failed; run `nod setup --upgrade` to retry"
@@ -229,6 +246,19 @@ func Run(args []string, cfg Config) int {
 		return fail(1, "running setup --upgrade: %v\nnod update: %s", err, hint)
 	}
 	return 0
+}
+
+// runSetupUpgrade re-pins the installed adapters through each agent's own
+// channel by running `setup --upgrade` in the (possibly just replaced) binary,
+// so the fresh binary's setup logic is what runs. Config.SetupUpgrade, when
+// set, replaces that execution (tests).
+func runSetupUpgrade(cfg Config) error {
+	if cfg.SetupUpgrade != nil {
+		return cfg.SetupUpgrade(cfg.Stdin, cfg.Stdout, cfg.Stderr)
+	}
+	cmd := exec.Command(cfg.Exe, "setup", "--upgrade")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = cfg.Stdin, cfg.Stdout, cfg.Stderr
+	return cmd.Run()
 }
 
 // replace moves src over dst. On Windows a running exe cannot be overwritten,

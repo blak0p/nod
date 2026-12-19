@@ -132,7 +132,10 @@ nod update --check    # only say whether a newer release exists
 
 After replacing the binary, `nod update` runs `nod setup --upgrade`, which
 re-pins nod to the new version in each agent where it is already set up,
-through that agent's own command. It never adds nod to a new agent. Details:
+through that agent's own command. If the binary is already the latest, it
+still runs `nod setup --upgrade` (no download), so adapters pinned to an
+older version are re-pinned to the core's version. It never adds nod to a
+new agent. `--check` only reports and never re-pins. Details:
 [core/README.md](core/README.md#nod-update).
 
 nod also prints a one-line notice on stderr after `nod setup` and on the usage
