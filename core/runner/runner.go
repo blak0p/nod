@@ -38,7 +38,7 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 	// values are everything that must never reach the agent: they arrive as
 	// the core collects them through the dialog. fail reads it at call time,
 	// so later failures redact collected values too.
-	var values []string
+	var values []redact.Secret
 	fail := func(code, msg string, out string, truncated bool) protocol.Response {
 		return protocol.Response{
 			Version:   protocol.Version,
@@ -80,11 +80,11 @@ func Run(ctx context.Context, req protocol.Request) protocol.Response {
 
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
-	for _, value := range collected {
-		values = append(values, value)
+	for name, value := range collected {
+		values = append(values, redact.Secret{Name: name, Value: value})
 	}
 	if sudoPassword != "" {
-		values = append(values, sudoPassword)
+		values = append(values, redact.Secret{Name: "sudo", Value: sudoPassword})
 	}
 
 	env := os.Environ()
@@ -230,7 +230,13 @@ func collectRequested(ctx context.Context, req protocol.Request, adapter osadapt
 }
 
 // finish redacts the captured output, then keeps at most MaxOutputBytes of it.
-func finish(captured string, dropped bool, secrets []string) (string, bool) {
+// Redaction runs before the cut, so the cut never splits a secret that is
+// still whole; when the capture already lost its head, a partial secret left
+// at the start is removed first.
+func finish(captured string, dropped bool, secrets []redact.Secret) (string, bool) {
+	if dropped {
+		captured = redact.StripCutHead(captured, secrets)
+	}
 	s := redact.Redact(captured, secrets)
 	if len(s) > MaxOutputBytes {
 		return s[len(s)-MaxOutputBytes:], true

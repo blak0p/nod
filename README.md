@@ -7,7 +7,7 @@ root to install a package, or an API token to call a service. Giving the agent
 your password or your token is risky. nod is the middle step: the agent asks,
 a native window shows you the exact command, you type the secret there and
 press **Run** or **Deny**. The agent gets back only the command's output, with
-every secret replaced by `[REDACTED]`.
+every secret replaced by a marker such as `[REDACTED:GITHUB_TOKEN]`.
 
 ## How it works
 
@@ -20,7 +20,7 @@ sequenceDiagram
     N->>Y: window: exact command, Run or Deny, masked field
     Y->>N: Run + the secret value
     N->>N: runs the command
-    N->>A: exit code + output (secrets shown as [REDACTED])
+    N->>A: exit code + output (secrets shown as [REDACTED:NAME])
 ```
 
 The agent only ever sends the command and the secret *names*. The values go

@@ -141,7 +141,7 @@ func TestCLI(t *testing.T) {
 		if err := json.Unmarshal(out, &res); err != nil {
 			t.Fatalf("bad json %q: %v", out, err)
 		}
-		if !res.OK || lines(res.Output) != "[REDACTED]\n" || strings.Contains(string(out), "abc-999") {
+		if !res.OK || lines(res.Output) != "[REDACTED:TOKEN]\n" || strings.Contains(string(out), "abc-999") {
 			t.Fatalf("unexpected: %s", out)
 		}
 	})
@@ -325,7 +325,7 @@ exit 1
 			t.Fatalf("right password: %+v", ok)
 		}
 		bad := runSudo("wrong-pass")
-		if bad.Output != "Sorry, try again. got [REDACTED]\nnod askpass: password already used or unavailable\nsudo: no password was provided\n" {
+		if bad.Output != "Sorry, try again. got [REDACTED:sudo]\nnod askpass: password already used or unavailable\nsudo: no password was provided\n" {
 			t.Fatalf("wrong password: %+v", bad)
 		}
 		calls, _ := os.ReadFile(log)
@@ -377,7 +377,7 @@ exit 1
 		if err := json.Unmarshal(out, &res); err != nil {
 			t.Fatalf("bad json %q: %v", out, err)
 		}
-		if !res.OK || res.Output != "[REDACTED]\n" || strings.Contains(string(out), "collected-cli-tok") {
+		if !res.OK || res.Output != "[REDACTED:TOKEN]\n" || strings.Contains(string(out), "collected-cli-tok") {
 			t.Fatalf("unexpected: %s", out)
 		}
 		argv, err := os.ReadFile(log)

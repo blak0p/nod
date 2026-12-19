@@ -23,10 +23,10 @@ Protocol v2 replaces v1 with no compatibility. Design decisions were taken in th
 
 Route: inline unless a delegation trigger fires. One commit per task on branch `feat/v0.2`. T1 and T2 ship in the same release (no protocol compatibility).
 
-- T1 [S1,S2,S3] core: protocol v2 types and validation, version-first decode, reason rules, error codes, window lock — pending (Risk item 3: protocol contract)
-- T2 [S1,S2,S9] adapters (Codex/Antigravity MCP, OpenCode, Claude Code, Pi) speak v2: `reason` argument, names only, adapter name/version, mismatch messages; Pi drops its value-collecting modal and uses the core dialogs — pending (Risk item 3)
-- T3 [S4] core/redact: base64, URL and JSON variants, `[REDACTED:NAME]`, redact before truncation — pending (Risk item 6 if coverage is thin)
-- T4 [S5] core: sameness identity with `mvdan.cc/sh` (unwrapping, program set, git root, give-up cases) — pending
+- T1 [S1,S2,S3] core: protocol v2 types and validation, version-first decode, reason rules, error codes, window lock — done: 4bb2736, bd13d05 (Windows LockFileEx), and the lock-failure fail-closed commit (Risk item 3: protocol contract)
+- T2 [S1,S2,S9] adapters (Codex/Antigravity MCP, OpenCode, Claude Code, Pi) speak v2: `reason` argument, names only, adapter name/version, mismatch messages; Pi drops its value-collecting modal and uses the core dialogs — in progress, one local-model worker at a time: T2a Codex+Antigravity+OpenCode, T2b Claude Code, T2c Pi (Risk item 3)
+- T3 [S4] core/redact: base64, URL and JSON variants, `[REDACTED:NAME]`, redact before truncation — done (see commit `feat(core): redact encoded secrets`; S4 covered by redact and runner tests) (Risk item 6 if coverage is thin)
+- T4 [S5] core: sameness identity with `mvdan.cc/sh` (unwrapping, program set, git root, give-up cases) — done (commit `feat(core): add request identity`; package only, wired in T8) (Risk item 5: new dependency mvdan.cc/sh/v3 v3.15.0, pure Go, cross-compile checked)
 - T5 [S6,S12] core: repeat state file (hashes only, user-only permissions, temp dir, per-field hashes, 4 h expiry) — pending (Risk item 2)
 - T6 [S7,S12] core window: webview integration, embedded page, fail-closed runtime check, pinned native library, signal/shutdown checks — pending (Risk items 2 and 5)
 - T7 [S7] visual design pass of the window (gentle-design) — blocked: the user takes it when the window work starts
@@ -109,4 +109,5 @@ Route: inline unless a delegation trigger fires. One commit per task on branch `
 - L6 (decision, GUI library): spikes on Hyprland — `modernc.org/tk9.0` works without cgo but is X11/XWayland only, ugly by default and ~32 MB; system webview through `abemedia/go-webview` floats, ~4 MB, native Wayland through GTK. User: «si lo veo bien y tiene menos dependencias me gusta mas». Gio/Fyne rejected (cgo, glibc coupling, per-OS builds).
 - L7 (decision, redaction): «[REDACTED:NOMBRE]», «8 bytes o más».
 - L9 (user): «el fichero de estado en tmp asi si se reinicia se va y no ocupa estapcio».
+- L10 (evidence, slice): after 9961f80 the branch holds ~2051 authored lines in 4 commits (core v2, T1). Slice boundary: core T1 ends at 9961f80; the adapters (T2) start the next slice. Delivery shape (stacked PRs) is chosen when publishing.
 - L8 (decision, window format): «Ctrl+Enter o clic», «Scroll obligatorio», cooldown restarts on focus («Sí»). Visual design deferred: «lo de el diseño cuando lleguemos a eso».
