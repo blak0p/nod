@@ -98,6 +98,16 @@ func safeCreate(create func() nativeWindow) (w nativeWindow, err error) {
 	return w, nil
 }
 
+// endLoop stops the UI loop after the binding has returned. go-webview
+// resolves the page's promise from a goroutine once the bound function
+// returns; terminating inside the binding lets Run return and Destroy run
+// first, and the late resolve then hits a dead view (GTK CRITICAL
+// "WEBKIT_IS_WEB_VIEW" on stderr). Two hops through the UI loop queue the
+// terminate behind the resolve.
+func endLoop(w nativeWindow) {
+	w.Dispatch(func() { w.Dispatch(w.Terminate) })
+}
+
 // open runs one window: render, create, bind, run, destroy. Shutdown order:
 // the cancel watcher is stopped and joined BEFORE Destroy, so no Dispatch or
 // Terminate can reach a destroyed window; Destroy runs before Open returns,
@@ -118,24 +128,26 @@ func open(ctx context.Context, p Page, create func() nativeWindow) (Result, erro
 
 	d := newDecision(len(p.Fields))
 	// The approval travels only through this binding (never the URL or the
-	// HTML). The error returned to the page never contains a value.
-	if err := w.Bind("nodApprove", func(values []string) error {
+	// HTML). The result returned to the page never contains a value. No bound
+	// function may return error: go-webview panics converting a nil error, so
+	// the page gets "" on success and the message on failure.
+	if err := w.Bind("nodApprove", func(values []string) string {
 		if err := d.approve(values); err != nil {
-			return err
+			return err.Error()
 		}
-		w.Terminate()
-		return nil
+		endLoop(w)
+		return ""
 	}); err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	if err := w.Bind("nodDeny", func() {
 		d.deny()
-		w.Terminate()
+		endLoop(w)
 	}); err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	w.SetTitle(windowTitle)
-	w.SetSize(760, 720, webview.HintNone)
+	w.SetSize(760, 720, webview.HintFixed) // fixed size: tiling WMs (Hyprland) float it like a dialog
 	w.SetHtml(html)
 
 	stop := make(chan struct{})

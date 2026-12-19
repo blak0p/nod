@@ -3,6 +3,7 @@ package window
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,9 @@ type fakeNative struct {
 	once      sync.Once
 	events    []string
 	onRun     func(f *fakeNative)
+	// queue holds Dispatch calls instead of running them (a test flushes).
+	queue    []func()
+	deferred bool
 }
 
 func newFakeNative() *fakeNative {
@@ -40,8 +44,35 @@ func (f *fakeNative) Run() {
 	<-f.terminate
 	f.log("run-returned")
 }
-func (f *fakeNative) Terminate()                     { f.once.Do(func() { close(f.terminate) }) }
-func (f *fakeNative) Dispatch(g func())              { go g() }
+func (f *fakeNative) Terminate() { f.once.Do(func() { close(f.terminate) }) }
+func (f *fakeNative) Dispatch(g func()) {
+	f.mu.Lock()
+	if f.deferred {
+		f.queue = append(f.queue, g)
+		f.mu.Unlock()
+		return
+	}
+	f.mu.Unlock()
+	go g()
+}
+
+// flush runs queued dispatches in order, like one UI loop iteration each,
+// including ones queued meanwhile; it returns how many ran.
+func (f *fakeNative) flush() int {
+	n := 0
+	for {
+		f.mu.Lock()
+		if len(f.queue) == 0 {
+			f.mu.Unlock()
+			return n
+		}
+		g := f.queue[0]
+		f.queue = f.queue[1:]
+		f.mu.Unlock()
+		g()
+		n++
+	}
+}
 func (f *fakeNative) Destroy()                       { f.log("destroy") }
 func (f *fakeNative) Window() unsafe.Pointer         { return nil }
 func (f *fakeNative) SetTitle(string)                {}
@@ -56,16 +87,16 @@ func (f *fakeNative) Bind(name string, fn any) error {
 }
 func (f *fakeNative) Unbind(string) error { return nil }
 
-func (f *fakeNative) approve(values []string) error {
-	return f.bound["nodApprove"].(func([]string) error)(values)
+func (f *fakeNative) approve(values []string) string {
+	return f.bound["nodApprove"].(func([]string) string)(values)
 }
 func (f *fakeNative) deny() { f.bound["nodDeny"].(func())() }
 
 func TestOpenApprovalThroughBinding(t *testing.T) {
 	f := newFakeNative()
 	f.onRun = func(f *fakeNative) {
-		if err := f.approve([]string{"s3cret-value"}); err != nil {
-			t.Error(err)
+		if msg := f.approve([]string{"s3cret-value"}); msg != "" {
+			t.Error(msg)
 		}
 	}
 	res, err := open(context.Background(), samplePage(), func() nativeWindow { return f })
@@ -86,7 +117,7 @@ func TestOpenApprovalThroughBinding(t *testing.T) {
 func TestOpenRejectedApprovalLeavesWindowOpen(t *testing.T) {
 	f := newFakeNative()
 	f.onRun = func(f *fakeNative) {
-		if err := f.approve([]string{""}); err == nil {
+		if msg := f.approve([]string{""}); msg == "" {
 			t.Error("empty value accepted")
 		}
 		select {
@@ -135,5 +166,88 @@ func TestOpenNilWindowIsUnavailable(t *testing.T) {
 	_, err := open(context.Background(), samplePage(), func() nativeWindow { return nil })
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// go-webview panics (nil interface conversion) when a bound function returns
+// error and the value is nil, so no bound function may return error.
+func TestBoundFunctionsReturnNoError(t *testing.T) {
+	f := newFakeNative()
+	f.onRun = func(f *fakeNative) { f.deny() }
+	if _, err := open(context.Background(), samplePage(), func() nativeWindow { return f }); err != nil {
+		t.Fatal(err)
+	}
+	errType := reflect.TypeOf((*error)(nil)).Elem()
+	if len(f.bound) == 0 {
+		t.Fatal("nothing was bound")
+	}
+	for name, fn := range f.bound {
+		ft := reflect.TypeOf(fn)
+		for i := 0; i < ft.NumOut(); i++ {
+			if ft.Out(i).Implements(errType) {
+				t.Errorf("%s returns %v: go-webview panics on a nil error", name, ft.Out(i))
+			}
+		}
+	}
+}
+
+func TestApproveFailureMessageReachesPage(t *testing.T) {
+	f := newFakeNative()
+	var msg string
+	f.onRun = func(f *fakeNative) {
+		msg = f.approve([]string{""})
+		f.deny()
+	}
+	if _, err := open(context.Background(), samplePage(), func() nativeWindow { return f }); err != nil {
+		t.Fatal(err)
+	}
+	if msg == "" {
+		t.Fatal("a rejected approval must return a non-empty message")
+	}
+	if contains(msg, "s3cret") {
+		t.Fatalf("message leaks a value: %q", msg)
+	}
+}
+
+// go-webview resolves the page's promise after the binding returns; ending
+// the loop inside the binding tears the view down first (GTK CRITICAL
+// "WEBKIT_IS_WEB_VIEW" on stderr). Terminate must wait for the UI loop.
+func TestBindingsDoNotTerminateInsideTheCall(t *testing.T) {
+	for _, answer := range []string{"approve", "deny"} {
+		t.Run(answer, func(t *testing.T) {
+			f := newFakeNative()
+			f.deferred = true
+			f.onRun = func(f *fakeNative) {
+				if answer == "approve" {
+					if msg := f.approve([]string{"x"}); msg != "" {
+						t.Error(msg)
+					}
+				} else {
+					f.deny()
+				}
+				select {
+				case <-f.terminate:
+					t.Error("terminated inside the binding")
+				default:
+				}
+				// Let the page's reply go out first: queue one more UI task,
+				// then the loop drains.
+				f.Dispatch(func() {})
+				for i := 0; i < 50; i++ {
+					f.flush()
+					select {
+					case <-f.terminate:
+						return
+					default:
+					}
+				}
+				t.Error("never terminated after the loop ran")
+				f.Terminate()
+			}
+			_, err := open(context.Background(), Page{Fields: []Field{{Label: "X"}}}, func() nativeWindow { return f })
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

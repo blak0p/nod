@@ -1,54 +1,91 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>nod</title>
 <style>
-/* T7 restyles this page; the structure and ids below are what the script uses. */
-body { font-family: sans-serif; margin: 0; padding: 0; }
-main { padding: 12px 16px; }
-#level { padding: 8px 16px; font-weight: bold; display: flex; justify-content: space-between; }
-h2 { font-size: 0.85em; margin: 14px 0 4px; }
-#reason { margin: 0; }
-#command { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow-y: auto; border: 1px solid #888; padding: 6px; margin: 0; }
-dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
-dd { margin: 0; overflow-wrap: anywhere; }
-.field { margin: 6px 0; }
-.field label { display: block; }
-.field input { width: 100%; box-sizing: border-box; }
-.new { font-weight: bold; }
-#level { background: #ddd; }
-#level[data-level="medium"] { background: #cfd8e3; color: #1d3557; }
-#level[data-level="heavy"] { background: #e76f2e; color: #fff; }
-body[data-level="heavy"] .new { background: #e76f2e; color: #fff; padding: 0 6px; border-radius: 3px; }
-body[data-level="medium"] .new { color: #1d3557; }
-#status { color: #7a4b00; }
-#buttons { display: flex; gap: 12px; margin-top: 16px; }
-#status { min-height: 1.2em; }
+/* Gentleman palette without the pink; follows the system theme. */
+:root {
+  color-scheme: dark light;
+  --bg: #06080f; --panel: #0c1018; --line: #1b2230; --ink: #f3f6f9; --muted: #8a94a6;
+  --blue: #7fb4ca; --blue-ink: #06080f; --lav: #a3b5d6; --gold: #e0c15a; --gold-soft: rgba(224,193,90,.12);
+  --code: #080b12; --off: #1a2130; --off-ink: #5b6577; --field: #080b12;
+  --mono: ui-monospace, "JetBrains Mono", "SF Mono", "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", "Noto Sans", Ubuntu, Cantarell, sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #eef1f5; --panel: #fbfcfd; --line: #d5dbe4; --ink: #0d1320; --muted: #5a6476;
+    --blue: #2f6f8c; --blue-ink: #ffffff; --lav: #4b5f85; --gold: #9a7300; --gold-soft: rgba(154,115,0,.10);
+    --code: #f1f4f8; --off: #e3e7ee; --off-ink: #98a1b0; --field: #ffffff;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 14.5px/1.5 var(--sans); position: relative; }
+body[data-level="heavy"]::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--gold); }
+.top { padding: 16px 22px 0; font: 12px var(--mono); color: var(--muted); }
+.mark { color: var(--blue); font-weight: 700; letter-spacing: .02em; }
+.mark span { color: var(--muted); font-weight: 400; }
+main { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 22px 0; }
+h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.01em; }
+h1 b { color: var(--blue); font-weight: 700; }
+#reason { margin: 4px 0 0; color: var(--lav); font-style: italic; overflow-wrap: anywhere; }
+.cmd { margin: 14px 0 0; background: var(--code); border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 6px; }
+body[data-level="heavy"] .cmd { border-left-color: var(--gold); }
+#command { margin: 0; padding: 11px 13px; font: 13px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 42vh; overflow-y: auto; color: var(--ink); }
+#command::before { content: "$ "; color: var(--blue); font-weight: 700; }
+body[data-level="heavy"] #command::before { color: var(--gold); }
+#status { margin: 6px 0 0; min-height: 1.2em; font: 12px var(--mono); color: var(--gold); }
+#context { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }
+.chip { font: 12.5px var(--mono); padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); overflow-wrap: anywhere; }
+.chip i { font-style: normal; color: var(--ink); }
+.chip.changed { border-color: var(--gold); color: var(--gold); background: var(--gold-soft); }
+.chip.changed i { color: var(--gold); font-weight: 700; }
+.field { margin: 14px 0 0; }
+.field label { display: block; margin-bottom: 5px; font: 12.5px var(--mono); color: var(--muted); }
+.field input { width: 100%; padding: 9px 11px; font: 15px var(--mono); color: var(--ink); background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
+.wrap { position: relative; }
+.field input { padding-right: 42px; }
+.reveal { position: absolute; top: 50%; right: 5px; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 5px; }
+.reveal:hover, .reveal[aria-pressed="true"] { color: var(--blue); }
+.reveal .slash { display: none; }
+.reveal[aria-pressed="true"] .slash { display: inline; }
+.field input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 25%, transparent); }
+footer { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 12px 22px; border-top: 1px solid var(--line); background: var(--panel); }
+.keys { margin-right: auto; font: 11.5px var(--mono); color: var(--muted); }
+kbd { font: inherit; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; }
+button { font: 600 14px var(--sans); padding: 8px 16px; border-radius: 6px; cursor: pointer; }
+#deny { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+#approve { min-width: 116px; background: var(--blue); color: var(--blue-ink); border: 1px solid var(--blue); }
+#approve:disabled { background: var(--off); color: var(--off-ink); border-color: var(--off); cursor: default; }
+button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 </style>
 </head>
 <body data-level="{{.Level}}" data-cooldown-ms="{{.CooldownMS}}" data-require-scroll="{{.RequireScroll}}">
-<div id="level" data-level="{{.Level}}"><span id="level-label">{{.LevelLabel}}</span><span id="adapter">{{.Adapter}}</span></div>
+<div class="top"><span class="mark">nod<span> · approval</span></span></div>
 <main>
-<h2>El agente dice</h2>
+<h1><b>{{.Agent}}</b> wants to run</h1>
 <p id="reason">{{.Reason}}</p>
-<h2>Comando</h2>
-<pre id="command">{{.Command}}</pre>
-<h2>Datos de nod</h2>
-<dl id="facts">{{range .Facts}}<dt>{{.Label}}</dt><dd>{{.Value}}{{if .New}} <span class="new">◆ nuevo</span>{{end}}</dd>{{end}}</dl>
-<h2>Valores</h2>
-<div id="fields">{{range .Fields}}<div class="field"><label for="f{{.Index}}">{{.Label}}</label><input id="f{{.Index}}" type="password" autocomplete="off" spellcheck="false"></div>{{end}}</div>
+<div class="cmd"><pre id="command" tabindex="0">{{.Command}}</pre></div>
 <p id="status" role="status"></p>
-<div id="buttons">
-<button id="deny" type="button">Denegar</button>
-<button id="approve" type="button" disabled>Ejecutar</button>
-</div>
+<div id="context">{{range .Chips}}<span class="chip{{if .New}} changed{{end}}">{{.Verb}} <i>{{.Value}}</i></span>{{end}}</div>
+<div id="fields">{{range .Fields}}<div class="field"><label for="f{{.Index}}">{{.Label}}</label><div class="wrap"><input id="f{{.Index}}" type="password" autocomplete="off" spellcheck="false"><button class="reveal" type="button" aria-label="Show value" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 20L20 4"/></svg></button></div></div>{{end}}</div>
 </main>
+<footer>
+<span class="keys"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> approve · <kbd>Esc</kbd> deny</span>
+<button id="deny" type="button">Deny</button>
+<button id="approve" type="button" disabled>Approve</button>
+</footer>
 <script>
 (function () {
   var approveBtn = document.getElementById('approve');
   var denyBtn = document.getElementById('deny');
-  var status = document.getElementById('status');
+  var status = document.getElementById('status');  // the scroll hint and errors
   var inputs = Array.prototype.slice.call(document.querySelectorAll('#fields input'));
 
   // Gates: each function returns true when approving is allowed. Every
@@ -60,9 +97,9 @@ body[data-level="medium"] .new { color: #1d3557; }
 
   var baseLabel = approveBtn.textContent;
   var command = document.getElementById('command');
-  var SCROLL_HINT = 'Desplaza el comando hasta el final para poder ejecutar';
+  var SCROLL_HINT = '↓ scroll to the end of the command';
 
-  // Cooldown: Ejecutar waits cooldownMs with a visible countdown. It
+  // Cooldown: Approve waits cooldownMs with a visible countdown. It
   // closes when the window loses focus and restarts from the full value
   // when it regains it.
   var cooldownMs = parseInt(document.body.dataset.cooldownMs, 10) || 0;
@@ -75,7 +112,7 @@ body[data-level="medium"] .new { color: #1d3557; }
       clearInterval(cooldownTimer); cooldownTimer = null;
       approveBtn.textContent = baseLabel;
     } else {
-      approveBtn.textContent = baseLabel + ' (' + Math.ceil(left / 1000) + ')';
+      approveBtn.textContent = baseLabel + ' · ' + Math.ceil(left / 1000);
     }
     refresh();
   }
@@ -119,10 +156,25 @@ body[data-level="medium"] .new { color: #1d3557; }
   function deny() { window.nodDeny(); }
   function approve() {
     if (!ready()) return;
-    window.nodApprove(inputs.map(function (i) { return i.value; })).catch(function (err) {
+    window.nodApprove(inputs.map(function (i) { return i.value; })).then(function (msg) {
+      if (msg) status.textContent = String(msg);
+    }).catch(function (err) {
       status.textContent = String(err);
     });
   }
+
+  // Eye toggle: only switches the field between masked and plain text. It
+  // never reads the value, approves, or moves focus; fields start masked.
+  function toggleReveal(btn) {
+    var input = btn.previousElementSibling;
+    var show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+    btn.setAttribute('aria-label', show ? 'Hide value' : 'Show value');
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('#fields .reveal'), function (b) {
+    b.addEventListener('click', function () { toggleReveal(b); });
+  });
 
   inputs.forEach(function (i) { i.addEventListener('input', refresh); });
   denyBtn.addEventListener('click', deny);
@@ -132,9 +184,9 @@ body[data-level="medium"] .new { color: #1d3557; }
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { e.preventDefault(); deny(); return; }
     if (e.key === 'Enter') {
-      // Enter alone never approves; on Denegar it keeps its normal click.
+      // Enter alone never approves; on Deny it keeps its normal click.
       if (e.ctrlKey) { e.preventDefault(); approve(); }
-      else if (e.target !== denyBtn) { e.preventDefault(); }
+      else if (e.target !== denyBtn && !(e.target.classList && e.target.classList.contains('reveal'))) { e.preventDefault(); }
     }
   });
 
