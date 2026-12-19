@@ -174,7 +174,12 @@ imports no signal functions itself; `libwebkit2gtk-4.1` and
 never registers `SIGUSR1`, so the Go runtime's default handler for it is the
 only possible clash: if WebKit replaces it without `SA_ONSTACK` the Go runtime
 can report `non-Go code set up signal handler without SA_ONSTACK flag`. That
-is the thing to look for in the manual check (empty stderr). A signal that
+is the thing to look for in the manual check. The real-window check on
+Hyprland showed no such report; stderr holds only JavaScriptCore's own notice
+`Overriding existing handler for signal 10. Set JSC_SIGNAL_FOR_GC if you want
+WebKit to use a different signal`, which is harmless and stays: the Go runtime
+handles every signal JSC could pick instead, so `JSC_SIGNAL_FOR_GC` cannot
+avoid it. A signal that
 cancels the call (`SIGTERM`/`SIGHUP`/`SIGINT`) cancels the context, which
 terminates the loop through `Dispatch(Terminate)`, so the window closes.
 Shutdown order inside `window.open`: loop ends, the cancel watcher is stopped
