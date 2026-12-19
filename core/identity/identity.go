@@ -56,12 +56,23 @@ func Of(command, cwd string, secretNames []string, sudo bool) Identity {
 	return id
 }
 
+// undeterminedPrograms is the programs field of an undeterminable identity: a
+// lone NUL, which no real program list (empty included) can join to.
+const undeterminedPrograms = "\x00"
+
+func (id Identity) programsField() string {
+	if !id.Determinable {
+		return undeterminedPrograms
+	}
+	return strings.Join(id.Programs, "\x00")
+}
+
 // Fields returns the parts in fixed order: secrets, programs, folder. Lists
 // are joined with NUL, which no name or program can contain.
 func (id Identity) Fields() []Field {
 	return []Field{
 		{"secrets", strings.Join(id.Secrets, "\x00")},
-		{"programs", strings.Join(id.Programs, "\x00")},
+		{"programs", id.programsField()},
 		{"folder", id.Folder},
 	}
 }
@@ -155,12 +166,60 @@ var ignored = map[string]bool{
 	"umask": true, "wait": true, "true": true, "false": true, ":": true,
 	"[": true, "[[": true, "test": true, "echo": true, "printf": true,
 	"read": true, "return": true, "exit": true, "break": true,
-	"continue": true, "trap": true, "type": true, "hash": true,
+	"continue": true, "type": true, "hash": true,
 	"ulimit": true, "shopt": true, "let": true,
 }
 
 // opaque runs code nod cannot read.
-var opaque = map[string]bool{"eval": true, "source": true, ".": true}
+// trap runs its string argument later, on a signal or at exit.
+var opaque = map[string]bool{"eval": true, "source": true, ".": true, "trap": true}
+
+// flagLetters lists, per wrapper, the short options that take no value; a
+// cluster ("-Eu") is readable only when every letter is known.
+var flagLetters = map[string]string{
+	"env": "i0v", "sudo": "AbEeHiKklnPSsVv", "time": "pvaq",
+	"timeout": "v", "exec": "cl", "command": "pvV",
+}
+
+// longFlags lists, per wrapper, the long options that take no value.
+var longFlags = map[string]map[string]bool{
+	"env":     {"--ignore-environment": true, "--null": true},
+	"sudo":    {"--preserve-env": true, "--login": true, "--shell": true, "--non-interactive": true, "--stdin": true, "--askpass": true, "--background": true, "--edit": true, "--reset-timestamp": true},
+	"timeout": {"--foreground": true, "--preserve-status": true, "--verbose": true},
+	"time":    {"--portability": true, "--verbose": true, "--append": true, "--quiet": true},
+}
+
+// optionTakesNext reports whether option a of wrapper name consumes the next
+// argument as its value, and false for known when a is a short-option
+// cluster with a letter nod does not know (it might take a value, so the
+// program cannot be told apart from that value).
+func optionTakesNext(name, a string, opts map[string]bool) (takesNext, known bool) {
+	if strings.HasPrefix(a, "--") {
+		long, _, inline := strings.Cut(a, "=")
+		switch {
+		case opts[long]:
+			return !inline, true
+		case longFlags[name][long]:
+			return false, true
+		}
+		return false, false // unknown: it may take a value
+	}
+	if name == "nice" && strings.Trim(a[1:], "0123456789") == "" {
+		return false, true // nice -10
+	}
+	for i := 1; i < len(a); i++ {
+		letter := a[i : i+1]
+		switch {
+		case opts["-"+letter]:
+			// The value is the rest of the cluster, or the next argument.
+			return i == len(a)-1, true
+		case strings.Contains(flagLetters[name], letter):
+		default:
+			return false, false
+		}
+	}
+	return false, true
+}
 
 // shells are unwrapped through their -c script.
 var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true}
@@ -175,6 +234,7 @@ var wrapperArgs = map[string]map[string]bool{
 	"time":    {"-f": true, "--format": true, "-o": true, "--output": true},
 	"command": {},
 	"exec":    {"-a": true},
+	"builtin": {},
 	"stdbuf":  {"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true},
 }
 
@@ -214,7 +274,11 @@ func collectCall(args []*syntax.Word, set map[string]struct{}, depth int) bool {
 			}
 			if strings.HasPrefix(a, "-") && len(a) > 1 {
 				args = args[1:]
-				if opts[a] && len(args) > 0 {
+				takesNext, known := optionTakesNext(name, a, opts)
+				if !known {
+					return false
+				}
+				if takesNext && len(args) > 0 {
 					args = args[1:]
 				}
 				continue

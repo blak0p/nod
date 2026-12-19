@@ -307,6 +307,18 @@ for lines of 4 characters or more. Redaction matches exact bytes: a command that
 transforms a secret (base64, hashing, reversing) can still print a derived form.
 That is outside the threat model (accidental leakage).
 
+## Repeat state (`core/repeat`, not wired yet)
+
+Remembers which request identities were approved, to tell repeated from new.
+It keeps only HMAC-SHA256 hashes (random per-state key in the same file) of each
+identity and of each field, never plain folders, programs or secret names. The
+file `repeat.json` sits in a per-user directory under the OS temp dir
+(`nod-<uid>`, 0700 on Unix; the file is 0600 and replaced atomically), so a
+reboot clears it. Entries unused for 4 hours expire; set `NOD_REPEAT_TTL` to a
+Go duration (`30m`, `8h`) to change it; an invalid value falls back to 4 hours.
+A corrupt file counts as empty. Undeterminable identities are never repeated or
+stored.
+
 ## Test
 
 ```sh
