@@ -897,9 +897,29 @@ func (e env) antigravity() (bool, error) {
 // template (command node), as adapters/antigravity/install.sh does.
 func renderAgyMCP(data []byte, server string) ([]byte, error) {
 	return editAgyMCP(data, func(nod map[string]any) {
+		// Keep the template's extra args (--adapter antigravity) after the server.
+		var rest []any
+		if args, ok := nod["args"].([]any); ok {
+			for i, a := range args {
+				if s, ok := a.(string); ok && strings.HasPrefix(s, "-") && strings.Contains(strings.Join(anyStrings(args[:i]), " "), "nod-codex") {
+					rest = args[i:]
+					break
+				}
+			}
+		}
 		nod["command"] = "node"
-		nod["args"] = []string{server}
+		nod["args"] = append([]any{server}, rest...)
 	})
+}
+
+func anyStrings(in []any) []string {
+	out := make([]string, 0, len(in))
+	for _, a := range in {
+		if s, ok := a.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // renderAgyMCPRelease pins the published template's nod-codex@__NOD_VERSION__

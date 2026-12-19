@@ -8,12 +8,10 @@
 // the ONLY approval (S4). The mod registers no `tool.check` hook and never
 // shows a chat dialog; nothing is approved in the chat.
 //
-// Secret values and the sudo password NEVER enter Claude Code (odd/tasks/
-// claude-code-adapter.md, S1-S3): the request carries secret NAMES and flags
-// only (collect_secrets / collect_sudo_password, protocol v1, core commit
-// 940eb10); the core collects the values itself in a native masked dialog
-// (zenity / systemd-ask-password / NOD_ASKPASS_PROGRAM) and returns only
-// redacted output. Everything the mod returns is persisted in
+// Secret values and the sudo password NEVER enter Claude Code: the protocol v2
+// request carries `reason`, `command`, `cwd`, secret NAMES and the `sudo` flag
+// only; the core collects the values itself in its own window (the only
+// approval, S9) and returns only redacted output. Everything the mod returns is persisted in
 // ~/.claude/projects/*.jsonl and model-visible (L5b), so the result holds
 // only ok / exit_code / output (/ truncated / error) — never the request.
 //
@@ -57,17 +55,33 @@ export const SECRETS_TOOL_EVENT = "mcp__nod__nod_secrets";
 // Tool descriptions (S1/S4): nod's native window is the only approval; the
 // chat shows no prompt and the model sees only the redacted result.
 export const SUDO_TOOL_DESCRIPTION =
-  "Run a shell command as root. nod's native window shows the exact command and " +
+  "Run a shell command as root. Always pass `reason`: one line saying why you run it " +
+  "(shown to the user above the command). nod's native window shows the exact command and " +
   "asks Run/Deny; the sudo password is typed there and never enters the chat. " +
   "The command runs elevated even when it does not start with `sudo`; the agent " +
   "only sees the output.";
 export const SECRETS_TOOL_DESCRIPTION =
-  "Run a shell command with secret environment variables injected. Send only the " +
+  "Run a shell command with secret environment variables injected. Always pass `reason`: " +
+  "one line saying why you run it (shown to the user above the command). Send only the " +
   "secret NAMES; nod's native window asks Run/Deny and collects the values in a " +
   "masked field, so they never enter the chat. The agent only sees the output " +
   "with every secret redacted.";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+export const ADAPTER_NAME = "claude-code";
+export const MAX_REASON_CHARS = 200;
+
+/**
+ * This plugin's own version. A constant, not a read of plugin.json: the mod
+ * host may not provide Node builtins, and a static import of one would stop
+ * the whole plugin from loading. A test keeps it equal to plugin.json.
+ */
+export const ADAPTER_VERSION = "0.1.0";
+
+/** Absolute POSIX (/x) or Windows (C:\x, C:/x, \\server\share) path. */
+function isAbsolute(p) {
+  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\");
+}
 
 // $.process.run: default 30 s, max 10 min (S5). The core enforces
 // timeout_seconds itself for the command; the approval dialog runs on its own
@@ -365,6 +379,10 @@ export const END_MARKER_PREFIX = "(--- end of command,";
 export const SUDO_INPUT_SCHEMA = {
   type: "object",
   properties: {
+    reason: {
+      type: "string",
+      description: `Why you run this command, in one line of at most ${MAX_REASON_CHARS} characters, no line breaks. The user reads it above the command in nod's window.`,
+    },
     command: {
       type: "string",
       description: "The shell command to run as root.",
@@ -374,12 +392,16 @@ export const SUDO_INPUT_SCHEMA = {
       description: `Run timeout in seconds (minimum 1), covering the command only — the native approval prompt waits on its own fixed limit of up to 5 minutes before this starts (default ${CORE_MAX_TIMEOUT_SECONDS}; effective cap ${CORE_MAX_TIMEOUT_SECONDS} so the core reports its own timeout before the adapter stops the run).`,
     },
   },
-  required: ["command"],
+  required: ["reason", "command"],
 };
 
 export const SECRETS_INPUT_SCHEMA = {
   type: "object",
   properties: {
+    reason: {
+      type: "string",
+      description: `Why you run this command, in one line of at most ${MAX_REASON_CHARS} characters, no line breaks. The user reads it above the command in nod's window.`,
+    },
     command: {
       type: "string",
       description:
@@ -397,30 +419,85 @@ export const SECRETS_INPUT_SCHEMA = {
       description: `Run timeout in seconds (minimum 1), covering the command only — the native approval prompt waits on its own fixed limit of up to 5 minutes before this starts (default ${CORE_MAX_TIMEOUT_SECONDS}; effective cap ${CORE_MAX_TIMEOUT_SECONDS} so the core reports its own timeout before the adapter stops the run).`,
     },
   },
-  required: ["command", "secrets"],
+  required: ["reason", "command", "secrets"],
 };
 
 // ---------------------------------------------------------------------------
 // Pure helpers
 
 /**
- * Build the protocol v1 request: NAMES and flags only. It never carries a
- * `secrets` map or `sudo_password` — the core collects the values itself
- * through the configured native prompt program (S2/S3, core 940eb10).
- *
- *   - nod_sudo passes `sudo: true`, so the request always carries
- *     collect_sudo_password and never collect_secrets.
- *   - nod_secrets passes `secretNames`, so the request always carries
- *     collect_secrets and never collect_sudo_password.
- *
- * Every call therefore always opens nod's native Run/Deny window (S2).
+ * Build the protocol v2 request: NAMES and flags only, never a value. The core
+ * collects every value itself in its own window, the only approval (S9).
  */
-export function buildRequest({ command, secretNames = [], sudo = false, timeoutSeconds }) {
-  const request = { version: PROTOCOL_VERSION, command };
-  if (secretNames.length > 0) request.collect_secrets = [...secretNames];
-  if (sudo) request.collect_sudo_password = true;
+export function buildRequest({ command, reason, cwd, secretNames = [], sudo = false, timeoutSeconds }) {
+  const request = {
+    version: PROTOCOL_VERSION,
+    adapter: { name: ADAPTER_NAME, version: ADAPTER_VERSION },
+    reason,
+    command,
+    cwd,
+  };
+  if (secretNames.length > 0) request.secrets = [...secretNames];
+  if (sudo) request.sudo = true;
   if (timeoutSeconds !== undefined) request.timeout_seconds = timeoutSeconds;
   return request;
+}
+
+/** The reason problem for a tool argument, or null when it is valid. */
+export function reasonError(reason) {
+  const hint = `write, in one line of at most ${MAX_REASON_CHARS} characters, why you run this command`;
+  if (typeof reason !== "string" || reason.trim() === "") return `invalid input: reason is required: ${hint}`;
+  if (/\p{Cc}/u.test(reason)) return `invalid input: reason must be one line without control characters: ${hint}`;
+  if ([...reason].length > MAX_REASON_CHARS) return `invalid input: reason is over ${MAX_REASON_CHARS} characters: ${hint}`;
+  return null;
+}
+
+function coreHint() {
+  return (
+    "Update the core with `nod update`, or this adapter by re-running " +
+    `\`nod setup --agents ${ADAPTER_NAME}\` (the Claude Code plugin channel), whichever is older.`
+  );
+}
+
+/** What the command produced before a timeout is kept in the result fields. */
+function timeoutNote(resp) {
+  return typeof resp.error === "string" && resp.error !== ""
+    ? resp.error
+    : "the approval window or the command ran out of time";
+}
+
+/**
+ * A refusal message when the response must not be taken at face value: a
+ * version other than the adapter's, a `version_mismatch` from the core, or one
+ * of the named error codes. Null when the response is an ordinary result.
+ */
+export function responseProblem(resp) {
+  if (resp.version !== PROTOCOL_VERSION) {
+    const v = resp.version;
+    const which =
+      typeof v === "number" && v < PROTOCOL_VERSION
+        ? "Update the core with `nod update`."
+        : typeof v === "number" && v > PROTOCOL_VERSION
+          ? `Update this adapter by re-running \`nod setup --agents ${ADAPTER_NAME}\` (the Claude Code plugin channel).`
+          : coreHint();
+    return `protocol mismatch: the core answered with protocol ${v}, this adapter speaks protocol ${PROTOCOL_VERSION}. ${which}`;
+  }
+  const error = typeof resp.error === "string" ? resp.error : "";
+  switch (resp.error_code) {
+    case "version_mismatch":
+      if (error) return error.startsWith("protocol mismatch:") ? error : `protocol mismatch: ${error}`;
+      return `protocol mismatch: the core refused this adapter's protocol version. ${coreHint()}`;
+    case "missing_reason":
+      return `refused, nothing ran: ${error || "the reason is missing or invalid"}. Call again with a one-line reason of at most ${MAX_REASON_CHARS} characters saying why you run this command.`;
+    case "denied":
+      return `denied: the user denied the command in nod's window; nothing ran.${error ? ` (${error})` : ""}`;
+    case "window_unavailable":
+      return `nod's approval window could not open, nothing ran: ${error || "no window available"}`;
+    case "timeout":
+      return `timeout: ${timeoutNote(resp)}`;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -432,6 +509,8 @@ export function buildRequest({ command, secretNames = [], sudo = false, timeoutS
  * blank lines.
  */
 function validateCommand(e) {
+  const reason = reasonError(e?.reason);
+  if (reason !== null) return { ok: false, error: reason };
   const command = typeof e?.command === "string" ? e.command : null;
   if (command === null) {
     return { ok: false, error: "invalid input: command must be a non-empty string" };
@@ -443,7 +522,7 @@ function validateCommand(e) {
   if (command.trim() === "") {
     return { ok: false, error: "invalid input: command must be a non-empty string" };
   }
-  return { ok: true, command };
+  return { ok: true, command, reason: e.reason };
 }
 
 /** Validate the optional timeout shared by both tools (minimum 1 second). */
@@ -489,6 +568,7 @@ export function validateSudoInput(e) {
   return {
     ok: true,
     command: base.command,
+    reason: base.reason,
     secretNames: [],
     sudo: true,
     timeoutSeconds: timeout.timeoutSeconds,
@@ -524,6 +604,7 @@ export function validateSecretsInput(e) {
   return {
     ok: true,
     command: base.command,
+    reason: base.reason,
     secretNames: [...new Set(e.secrets)],
     sudo: false,
     timeoutSeconds: timeout.timeoutSeconds,
@@ -574,6 +655,16 @@ function runTimeoutMs(coreTimeoutSeconds) {
   );
 }
 
+/** The absolute working directory, or null when the host does not expose it. */
+function currentCwd() {
+  try {
+    if (typeof process !== "undefined" && typeof process.cwd === "function") return process.cwd();
+  } catch {
+    // Fall through: the caller fails closed without a cwd.
+  }
+  return null;
+}
+
 /** NOD_BIN when the host exposes it, else null (guarded: mods may not see process). */
 function envNodBin() {
   try {
@@ -601,6 +692,23 @@ function errorResultWithNote(message, note) {
 
 /** Shape the core response: only ok / exit_code / output (/ truncated / error / note). */
 function coreResult(resp, note) {
+  const problem = responseProblem(resp);
+  if (problem !== null) {
+    const failed = {
+      ok: false,
+      exit_code: -1,
+      output: "",
+      error: problem,
+    };
+    // Only a timeout keeps what the command produced; every other refusal ran nothing.
+    if (resp.version === PROTOCOL_VERSION && resp.error_code === "timeout") {
+      if (typeof resp.exit_code === "number") failed.exit_code = resp.exit_code;
+      if (typeof resp.output === "string") failed.output = resp.output;
+      if (resp.truncated === true) failed.truncated = true;
+    }
+    if (note) failed.note = note;
+    return { result: JSON.stringify(failed) };
+  }
   const out = {
     ok: resp.ok === true,
     exit_code: typeof resp.exit_code === "number" ? resp.exit_code : -1,
@@ -615,7 +723,7 @@ function coreResult(resp, note) {
 // ---------------------------------------------------------------------------
 // Core location and execution
 
-/** Locate the core (NOD_BIN or `nod` on PATH) and check protocol v1. */
+/** Locate the core (NOD_BIN or `nod` on PATH) and check protocol v2. */
 export async function findCore($) {
   const bin = envNodBin() || "nod";
   let run;
@@ -637,7 +745,10 @@ export async function findCore($) {
   if (info.protocol !== PROTOCOL_VERSION) {
     throw new Error(
       `nod core protocol mismatch: this adapter requires protocol ${PROTOCOL_VERSION}, ` +
-        `but the core reports protocol ${info.protocol}. Update the core.`,
+        `but the core reports protocol ${info.protocol}. ` +
+        (info.protocol < PROTOCOL_VERSION
+          ? "Update the core with `nod update`."
+          : `Update this adapter by re-running \`nod setup --agents ${ADAPTER_NAME}\` (the Claude Code plugin channel).`),
     );
   }
   return bin;
@@ -650,7 +761,7 @@ export async function findCore($) {
  * Handle one nod tool call (shared core flow). There is NO harness-side prompt
  * (S4): validation runs first and fails closed (nothing spawned), then the
  * core is located, then `nod exec` runs. Every request carries
- * collect_sudo_password or collect_secrets, so the core always opens its own
+ * sudo or secret names, so the core always opens its own
  * native Run/Deny window — that window is the only approval. Returns
  * { result: <json string> } with only the core's redacted output, exit code and
  * ok flag.
@@ -664,7 +775,7 @@ async function runNodHandler(kind, $, e, deps = {}) {
   try {
     const parsed = kind === SUDO_TOOL_NAME ? validateSudoInput(e) : validateSecretsInput(e);
     if (!parsed.ok) return errorResult(parsed.error);
-    const { command, secretNames, sudo, timeoutSeconds } = parsed;
+    const { command, reason, secretNames, sudo, timeoutSeconds } = parsed;
     // T6 R3-silent-clamp: an explicit timeout that was clamped or floored is
     // reported in the result; the note never carries the requested value.
     const clampNote = timeoutClampNote(timeoutSeconds);
@@ -681,7 +792,11 @@ async function runNodHandler(kind, $, e, deps = {}) {
     // The request's core timeout and the adapter's run timeout are always
     // consistent: adapter = dialog + core + grace, within the 10-min cap.
     const coreTimeoutSeconds = resolveTimeoutSeconds(timeoutSeconds);
-    const request = buildRequest({ command, secretNames, sudo, timeoutSeconds: coreTimeoutSeconds });
+    const cwd = deps.cwd ?? currentCwd();
+    if (typeof cwd !== "string" || !isAbsolute(cwd)) {
+      return errorResult("nod could not determine the absolute working directory; nothing ran");
+    }
+    const request = buildRequest({ command, reason, cwd, secretNames, sudo, timeoutSeconds: coreTimeoutSeconds });
     const timeoutMs = runTimeoutMs(coreTimeoutSeconds);
     const started = now();
     let run;
@@ -743,7 +858,7 @@ async function runNodHandler(kind, $, e, deps = {}) {
 
 /**
  * Handle one `nod_sudo` call: validate, then run through the core with
- * collect_sudo_password (the core's native window is the only approval; the
+ * sudo: true (the core's native window is the only approval; the
  * command runs as root even without a leading `sudo`).
  */
 export async function handleNodSudo($, e, deps = {}) {
@@ -752,7 +867,7 @@ export async function handleNodSudo($, e, deps = {}) {
 
 /**
  * Handle one `nod_secrets` call: validate, then run through the core with
- * collect_secrets names (the core's native window is the only approval; the
+ * secret names (the core's native window is the only approval; the
  * values never transit the mod).
  */
 export async function handleNodSecrets($, e, deps = {}) {

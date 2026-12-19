@@ -5,15 +5,17 @@ A Claude Code **mod** (plugin) that registers two tools of the one `nod` plugin:
 with named secret environment variables injected. Every call opens **nod's own
 native Run/Deny window** — that window is the only approval: there is no chat
 prompt and no harness hook. The command runs through the **nod core** (`core/`),
-which returns the output with every secret value replaced by `[REDACTED]`.
+which returns the output with every secret value replaced by `[REDACTED:NAME]`.
 
 The key difference from the Pi adapter (`adapters/pi/`): Claude Code mods cannot
 mask input, so secret values and the sudo password **never enter Claude Code at
-all**. For `nod_secrets` the adapter sends only secret NAMES (`collect_secrets`,
-protocol v1); for `nod_sudo` it sends `collect_sudo_password`. The core collects
-the values itself in a native masked dialog (`zenity` / `systemd-ask-password`,
-or a program you configure) before running the command. The value never transits
-the mod or the agent — only the redacted output comes back.
+all**. The adapter speaks **protocol v2** and sends only `version: 2`,
+`adapter: {name: "claude-code", version}`, `reason`, `command`, an absolute
+`cwd`, `secrets` (NAMES only), `sudo` and `timeout_seconds`. There is no value
+field and no adapter-side collection or approval path: the **core's own window**
+is the only approval and collects the values (masked) before running the
+command. The value never transits the mod or the agent — only the redacted
+output comes back.
 
 ## Layout
 
@@ -31,14 +33,14 @@ Most users should run `nod setup` instead (see the [main README](../../README.md
 
 ## Install the core
 
-The mod needs the `nod` core binary (protocol v1). From the repository root:
+The mod needs the `nod` core binary (protocol v2). From the repository root:
 
 ```sh
 cd core && go build -o ~/.local/bin/nod ./cmd/nod
 ```
 
 The mod finds the core at `$NOD_BIN` when set, otherwise `nod` on `PATH`, and
-refuses to run anything unless `nod version` reports protocol 1.
+refuses to run anything unless `nod version` reports protocol 2. A core or adapter on another protocol is refused and the error names what to update: `nod update` for the core, or `nod setup --agents claude-code` (the Claude Code plugin channel) for this adapter.
 
 ## Install the mod
 
@@ -101,17 +103,21 @@ should read `✔ Validation passed`).
 | Variable | Where | Effect |
 |----------|-------|--------|
 | `NOD_BIN` | the mod's environment | Core binary path; default `nod` on `PATH` |
-| `NOD_ASKPASS_PROGRAM` | the **core's** environment | Prompt program that collects secret values / the sudo password. Default: the system's dialog — `osascript` on macOS; elsewhere `pinentry` (graphical session only), then `kdialog`/`zenity` (KDE first picks `kdialog`), then `systemd-ask-password` on `PATH`. Any other program follows the generic contract `program <title> <prompt>` (first stdout line is the value). Set it for the core process, not the request — an agent can never choose an arbitrary program. `pkexec` is deliberately not a default (see `core/README.md`) |
+| `NOD_ASKPASS_PROGRAM` | the **core's** environment | Used by the core only, never by this adapter. See `core/README.md` |
 
-The core binary inherits its environment from Claude Code's process, so export
-`NOD_ASKPASS_PROGRAM` (if you need a non-default program) before starting
-`claude`.
+The core binary inherits its environment from Claude Code's process.
 
 ## Using it
 
 Two tools, each with the arguments its job needs (S1):
 
+Both tools require `reason`: one line, at most 200 characters (counted in code
+points), no line breaks or control characters, saying **why you run the
+command**. The core window shows it above the command. A missing, empty or
+invalid reason is refused before any core call and nothing runs.
+
 - `nod_sudo` (`mcp__nod__nod_sudo`) — runs the command as root:
+  - `reason` — why you run it (required)
   - `command` — the shell command
   - `timeout_seconds` — optional command timeout (minimum 1 s; default and
     effective cap 295 s — the approval dialog's up-to-5-min window is not
@@ -119,6 +125,7 @@ Two tools, each with the arguments its job needs (S1):
 
 - `nod_secrets` (`mcp__nod__nod_secrets`) — runs the command with named secrets
   injected:
+  - `reason` — why you run it (required)
   - `command` — the shell command; reference secrets as `$NAME`
   - `secrets` — array of secret **names** (at least one; values are asked in
     the native dialog)
@@ -214,13 +221,13 @@ persisted in the session transcript and model-visible.
 ## Approval window
 
 nod's OS-native Run/Deny window is **the only approval** (S4). Every call
-carries `collect_sudo_password` (`nod_sudo`) or `collect_secrets` (`nod_secrets`),
-so the core always opens it. It shows the exact full command, the cwd, the
-secret names (`nod_secrets`), a sudo/"runs as root" line (`nod_sudo`), then the
-masked fields and Run/Deny. Cancel, Deny or any failure runs nothing, and a
-command over the fixed limit (800 bytes / 20 lines) is refused before any
-dialog. Per-backend shape and limits:
-[core/README.md](../../core/README.md#the-approval-dialog).
+carries `sudo` (`nod_sudo`) or secret names (`nod_secrets`), so the core always
+opens it, showing your `reason` above the exact command. Deny, close or any
+failure runs nothing. The result then says why: `denied`, `missing_reason`,
+`window_unavailable` (the window could not open; nothing ran) or `timeout` (the
+output and exit code the command produced are kept). A core `version_mismatch`
+is relayed once. The result never tells the agent the approval level. See
+[core/README.md](../../core/README.md).
 
 ## What the model sees
 
@@ -266,7 +273,7 @@ mod never receives one — only the NAMES and flags it sent.
   distinct spawn-failure / timeout / invalid-response message — and it never
   embeds the core's stdout/stderr, which must not reach the transcript.
 - **Redaction is exact-byte.** A command that transforms a secret (base64,
-  hashing) can still print a derived form; that is outside the v1 threat model
+  hashing) can still print a derived form; that is outside the threat model
   (accidental leakage). See `core/README.md`.
 - **sudo shim limits** (absolute `/usr/bin/sudo`, nested shells) are documented
   in `core/README.md` and unchanged from the Pi adapter.

@@ -11,9 +11,12 @@ Every call opens nod's own native Run/Deny window; Antigravity raises no prompt
 of its own. The values you are asked for are entered by you in that window, so
 they never reach Antigravity, the model, the adapter or the transcript.
 
-Arguments: `sudo` takes `command` and optional `timeout_seconds`; `secrets`
-takes `command`, `secrets` (names only, at least one) and optional
-`timeout_seconds`. A plain command belongs in agy's normal shell tool: nod
+Arguments: `sudo` takes `command`, `reason` and optional `timeout_seconds`;
+`secrets` takes `command`, `reason`, `secrets` (names only, at least one) and
+optional `timeout_seconds`. **`reason` is required**: one line, at most 200
+characters, written by the agent to say why it runs the command; nod shows it
+above the command in its window, and a missing or invalid reason is refused and
+nothing runs. A plain command belongs in agy's normal shell tool: nod
 refuses a request that needs neither sudo nor a secret.
 
 ## Install
@@ -67,9 +70,20 @@ fields and Run/Deny. Per-backend shape and limits:
 
 ## Working directory
 
-The request carries no `cwd`, so the command runs in the MCP server's working
-directory, as set by Antigravity — not necessarily the project being edited.
+The request carries the MCP server's working directory as an absolute `cwd`,
+as set by Antigravity — not necessarily the project being edited.
 `cd` inside the command if that matters.
+
+## Protocol v2
+
+The plugin runs the Codex adapter's MCP server with `--adapter antigravity`, so
+requests are protocol v2 (`version: 2`, `adapter: {name: "antigravity", version}`,
+`reason`, `cwd`, secret names only) and the window names Antigravity. There is
+no compatibility with v1: on a version mismatch the tool refuses and says to
+update the core with `nod update` or this plugin by re-running
+`nod setup --agents antigravity` (it re-pins `nod-codex`). The core's
+`missing_reason`, `denied`, `window_unavailable` and `timeout` codes come back
+as tool errors.
 
 ## Limits and unverified
 

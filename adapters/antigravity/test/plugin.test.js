@@ -23,7 +23,7 @@ test("mcp_config.json template runs the published nod-codex pinned by a version 
   const c = json("nod/mcp_config.json");
   const s = c.mcpServers.nod;
   assert.equal(s.command, "npx");
-  assert.deepEqual(s.args, ["-y", "nod-codex@__NOD_VERSION__"]);
+  assert.deepEqual(s.args, ["-y", "nod-codex@__NOD_VERSION__", "--adapter", "antigravity"]);
   assert.ok(existsSync(path.join(root, "install.sh")));
 });
 

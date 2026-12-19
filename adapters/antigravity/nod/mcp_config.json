@@ -2,7 +2,7 @@
   "mcpServers": {
     "nod": {
       "command": "npx",
-      "args": ["-y", "nod-codex@__NOD_VERSION__"]
+      "args": ["-y", "nod-codex@__NOD_VERSION__", "--adapter", "antigravity"]
     }
   }
 }

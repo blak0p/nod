@@ -1,11 +1,11 @@
 // Core detection and execution for the nod core binary. Ported from
-// adapters/pi/src/core.ts (same protocol v1 contract). Pure module: no
+// adapters/pi/src/core.ts (same protocol v2 contract). Pure module: no
 // @opencode/plugin import, node --test safe.
 
 import { spawn } from "node:child_process";
 
-/** The protocol version this adapter speaks (protocol v1). */
-export const PROTOCOL_VERSION = 1;
+/** The protocol version this adapter speaks (protocol v2). */
+export const PROTOCOL_VERSION = 2;
 
 /** The exact error required when the core is missing. */
 export const CORE_NOT_FOUND_MESSAGE =
@@ -22,7 +22,11 @@ export class ProtocolMismatchError extends Error {
   constructor(coreProtocol) {
     super(
       `nod core protocol mismatch: this adapter requires protocol ${PROTOCOL_VERSION}, ` +
-        `but the core reports protocol ${coreProtocol}. Update the core or use an adapter that speaks protocol ${coreProtocol}.`,
+        `but the core reports protocol ${coreProtocol}. ${
+          coreProtocol < PROTOCOL_VERSION
+            ? "Update the core with `nod update`."
+            : "Update this plugin: `opencode plugin add nod-opencode@<version>` (or re-run `nod setup --agents opencode`)."
+        }`,
     );
     this.name = "ProtocolMismatchError";
   }

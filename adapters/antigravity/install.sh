@@ -28,7 +28,7 @@ const c = JSON.parse(fs.readFileSync(src, "utf8"));
 const version = JSON.parse(fs.readFileSync(plugin, "utf8")).version;
 if (server) {
   c.mcpServers.nod.command = "node";
-  c.mcpServers.nod.args = [server];
+  c.mcpServers.nod.args = [server, "--adapter", "antigravity"];
 } else {
   c.mcpServers.nod.args = c.mcpServers.nod.args.map((a) => a.replace("__NOD_VERSION__", version));
 }

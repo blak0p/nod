@@ -10,7 +10,8 @@
 // dependencies. Core execution is an injectable dep for the tests.
 
 import { findCore, runExec, SpawnAbortedError } from "./core.js";
-import { buildRequest, formatResult } from "./request.js";
+import { buildRequest, formatResult, reasonError, responseProblem } from "./request.js";
+import { isAbsolute } from "node:path";
 import {
   CANCELLED_WHILE_RUNNING_MESSAGE,
   CANCELLED_NOTHING_RAN_MESSAGE,
@@ -19,13 +20,22 @@ import {
 export const SUDO_TOOL_DESCRIPTION =
   "Run a shell command as root, after the user approves the exact command in nod's " +
   "native window. The command is executed elevated even when it does not start with " +
-  "`sudo`. The agent only sees the output.";
+  "`sudo`. The agent only sees the output. You must give a `reason`: one line, at most " +
+  "200 characters, saying why you run this command.";
 
 export const SECRETS_TOOL_DESCRIPTION =
   "Run a shell command with secret environment variables injected, after the user " +
   "approves the exact command and secret names in nod's native window. The agent " +
   "sends only the secret NAMES: the core collects the values in a native masked " +
-  "dialog and they are never shown to the agent.";
+  "dialog and they are never shown to the agent. You must give a `reason`: one line, at " +
+  "most 200 characters, saying why you run this command.";
+
+const REASON_PROPERTY = {
+  type: "string",
+  maxLength: 200,
+  description:
+    "Required. One line, at most 200 characters: why you run this command. The user reads it above the command in nod's window.",
+};
 
 /** Arguments for `nod_sudo` (S1): the command and an optional timeout. */
 export const SUDO_TOOL_INPUT_SCHEMA = {
@@ -35,12 +45,13 @@ export const SUDO_TOOL_INPUT_SCHEMA = {
       type: "string",
       description: "The shell command to run as root.",
     },
+    reason: REASON_PROPERTY,
     timeout_seconds: {
       type: "number",
       description: "Run timeout in seconds (core default: 600).",
     },
   },
-  required: ["command"],
+  required: ["command", "reason"],
   additionalProperties: false,
 };
 
@@ -52,6 +63,7 @@ export const SECRETS_TOOL_INPUT_SCHEMA = {
       type: "string",
       description: "The shell command to run; refer to secrets as $NAME.",
     },
+    reason: REASON_PROPERTY,
     secrets: {
       type: "array",
       items: { type: "string" },
@@ -64,7 +76,7 @@ export const SECRETS_TOOL_INPUT_SCHEMA = {
       description: "Run timeout in seconds (core default: 600).",
     },
   },
-  required: ["command", "secrets"],
+  required: ["command", "reason", "secrets"],
   additionalProperties: false,
 };
 
@@ -109,7 +121,9 @@ function parseCommand(e) {
   if (command === null || command.trim() === "") {
     return { ok: false, error: COMMAND_ERROR };
   }
-  return { ok: true, command };
+  const badReason = reasonError(e.reason);
+  if (badReason) return { ok: false, error: badReason };
+  return { ok: true, command, reason: e.reason };
 }
 
 /** Validate `nod_sudo` input; fail closed BEFORE any core probe or spawn (S5). */
@@ -120,7 +134,7 @@ function parseSudoInput(e) {
   if (unexpected) return { ok: false, error: unexpected };
   const rest = parseOptional(e);
   if (!rest.ok) return rest;
-  return { ok: true, command: base.command, ...rest };
+  return { ok: true, command: base.command, reason: base.reason, ...rest };
 }
 
 /**
@@ -151,7 +165,7 @@ function parseSecretsInput(e) {
   }
   const rest = parseOptional(e);
   if (!rest.ok) return rest;
-  return { ok: true, command: base.command, secretNames: [...new Set(e.secrets)], ...rest };
+  return { ok: true, command: base.command, reason: base.reason, secretNames: [...new Set(e.secrets)], ...rest };
 }
 
 /**
@@ -160,7 +174,7 @@ function parseSecretsInput(e) {
  * is no ctx.cwd in the plugin context (verifier finding 2), so: an execute
  * context directory field if a future version provides one, else the
  * session's location directory (ctx.location.directory), else undefined (the
- * request then carries no cwd — never the OpenCode server's own
+ * call is refused (cwd is required) — never the OpenCode server's own
  * process.cwd()). `cwd` is NOT a tool argument (T8): the schema keeps the
  * exact two-tool arguments (S1) and no caller supplies it as a tool input.
  */
@@ -181,6 +195,13 @@ function resolveCwd(ctx, context) {
  */
 async function runTool(ctx, context, deps, parsed, buildCoreRequest) {
   const cwd = resolveCwd(ctx, context);
+  // The core requires an absolute cwd and the window shows it: without a
+  // directory source, refuse rather than guess the server's own folder.
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) {
+    throw new Error(
+      "nod needs the session's absolute working directory, and OpenCode did not provide one; nothing ran.",
+    );
+  }
 
   // Locate and validate the core before anything else so a missing or
   // protocol-mismatched core fails fast. The probe is tied to context.signal
@@ -225,6 +246,10 @@ async function runTool(ctx, context, deps, parsed, buildCoreRequest) {
     throw err instanceof Error ? err : new Error(String(err));
   }
 
+  // Protocol v2: refuse on a version mismatch or a named error code.
+  const problem = responseProblem(resp);
+  if (problem) throw new Error(problem);
+
   // S1: return only the core's redacted output, exit code and ok flag.
   return {
     content: [{ type: "text", text: formatResult(resp) }],
@@ -234,7 +259,7 @@ async function runTool(ctx, context, deps, parsed, buildCoreRequest) {
 
 /**
  * Handle one `nod_sudo` call: validate, then run the command through the core
- * with `collect_sudo_password` (the core's native window is the approval).
+ * with `sudo: true` (the core's native window is the approval).
  */
 export async function executeNodSudo(ctx, params, context, deps = {}) {
   const parsed = parseSudoInput(params);
@@ -242,6 +267,7 @@ export async function executeNodSudo(ctx, params, context, deps = {}) {
   return runTool(ctx, context, deps, parsed, ({ cwd }) =>
     buildRequest({
       command: parsed.command,
+      reason: parsed.reason,
       sudo: true,
       timeoutSeconds: parsed.timeoutSeconds,
       cwd,
@@ -251,7 +277,7 @@ export async function executeNodSudo(ctx, params, context, deps = {}) {
 
 /**
  * Handle one `nod_secrets` call: validate, then run the command through the
- * core with `collect_secrets` names (the core's native window is the
+ * core with `secrets` names (the core's native window is the
  * approval; values never transit the plugin).
  */
 export async function executeNodSecrets(ctx, params, context, deps = {}) {
@@ -260,6 +286,7 @@ export async function executeNodSecrets(ctx, params, context, deps = {}) {
   return runTool(ctx, context, deps, parsed, ({ cwd }) =>
     buildRequest({
       command: parsed.command,
+      reason: parsed.reason,
       secretNames: parsed.secretNames,
       timeoutSeconds: parsed.timeoutSeconds,
       cwd,
