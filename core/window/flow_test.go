@@ -22,6 +22,9 @@ type fakeNative struct {
 	once      sync.Once
 	events    []string
 	onRun     func(f *fakeNative)
+	// queue holds Dispatch calls instead of running them (a test flushes).
+	queue    []func()
+	deferred bool
 }
 
 func newFakeNative() *fakeNative {
@@ -41,8 +44,35 @@ func (f *fakeNative) Run() {
 	<-f.terminate
 	f.log("run-returned")
 }
-func (f *fakeNative) Terminate()                     { f.once.Do(func() { close(f.terminate) }) }
-func (f *fakeNative) Dispatch(g func())              { go g() }
+func (f *fakeNative) Terminate() { f.once.Do(func() { close(f.terminate) }) }
+func (f *fakeNative) Dispatch(g func()) {
+	f.mu.Lock()
+	if f.deferred {
+		f.queue = append(f.queue, g)
+		f.mu.Unlock()
+		return
+	}
+	f.mu.Unlock()
+	go g()
+}
+
+// flush runs queued dispatches in order, like one UI loop iteration each,
+// including ones queued meanwhile; it returns how many ran.
+func (f *fakeNative) flush() int {
+	n := 0
+	for {
+		f.mu.Lock()
+		if len(f.queue) == 0 {
+			f.mu.Unlock()
+			return n
+		}
+		g := f.queue[0]
+		f.queue = f.queue[1:]
+		f.mu.Unlock()
+		g()
+		n++
+	}
+}
 func (f *fakeNative) Destroy()                       { f.log("destroy") }
 func (f *fakeNative) Window() unsafe.Pointer         { return nil }
 func (f *fakeNative) SetTitle(string)                {}
@@ -176,5 +206,48 @@ func TestApproveFailureMessageReachesPage(t *testing.T) {
 	}
 	if contains(msg, "s3cret") {
 		t.Fatalf("message leaks a value: %q", msg)
+	}
+}
+
+// go-webview resolves the page's promise after the binding returns; ending
+// the loop inside the binding tears the view down first (GTK CRITICAL
+// "WEBKIT_IS_WEB_VIEW" on stderr). Terminate must wait for the UI loop.
+func TestBindingsDoNotTerminateInsideTheCall(t *testing.T) {
+	for _, answer := range []string{"approve", "deny"} {
+		t.Run(answer, func(t *testing.T) {
+			f := newFakeNative()
+			f.deferred = true
+			f.onRun = func(f *fakeNative) {
+				if answer == "approve" {
+					if msg := f.approve([]string{"x"}); msg != "" {
+						t.Error(msg)
+					}
+				} else {
+					f.deny()
+				}
+				select {
+				case <-f.terminate:
+					t.Error("terminated inside the binding")
+				default:
+				}
+				// Let the page's reply go out first: queue one more UI task,
+				// then the loop drains.
+				f.Dispatch(func() {})
+				for i := 0; i < 50; i++ {
+					f.flush()
+					select {
+					case <-f.terminate:
+						return
+					default:
+					}
+				}
+				t.Error("never terminated after the loop ran")
+				f.Terminate()
+			}
+			_, err := open(context.Background(), Page{Fields: []Field{{Label: "X"}}}, func() nativeWindow { return f })
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -271,3 +271,58 @@ func TestRenderFixedKeyBehaviour(t *testing.T) {
 		t.Fatal("values must only travel through the webview binding")
 	}
 }
+
+func TestRenderRevealToggleOnlyWithFields(t *testing.T) {
+	p := samplePage()
+	if n := strings.Count(mustRender(t, p), `class="reveal"`); n != 1 {
+		t.Fatalf("%d reveal buttons for one field, want 1", n)
+	}
+	p.Fields = []Field{{Label: "A"}, {Label: "B"}}
+	if n := strings.Count(mustRender(t, p), `class="reveal"`); n != 2 {
+		t.Fatalf("%d reveal buttons for two fields, want 2", n)
+	}
+	p.Fields = nil
+	if strings.Contains(mustRender(t, p), `class="reveal"`) {
+		t.Fatal("no field: no reveal button expected")
+	}
+}
+
+func TestRenderRevealToggleStartsHiddenAndLabelled(t *testing.T) {
+	html := mustRender(t, samplePage())
+	if !strings.Contains(html, `<input id="f0" type="password"`) {
+		t.Fatal("the field must start as type=password")
+	}
+	for _, want := range []string{
+		`class="reveal" type="button" aria-label="Show value" aria-pressed="false"`,
+		`'Show value'`, `'Hide value'`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+}
+
+func TestRevealToggleDoesNotApproveOrTakeFocus(t *testing.T) {
+	html := mustRender(t, samplePage())
+	if !strings.Contains(html, "denyBtn.focus()") {
+		t.Fatal("Deny keeps the initial focus")
+	}
+	i := strings.Index(html, "function toggleReveal")
+	if i < 0 {
+		t.Fatal("toggleReveal missing")
+	}
+	body := html[i : i+strings.Index(html[i:], "\n  }\n")]
+	for _, bad := range []string{"approve(", "deny(", "nodApprove", "nodDeny", ".value", "console", "fetch", "XMLHttp", ".focus("} {
+		if strings.Contains(body, bad) {
+			t.Errorf("toggleReveal uses %q", bad)
+		}
+	}
+	for _, want := range []string{"'text'", "'password'"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("toggleReveal lacks %s", want)
+		}
+	}
+	if !strings.Contains(html, "classList.contains('reveal')") {
+		t.Error("keydown must let Enter through on the reveal button")
+	}
+}
