@@ -71,8 +71,8 @@ USER`. Without `DISPLAY`/`WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`/
 `DBUS_SESSION_BUS_ADDRESS` the core's approval window cannot open on
 Linux. The line above passes those through (verified with codex 0.175.0: the
 probe saw all of them once `env_vars` was set). On macOS none of the Linux
-display variables are needed; the line is harmless there. A terminal-only
-The window belongs to the core process, which has no terminal of its own.
+display variables are needed; the line is harmless there. The window belongs
+to the core process, which has no terminal of its own.
 
 **Working directory:** the request carries the MCP server's working directory
 as an absolute `cwd` — the directory Codex was launched from (its launch dir),

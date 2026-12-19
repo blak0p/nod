@@ -128,14 +128,8 @@ func TestCLI(t *testing.T) {
 	})
 
 	t.Run("exec redacts secrets", func(t *testing.T) {
-		skipOnWindows(t, "the fake prompt program is a /bin/sh script")
 		dir := t.TempDir()
-		prompt := filepath.Join(dir, "fake-prompt")
-		if err := os.WriteFile(prompt, []byte("#!/bin/sh\nprintf '%s\\n' abc-999\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		cmd := exec.Command(bin, "exec")
-		cmd.Env = append(os.Environ(), "NOD_ASKPASS_PROGRAM="+prompt)
 		cmd.Stdin = strings.NewReader(v2Request(echoEnv("echo %s", "TOKEN"), []string{"TOKEN"}, false, dir))
 		out, err := cmd.Output()
 		if err != nil {

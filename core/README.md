@@ -205,38 +205,40 @@ windows). It is the **only** approval: if it cannot open, nod refuses with
 `error_code: "window_unavailable"` and a message naming what to install; there
 is no fallback to a system dialog.
 
-Layout, top to bottom, always the same: the level band (a placeholder until the
-levels are wired) with the adapter name and version; «El agente dice» with the
-reason; the full command, monospace, wrapped and scrollable, never truncated,
-with control, bidi, zero-width and invisible characters shown escaped
-(`\x1b`, `<U+202E>`, `<U+200B>`); nod's facts, always present and in this
-order: **Programa**, **Carpeta**, **Secretos** (`ninguno` when empty), **Root**
-(`no`/`sí`); one masked field per secret plus the sudo password when collected;
-**Denegar** and **Ejecutar**.
+Layout, top to bottom, always the same: a `nod · approval` header; "<Agent>
+wants to run"; the agent's reason; the full command with a `$`, monospace,
+wrapped and scrollable, never truncated, with control, bidi, zero-width and
+invisible characters shown escaped (`\x1b`, `<U+202E>`, `<U+200B>`); context
+chips, only what applies (`in <folder>`, `uses <SECRET>`, `as root`; a fact
+that is new since last time is a gold chip); one masked field per secret plus
+the sudo password when collected, each with an eye toggle to show the value
+(masked again on every open); **Deny** and **Approve · N**, where N is the
+countdown.
 
-Keys: **Denegar has the focus**. Enter alone never approves. **Ctrl+Enter** or a
-mouse click on **Ejecutar** approves (a keyboard-triggered click is ignored);
-**Esc**, **Denegar** and closing the window deny. Ejecutar stays disabled while
+Keys: **Deny has the focus**. Enter alone never approves. **Ctrl+Enter** or a
+mouse click on **Approve** approves (a keyboard-triggered click is ignored);
+**Esc**, **Deny** and closing the window deny. Approve stays disabled while
 any masked field is empty. Values travel from the page to Go only through the
 webview binding (`nodApprove`), never in the URL or the HTML, and are never
 logged.
 
 Levels (S8): the core looks the request identity up in the repeat store before
-opening. A **repeated** call is **medium** (band `REPETIDO`, 1 s cooldown); a
-new one is **heavy** (band `NUEVO`, 3 s cooldown) and each new fact (Programa,
-Carpeta, Secretos, Root) is marked «◆ nuevo», strongly highlighted in heavy.
-When each value was seen before but not together, the band reads
-`NUEVO · combinación nueva` with no fact marked. An undeterminable command, or a
+opening. A **repeated** call is **medium** (1 s countdown); a new one is
+**heavy** (3 s countdown, gold top line and gold command bar) and each new
+fact is a gold chip. No level word is shown. An undeterminable command, or a
 store that cannot be opened, is always heavy. The identity is recorded only
 after a successful approval. The response never carries the level. Gates in the
-page (`window.nodGates`, all must return true): **cooldown** (Ejecutar shows a
-countdown, e.g. `Ejecutar (3)`; it closes when the window loses focus and
+page (`window.nodGates`, all must return true): **cooldown** (the button shows
+the countdown, e.g. `Approve · 3`; it closes when the window loses focus and
 restarts from the full value when it regains it) and **scroll** (a command that
 overflows its box must be scrolled to its end; the page says so in the status
 line). `Ctrl+Enter` respects the gates too. Page data attributes on `<body>`:
 `data-level`, `data-cooldown-ms`, `data-require-scroll`; Go side:
-`window.Page.Level`, `LevelLabel`, `CooldownMS`, `RequireScroll`, `Fact.New`.
-T7 restyles the page (the ids are what the script uses).
+`window.Page.Level`, `CooldownMS`, `RequireScroll`, `Chip.New`.
+
+Known stderr line: on Linux, JavaScriptCore prints `Overriding existing handler
+for signal 10. Set JSC_SIGNAL_FOR_GC ...` because the Go runtime already owns
+that signal handler. It is cosmetic and left as is.
 
 Requirements: Linux needs `webkit2gtk-4.1` (Debian/Ubuntu
 `libwebkit2gtk-4.1-0`, Fedora `webkit2gtk4.1`, Arch `webkit2gtk-4.1`) and a

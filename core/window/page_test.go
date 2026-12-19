@@ -326,3 +326,15 @@ func TestRevealToggleDoesNotApproveOrTakeFocus(t *testing.T) {
 		t.Error("keydown must let Enter through on the reveal button")
 	}
 }
+
+func TestRenderEscapesHiddenCharactersInEveryField(t *testing.T) {
+	p := Page{AgentName: "P‮i\x1b", Reason: "r​x", Command: "echo hi", RequireScroll: true,
+		Chips:  []Chip{{Verb: "in", Value: "/tmp/a\nb‮/c\x1b[2J"}, {Verb: "uses", Value: "T​OK\nEN"}},
+		Fields: []Field{{Label: "T‮OK\nEN"}}}
+	h := mustRender(t, p)
+	for _, bad := range []string{"‮", "​", "\x1b", "/tmp/a\nb"} {
+		if strings.Contains(h, bad) {
+			t.Errorf("raw %q reached the page", bad)
+		}
+	}
+}

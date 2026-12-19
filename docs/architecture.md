@@ -23,7 +23,7 @@ flowchart LR
 | Protocol | `core/protocol` | Request/response types and validation |
 | Runner | `core/runner` | Runs the command, timeouts, process-tree kill, redaction of the output |
 | Window | `core/window` | The approval window: embedded HTML in the system webview (`go-webview`, purego), page rendering, escaping of hidden characters, fail-closed opener, the pinned native library |
-| Prompt | `core/prompt` | Builds the window data from a request (level from the repeat lookup, facts with the new ones marked, fields), records the identity after an approval, the window lock and the outcome mapping; the old system-dialog backends stay until T9 |
+| Prompt | `core/prompt` | Builds the window data from a request (level from the repeat lookup, facts with the new ones marked, fields), records the identity after an approval, the window lock and the outcome mapping |
 | OS adapters | `core/osadapter` | Everything that differs per OS |
 | Identity | `core/identity` | What makes two requests "the same": secret names (sudo as `root`), the programs the command runs (parsed with `mvdan.cc/sh`, wrappers unwrapped), and the folder (git root or cwd) |
 | Repeat | `core/repeat` | Per-user state file (temp dir, 0600, atomic) of keyed HMAC-SHA256 hashes of each identity and each field, 4 h expiry (`repeat_ttl` in the user config `config.json`; the environment is ignored); read by `core/prompt` to pick the level, recorded after an approval |
@@ -61,11 +61,12 @@ Every agent sends names only; the core is the only place values are collected.
 For each request the core:
 
 1. shows **one approval window** (the core's own, see below) with the agent's
-   reason (labelled as what the agent says, above the command), the requesting
-   adapter, the exact command and nod's facts (Programa, Carpeta, Secretos,
-   Root);
+   reason, the exact command (with a `$`) and nod's facts as chips
+   (`in <folder>`, `uses <SECRET>`, `as root`; a fact that is new since last
+   time is a gold chip), under a `nod · approval` header and "<Agent> wants to
+   run";
 2. shows one masked field per value, the sudo password last;
-3. on **Ejecutar** (click or Ctrl+Enter), runs the command. On Denegar, Esc,
+3. on **Approve · N** (click or Ctrl+Enter; N is the countdown), runs the command. On Deny, Esc,
    closing the window, an empty value or any failure, nothing runs. If the
    window cannot open, nod refuses with `window_unavailable`: no fallback.
 

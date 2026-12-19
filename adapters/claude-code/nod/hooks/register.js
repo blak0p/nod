@@ -6,7 +6,7 @@
 // variables. Each call always requests the sudo password or at least one named
 // value, so the core always opens its native Run/Deny window — that window is
 // the ONLY approval (S4). The mod registers no `tool.check` hook and never
-// shows a chat dialog; nothing is approved in the chat.
+// shows a chat prompt; nothing is approved in the chat.
 //
 // Secret values and the sudo password NEVER enter Claude Code: the protocol v2
 // request carries `reason`, `command`, `cwd`, secret NAMES and the `sudo` flag
@@ -17,12 +17,12 @@
 //
 // Process API: $.process.run with one-shot stdin, verified on 2.1.318 (L5c);
 // $.process.open (2.1.336+) is not needed. $.process.run defaults to a 30 s
-// timeout and caps at 10 min (S5): the native dialogs wait INSIDE the core
+// timeout and caps at 10 min (S5): the approval windows wait INSIDE the core
 // process, so the run timeout must cover the approval window plus the command,
 // never the 30 s default, and a timeout yields a clear ok:false result. The
-// core's approval dialog waits on its own fixed limit (5 min, promptTimeout in
+// core's approval window waits on its own fixed limit (5 min, promptTimeout in
 // core/runner/runner.go) and the request's timeout_seconds bounds ONLY the
-// command, starting after Run — so one core call can last dialog + command.
+// command, starting after Run — so one core call can last window + command.
 // The adapter's run timeout is core command timeout + approval limit + a grace
 // margin (capped at 10 min), and the core timeout it sends is capped at 295 s,
 // so the core times out cleanly and reports instead of being killed — killing
@@ -84,7 +84,7 @@ function isAbsolute(p) {
 }
 
 // $.process.run: default 30 s, max 10 min (S5). The core enforces
-// timeout_seconds itself for the command; the approval dialog runs on its own
+// timeout_seconds itself for the command; the approval window runs on its own
 // fixed limit outside it. The adapter clamps to what $.process.run allows.
 export const DEFAULT_TIMEOUT_SECONDS = 600;
 export const MAX_RUN_TIMEOUT_MS = 600_000;
@@ -93,11 +93,11 @@ export const MAX_RUN_TIMEOUT_MS = 600_000;
 // deadline first and reports the timeout cleanly. Killing `nod exec` mid-run
 // would orphan the command's process group.
 export const RUN_TIMEOUT_GRACE_MS = 5_000;
-// The core's approval dialog waits on its own fixed limit before the request's
+// The core's approval window waits on its own fixed limit before the request's
 // timeout_seconds starts counting (promptTimeout in core/runner/runner.go:
-// 5 * time.Minute). Mirrored here so the run timeout covers dialog + command.
+// 5 * time.Minute). Mirrored here so the run timeout covers window + command.
 export const CORE_APPROVAL_TIMEOUT_MS = 300_000;
-// The core command timeout is capped so dialog + command + grace fit the
+// The core command timeout is capped so window + command + grace fit the
 // 10-min max: (600000 - 300000 - 5000) / 1000 = 295 s.
 export const CORE_MAX_TIMEOUT_SECONDS =
   (MAX_RUN_TIMEOUT_MS - CORE_APPROVAL_TIMEOUT_MS - RUN_TIMEOUT_GRACE_MS) / 1000; // 295
@@ -249,7 +249,7 @@ function prevIsEmojiOrEmojiPresentation(cps, i) {
 }
 
 /**
- * Reject a command that could render differently in the approval dialog than
+ * Reject a command that could render differently in the approval window than
  * it runs, or that carries invisible/bidi/format Unicode. Returns an error
  * message naming the character class and code point (exactly once), or null
  * when the command is clean. The message NEVER contains the command text.
@@ -412,7 +412,7 @@ export const SECRETS_INPUT_SCHEMA = {
       items: { type: "string" },
       minItems: 1,
       description:
-        "Env-var NAMES whose values must be injected (at least one). The values are typed into a native masked dialog by the nod core, never in this chat.",
+        "Env-var NAMES whose values must be injected (at least one). The values are typed into the nod approval window by the core, never in this chat.",
     },
     timeout_seconds: {
       type: "number",
@@ -633,7 +633,7 @@ function timeoutClampNote(requested) {
  * core deadline (approval window + grace margin) within the 10-min
  * $.process.run cap. Clamped to [1, CORE_MAX_TIMEOUT_SECONDS] seconds; with no
  * request the default is that cap (the agent's commands get the full command
- * budget the 10-min cap allows alongside the 5-min dialog).
+ * budget the 10-min cap allows alongside the 5-min window).
  */
 export function resolveTimeoutSeconds(requested) {
   const seconds = requested !== undefined ? Math.floor(requested) : DEFAULT_TIMEOUT_SECONDS;
@@ -642,8 +642,8 @@ export function resolveTimeoutSeconds(requested) {
 
 /**
  * $.process.run timeout: the core command timeout plus the core's fixed
- * approval-dialog limit plus the grace margin, capped at the 10-minute max.
- * Never the 30 s default, because the native secret/sudo dialogs wait inside
+ * approval-window limit plus the grace margin, capped at the 10-minute max.
+ * Never the 30 s default, because the nod approval windows wait inside
  * the core process BEFORE timeout_seconds starts counting (S5); always above
  * the core's own worst-case deadline so the core times out cleanly and reports
  * instead of being killed (a kill would orphan the command's process group).
@@ -790,7 +790,7 @@ async function runNodHandler(kind, $, e, deps = {}) {
     }
 
     // The request's core timeout and the adapter's run timeout are always
-    // consistent: adapter = dialog + core + grace, within the 10-min cap.
+    // consistent: adapter = window + core + grace, within the 10-min cap.
     const coreTimeoutSeconds = resolveTimeoutSeconds(timeoutSeconds);
     const cwd = deps.cwd ?? currentCwd();
     if (typeof cwd !== "string" || !isAbsolute(cwd)) {
