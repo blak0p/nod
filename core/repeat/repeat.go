@@ -13,9 +13,9 @@
 // treated as empty and replaced on the next write. Concurrent writers use
 // atomic rename: a lost update is possible, a torn file is not.
 //
-// TTL: DefaultTTL is 4 hours; NOD_REPEAT_TTL (a Go duration such as 4h or
-// 30m) overrides it through TTLFromEnv; invalid or non-positive values fall
-// back to the default.
+// TTL: DefaultTTL is 4 hours; "repeat_ttl" (a Go duration such as 4h or 30m)
+// in the user's config.json overrides it through TTLFromConfig; invalid or
+// non-positive values fall back to the default. NOD_REPEAT_TTL has no effect.
 package repeat
 
 import (
@@ -38,13 +38,39 @@ const FileName = "repeat.json"
 // DefaultTTL is how long an unused entry stays repeated.
 const DefaultTTL = 4 * time.Hour
 
-// TTLEnv names the environment variable that overrides DefaultTTL.
-const TTLEnv = "NOD_REPEAT_TTL"
+// ConfigDir is the user-owned configuration directory of nod:
+// os.UserConfigDir()/nod (~/.config/nod on Linux). os.UserConfigDir reads
+// XDG_CONFIG_HOME/HOME (AppData on Windows) from nod's environment, which the
+// agent's process provides: this keeps the TTL out of a plain variable, it
+// does not defend against a malicious agent (outside the threat model).
+func ConfigDir() (string, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "nod"), nil
+}
 
-// TTLFromEnv returns the TTL from NOD_REPEAT_TTL, or DefaultTTL when unset,
-// unparsable or not positive.
-func TTLFromEnv() time.Duration {
-	d, err := time.ParseDuration(os.Getenv(TTLEnv))
+// ConfigFile is the configuration file inside ConfigDir.
+const ConfigFile = "config.json"
+
+// TTLFromConfig returns the TTL from <dir>/config.json
+// (`{"repeat_ttl": "30m"}`, a Go duration), or DefaultTTL when the file is
+// missing, unreadable, malformed, or the value is unparsable, zero or
+// negative. The environment is deliberately not consulted: it comes from the
+// agent-spawned process (L18a).
+func TTLFromConfig(dir string) time.Duration {
+	raw, err := os.ReadFile(filepath.Join(dir, ConfigFile))
+	if err != nil {
+		return DefaultTTL
+	}
+	var cfg struct {
+		RepeatTTL string `json:"repeat_ttl"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil {
+		return DefaultTTL
+	}
+	d, err := time.ParseDuration(cfg.RepeatTTL)
 	if err != nil || d <= 0 {
 		return DefaultTTL
 	}

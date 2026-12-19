@@ -12,7 +12,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"time"
 
+	"nod/core/measure"
 	"nod/core/protocol"
 	"nod/core/runner"
 	"nod/core/setup"
@@ -26,11 +28,12 @@ var nodVersion = "0.1.0"
 // maxRequestBytes bounds the request read from stdin.
 const maxRequestBytes = 1 << 20
 
-const usage = "usage: nod <version|exec|setup|update>\n" +
+const usage = "usage: nod <version|exec|setup|update|stats>\n" +
 	"  version  print the binary and protocol versions as JSON\n" +
 	"  exec     read one JSON request on stdin, run it, print one JSON response\n" +
 	"  setup    detect installed agents and configure the nod adapter for the chosen ones\n" +
-	"  update   update the nod binary and the adapters installed by setup (--check, --version X.Y.Z)\n"
+	"  update   update the nod binary and the adapters installed by setup (--check, --version X.Y.Z)\n" +
+	"  stats    print the median time to approve in the last 7 days (local data, never sent)\n"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -50,6 +53,8 @@ func main() {
 		os.Exit(code)
 	case "update":
 		os.Exit(runUpdate(os.Args[2:]))
+	case "stats":
+		os.Exit(runStats(os.Stdout, os.Stderr))
 	case "askpass": // internal: SUDO_ASKPASS helper spawned by sudo
 		os.Exit(askpass(os.Args[2:]))
 	default:
@@ -186,4 +191,32 @@ func writeJSON(v any) {
 		fmt.Fprintln(os.Stderr, "nod: could not write response:", err)
 		os.Exit(1)
 	}
+}
+
+// statsWindow is how far back `nod stats` looks.
+const statsWindow = 7 * 24 * time.Hour
+
+// runStats prints the local approval-time summary (S10): one line per level,
+// heavy then medium. The data never leaves the machine.
+func runStats(stdout, stderr io.Writer) int {
+	dir, err := measure.Dir()
+	if err != nil {
+		fmt.Fprintln(stderr, "nod stats: cannot locate the cache directory:", err)
+		return 1
+	}
+	sum := measure.Summary(dir, time.Now(), statsWindow)
+	for _, level := range []string{"heavy", "medium"} {
+		st, ok := sum[level]
+		if !ok {
+			fmt.Fprintf(stdout, "%s: no approvals in the last 7 days\n", level)
+			continue
+		}
+		noun := "approvals"
+		if st.Count == 1 {
+			noun = "approval"
+		}
+		fmt.Fprintf(stdout, "%s: %d %s, median %.1fs\n", level, st.Count, noun, st.Median.Seconds())
+	}
+	fmt.Fprintf(stdout, "This data stays on this machine and is never sent anywhere: %s\n", measure.File(dir))
+	return 0
 }

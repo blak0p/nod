@@ -12,6 +12,23 @@ process; a request never carries a value.
 | `nod version` | Prints `{"nod":"0.1.0","protocol":2}` |
 | `nod exec` | Reads one JSON request on stdin, runs it, prints one JSON response |
 | `nod setup` | Detects installed agents and configures the nod adapter for the chosen ones (`--agents a,b`, `--all-detected`, `--dry-run`; see the top-level README). Exit 0 success, 1 an agent failed, 2 usage error |
+| `nod stats` | Prints, for the last 7 days, the number of approvals and the median time the human took to approve, one line per level (`heavy`, then `medium`), and the path of the data file. Exit 0, or 1 if the cache directory cannot be found |
+
+### Local approval-time measurement
+
+After each approved window, nod appends one line to `approvals.jsonl` in
+`nod/` under the user cache directory (`~/.cache/nod` on Linux): `{"t": unix
+seconds, "level": "heavy"|"medium", "ms": milliseconds}`. Nothing else is
+stored (no command, reason, folder, program or secret name or value), the
+file is `0600` in a `0700` directory, it keeps at most the newest 1000 to 2000
+lines, and nothing leaves the machine. It lets you check that a heavy window
+is read (the median time to approve). The time runs from the moment the
+window opens until Ejecutar is pressed, so it includes the cooldown (3 s
+heavy, 1 s medium): no value is below it. Denied or closed windows record
+nothing; a failure to write never affects an approval. An existing `nod`
+cache directory is tightened to `0700`; a symlinked directory or file is
+refused. Test binaries never write it. To delete it, remove that file (or the
+`nod` cache directory).
 
 Any other argument prints the usage to stderr and exits with code 2.
 
@@ -178,11 +195,24 @@ mouse click on **Ejecutar** approves (a keyboard-triggered click is ignored);
 **Esc**, **Denegar** and closing the window deny. Ejecutar stays disabled while
 any masked field is empty. Values travel from the page to Go only through the
 webview binding (`nodApprove`), never in the URL or the HTML, and are never
-logged. Cooldowns, the scroll gate, the focus restart and the «◆ nuevo» mark are
-T8: the page has `window.nodGates` (functions that must all return true) and
-`data-cooldown-ms`, `data-require-scroll` and `data-level` on `<body>`; the Go
-side has `window.Page.CooldownMS`, `RequireScroll`, `Level`, `LevelLabel` and
-`Field.New`. T7 restyles the page (the ids are what the script uses).
+logged.
+
+Levels (S8): the core looks the request identity up in the repeat store before
+opening. A **repeated** call is **medium** (band `REPETIDO`, 1 s cooldown); a
+new one is **heavy** (band `NUEVO`, 3 s cooldown) and each new fact (Programa,
+Carpeta, Secretos, Root) is marked «◆ nuevo», strongly highlighted in heavy.
+When each value was seen before but not together, the band reads
+`NUEVO · combinación nueva` with no fact marked. An undeterminable command, or a
+store that cannot be opened, is always heavy. The identity is recorded only
+after a successful approval. The response never carries the level. Gates in the
+page (`window.nodGates`, all must return true): **cooldown** (Ejecutar shows a
+countdown, e.g. `Ejecutar (3)`; it closes when the window loses focus and
+restarts from the full value when it regains it) and **scroll** (a command that
+overflows its box must be scrolled to its end; the page says so in the status
+line). `Ctrl+Enter` respects the gates too. Page data attributes on `<body>`:
+`data-level`, `data-cooldown-ms`, `data-require-scroll`; Go side:
+`window.Page.Level`, `LevelLabel`, `CooldownMS`, `RequireScroll`, `Fact.New`.
+T7 restyles the page (the ids are what the script uses).
 
 Requirements: Linux needs `webkit2gtk-4.1` (Debian/Ubuntu
 `libwebkit2gtk-4.1-0`, Fedora `webkit2gtk4.1`, Arch `webkit2gtk-4.1`) and a
@@ -367,15 +397,24 @@ for lines of 4 characters or more. Redaction matches exact bytes: a command that
 transforms a secret (base64, hashing, reversing) can still print a derived form.
 That is outside the threat model (accidental leakage).
 
-## Repeat state (`core/repeat`, not wired yet)
+## Repeat state (`core/repeat`)
 
 Remembers which request identities were approved, to tell repeated from new.
 It keeps only HMAC-SHA256 hashes (random per-state key in the same file) of each
 identity and of each field, never plain folders, programs or secret names. The
 file `repeat.json` sits in a per-user directory under the OS temp dir
 (`nod-<uid>`, 0700 on Unix; the file is 0600 and replaced atomically), so a
-reboot clears it. Entries unused for 4 hours expire; set `NOD_REPEAT_TTL` to a
-Go duration (`30m`, `8h`) to change it; an invalid value falls back to 4 hours.
+reboot clears it. Entries unused for 4 hours expire; to change it set
+`{"repeat_ttl": "30m"}` (a Go duration) in `config.json` in the user config
+directory: Linux `~/.config/nod/config.json`, macOS
+`~/Library/Application Support/nod/config.json`, Windows
+`%AppData%\nod\config.json`. A missing, malformed or non-positive value falls
+back to 4 hours. `NOD_REPEAT_TTL` has no effect: the TTL is not a plain variable in the
+agent's environment. This is not a guarantee against a hostile agent: the
+config directory itself is found through `XDG_CONFIG_HOME`/`HOME` (`AppData` on
+Windows) and the state directory through the temp dir, all inherited from the
+agent's process. That is within the threat model (accidental leak, not a
+malicious agent), and a repeated call still shows the full window.
 A corrupt file counts as empty. Undeterminable identities are never repeated or
 stored.
 

@@ -501,7 +501,7 @@ exit 1
 		cmd := exec.Command(bin, "frobnicate")
 		out, err := cmd.CombinedOutput()
 		ee, ok := err.(*exec.ExitError)
-		if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "usage: nod <version|exec|setup|update>") {
+		if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "usage: nod <version|exec|setup|update|stats>") {
 			t.Fatalf("err=%v out=%q", err, out)
 		}
 	})

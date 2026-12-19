@@ -215,19 +215,67 @@ func TestCorruptFileIsEmptyAndReplaced(t *testing.T) {
 	}
 }
 
-func TestTTLFromEnv(t *testing.T) {
+func TestTTLFromConfig(t *testing.T) {
 	cases := map[string]time.Duration{
-		"": DefaultTTL, "30m": 30 * time.Minute, "4h": 4 * time.Hour,
-		"abc": DefaultTTL, "-5m": DefaultTTL, "0": DefaultTTL, "10": DefaultTTL,
+		`{"repeat_ttl": "30m"}`: 30 * time.Minute,
+		`{"repeat_ttl": "8h"}`:  8 * time.Hour,
+		`{"repeat_ttl": "abc"}`: DefaultTTL,
+		`{"repeat_ttl": "-5m"}`: DefaultTTL,
+		`{"repeat_ttl": "0"}`:   DefaultTTL,
+		`{"repeat_ttl": "10"}`:  DefaultTTL,
+		`{"repeat_ttl": 30}`:    DefaultTTL,
+		`{"repeat_ttl": ""}`:    DefaultTTL,
+		`{}`:                    DefaultTTL,
+		`{not json`:             DefaultTTL,
+		``:                      DefaultTTL,
 	}
-	for in, want := range cases {
-		t.Setenv("NOD_REPEAT_TTL", in)
-		if got := TTLFromEnv(); got != want {
-			t.Errorf("%q: %v want %v", in, got, want)
+	for body, want := range cases {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
 		}
+		if got := TTLFromConfig(dir); got != want {
+			t.Errorf("%q: %v want %v", body, got, want)
+		}
+	}
+	if got := TTLFromConfig(t.TempDir()); got != DefaultTTL {
+		t.Errorf("missing file: %v", got)
+	}
+	// A directory where the file should be is unreadable.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "config.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := TTLFromConfig(dir); got != DefaultTTL {
+		t.Errorf("unreadable: %v", got)
 	}
 	if DefaultTTL != 4*time.Hour {
 		t.Fatal("default must be 4h")
+	}
+}
+
+func TestTTLIgnoresEnvironment(t *testing.T) {
+	t.Setenv("NOD_REPEAT_TTL", "1m")
+	if got := TTLFromConfig(t.TempDir()); got != DefaultTTL {
+		t.Fatalf("NOD_REPEAT_TTL changed the TTL to %v", got)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"repeat_ttl":"30m"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := TTLFromConfig(dir); got != 30*time.Minute {
+		t.Fatalf("config must win over the environment, got %v", got)
+	}
+}
+
+func TestConfigDirIsUserConfigDirNod(t *testing.T) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		t.Skip("no user config dir")
+	}
+	got, err := ConfigDir()
+	if err != nil || got != filepath.Join(base, "nod") {
+		t.Fatalf("ConfigDir = %q, %v; want %q", got, err, filepath.Join(base, "nod"))
 	}
 }
 
