@@ -1,0 +1,10 @@
+{
+  "title": "nod approval window",
+  "brief": "Three visual design directions for nod's approval window (T7, S7/S8): a small native webview window that asks the human to approve a command an AI agent wants to run. Each artboard shows three states side by side — heavy NEW (3 s cooldown running, scroll not done), medium REPEATED (1 s cooldown, ready), and sudo with a masked password field — keeping every element and behavior of core/window/approval.html: agent name and one-line reason, full command, Program/Folder/Secrets/Root facts with ◆ new markers, masked values, Deny initially focused, Approve only by Ctrl+Enter or mouse click, Esc/Deny deny, scroll gate, and cooldown restart on focus. English only. Self-contained HTML/CSS/JS, system font stacks, no external resources, light and dark via prefers-color-scheme. Production window is 760 × 720; artboards show it at 512 px wide.",
+  "feature": "odd/tasks/nod-v0.2.md",
+  "artboards": [
+    { "file": "01-ledger.html", "title": "Ledger — strict receipt", "tradeoff": "Most literal record of what nod knows; density and monospace make ◆ new markers and the full command impossible to miss. Cost: a colder, less forgiving look than a native dialog.", "width": 1680, "height": 1080 },
+    { "file": "02-native-card.html", "title": "Native card — calm confirmation", "tradeoff": "Least friction to recognise; feels like the system dialogs people already trust, and keeps a repeated approval calm. Cost: a gentler heavy state that relies on the pill, the coloured edge and ◆ new chips instead of a full-bleed band.", "width": 1680, "height": 1080 },
+    { "file": "03-gates-first.html", "title": "Gates first — show why Approve is locked", "tradeoff": "Strongest forcing function: a live checklist makes the friction read as information, not a bug. Cost: vertical space and a narrower command column, which makes long commands wrap sooner and leans harder on the scroll gate.", "width": 1680, "height": 1080 }
+  ]
+}

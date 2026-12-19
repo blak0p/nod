@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nod approval window — 03 Gates first</title>
+<style>
+  :root{
+    --page:#e9ebee; --win:#ffffff; --ink:#16181d; --muted:#565d66;
+    --hair:#cfd4da; --inset:#f4f5f7; --gate-bg:#f4f5f7;
+    --heavy:#b91c1c; --heavy-ink:#ffffff; --heavy-bg:#fee2e2; --heavy-text:#991b1b;
+    --medium-bg:#ccfbf1; --medium-ink:#134e4a;
+    --focus:#2563eb; --approve:#111827; --approve-ink:#ffffff;
+    --disabled-bg:#e2e5e9; --disabled-ink:#71767e;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --page:#101315; --win:#1a1f24; --ink:#e8ecef; --muted:#a8b1ba;
+      --hair:#353d45; --inset:#13181d; --gate-bg:#13181d;
+      --heavy:#b91c1c; --heavy-ink:#ffffff; --heavy-bg:#450a0a; --heavy-text:#fecaca;
+      --medium-bg:#042f2e; --medium-ink:#99f6e4;
+      --focus:#93c5fd; --approve:#f8fafc; --approve-ink:#111827;
+      --disabled-bg:#2a3138; --disabled-ink:#8a949c;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--page);color:var(--ink);line-height:1.5;
+    font-family:ui-sans-system,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+  .board-head{max-width:1680px;margin:0 auto;padding:28px 32px 8px}
+  .eyebrow{margin:0;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  h1{margin:6px 0 8px;font-size:30px;line-height:1.15}
+  .lede{margin:0;max-width:72ch}
+  .notes{margin:10px 0 0;font-size:14px;color:var(--muted)}
+  .notes code,.caption code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .keys{list-style:none;display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 0;padding:0;font-size:13px}
+  .keys li{border:1px solid var(--hair);border-radius:6px;padding:4px 12px;background:var(--win)}
+  .board{max-width:1680px;margin:0 auto;padding:24px 32px 8px;
+    display:grid;grid-template-columns:repeat(3,minmax(0,512px));gap:28px;justify-content:center}
+  @media (max-width:1100px){ .board{grid-template-columns:minmax(0,512px)} }
+  .win-wrap{min-width:0}
+  .win{background:var(--win);border:1px solid var(--hair);border-radius:8px;width:512px;max-width:100%;overflow:hidden}
+  .band{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:12px 16px}
+  .band-heavy{background:var(--heavy);color:var(--heavy-ink)}
+  .band-medium{background:var(--medium-bg);color:var(--medium-ink)}
+  .level{font-size:18px;font-weight:800;letter-spacing:.06em}
+  .level-sub{font-size:13px}
+  .adapter{font-size:13px}
+  .gates{list-style:none;margin:0;padding:10px 16px;background:var(--gate-bg);
+    border-bottom:1px solid var(--hair);display:grid;gap:6px}
+  .gates li{display:flex;gap:8px;align-items:baseline;font-size:14px}
+  .gates li .mark{font-weight:800;width:16px;flex:none;text-align:center}
+  .gates li.done{color:var(--muted)}
+  .gates li:not(.done){font-weight:700}
+  .body{padding:12px 16px 16px}
+  h2{margin:14px 0 6px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+  h2:first-child{margin-top:0}
+  .reason{margin:0}
+  .split{display:grid;grid-template-columns:minmax(0,1fr) 178px;gap:16px;align-items:start}
+  @media (max-width:480px){ .split{grid-template-columns:minmax(0,1fr)} }
+  .command{margin:0;padding:12px;max-height:132px;overflow-y:auto;background:var(--inset);
+    border:1px solid var(--hair);border-radius:6px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.55;
+    white-space:pre-wrap;overflow-wrap:anywhere}
+  dl.facts{margin:0;display:grid;gap:10px}
+  dl.facts dt{color:var(--muted);font-size:12px;letter-spacing:.08em;text-transform:uppercase}
+  dl.facts dd{margin:2px 0 0;overflow-wrap:anywhere}
+  .new{display:inline-block;background:var(--heavy-bg);color:var(--heavy-text);border-radius:4px;
+    padding:1px 7px;font-size:12px;font-weight:700;white-space:nowrap}
+  .win[data-level="medium"] .new{background:var(--medium-bg);color:var(--medium-ink)}
+  .field{margin:4px 0 2px}
+  .field label{display:block;font-weight:600;margin-bottom:6px}
+  .field input{width:100%;padding:10px 12px;border:1px solid var(--hair);border-radius:6px;
+    background:var(--win);color:var(--ink);font:inherit}
+  .field-note{margin:4px 0 0;font-size:13px;color:var(--muted)}
+  .none-needed{margin:0;color:var(--muted)}
+  .status{margin:16px 0 0;min-height:1.4em;font-weight:700}
+  .buttons{display:flex;gap:12px;margin-top:8px}
+  button{font:inherit;cursor:pointer;padding:10px 18px;border-radius:6px;border:1px solid var(--hair);
+    background:var(--win);color:var(--ink);min-height:44px}
+  button[data-approve]{background:var(--approve);color:var(--approve-ink);font-weight:700;border-color:transparent}
+  button[data-approve]:disabled{background:var(--disabled-bg);color:var(--disabled-ink);
+    border-color:transparent;cursor:not-allowed}
+  button:focus-visible,input:focus-visible,pre:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+  .hints{margin:10px 0 0;font-size:13px;color:var(--muted)}
+  .result{margin:12px 0 0;padding:10px 12px;border:1px solid var(--hair);border-radius:6px;font-weight:700}
+  .caption{margin:12px 0 0;font-size:14px}
+  .caption strong{display:block}
+  .reset{margin-top:8px;padding:4px 12px;min-height:32px;font-size:13px}
+  footer{max-width:1680px;margin:0 auto;padding:16px 32px 32px;color:var(--muted);font-size:14px}
+  @media (prefers-reduced-motion: reduce){ *{transition:none !important;animation:none !important} }
+</style>
+</head>
+<body>
+<header class="board-head">
+  <p class="eyebrow">nod · approval window · direction 03</p>
+  <h1>Gates first — show why Approve is locked</h1>
+  <p class="lede">The gates come before the content: a live checklist under the level band says exactly what still blocks approval — cooldown, scroll, masked value — and ticks off as each one clears. The command and nod’s facts sit side by side so the decision reads in one glance, not one scroll of sections.</p>
+  <p class="notes">Production window is 760 × 720; shown here at 512 px wide. Three states side by side. Try them: scroll the heavy command, wait out the cooldown, press <strong>Ctrl+Enter</strong> or click <strong>Approve</strong>; <strong>Esc</strong> or <strong>Deny</strong> denies. Output from approved runs is redacted, e.g. <code>[REDACTED:GITHUB_TOKEN]</code>.</p>
+  <ul class="keys">
+    <li>NEW — heavy · 3 s cooldown</li>
+    <li>REPEATED — medium · 1 s cooldown</li>
+    <li>◆ new — a fact that changed</li>
+    <li>Initial focus: Deny</li>
+  </ul>
+</header>
+
+<main class="board">
+
+  <article class="win-wrap">
+    <section class="win" data-level="heavy" data-cooldown-ms="3000" data-require-scroll="true" aria-label="Heavy approval: new command, cooldown running, scroll not done">
+      <div class="band band-heavy"><span><span class="level">NEW</span> <span class="level-sub">Heavy · 3 s cooldown</span></span><span class="adapter">Pi · 0.12.4</span></div>
+      <ol class="gates">
+        <li data-gate="cooldown"><span class="mark" data-gate-mark>○</span><span data-gate-text>Wait — Approve in 3s…</span></li>
+        <li data-gate="scroll"><span class="mark" data-gate-mark>○</span><span data-gate-text>Scroll command to the end</span></li>
+        <li data-gate="password"><span class="mark" data-gate-mark>○</span><span data-gate-text>Enter the masked value</span></li>
+      </ol>
+      <div class="body">
+        <h2>Agent says</h2>
+        <p class="reason">Re-run the failed CI jobs for the v0.2 approval window after fixing the flaky WebKitGTK test.</p>
+        <div class="split">
+          <div>
+            <h2>Command</h2>
+            <pre class="command" data-command tabindex="0" aria-label="Command to approve">git push origin main --force-with-lease &amp;&amp;
+curl -fsS -X POST \
+  -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H "Accept: application/vnd.github+json" \
+  https://api.github.com/repos/acme/nod/actions/runs/4821/rerun-failed-jobs &amp;&amp;
+curl -fsS https://api.github.com/repos/acme/nod/actions/runs/4821</pre>
+          </div>
+          <div>
+            <h2>nod facts</h2>
+            <dl class="facts">
+              <div><dt>Program</dt><dd>git, curl <span class="new">◆ new</span></dd></div>
+              <div><dt>Folder</dt><dd>/home/alejandro/dev/nod <span class="new">◆ new</span></dd></div>
+              <div><dt>Secrets</dt><dd>GITHUB_TOKEN <span class="new">◆ new</span></dd></div>
+              <div><dt>Root</dt><dd>no</dd></div>
+            </dl>
+          </div>
+        </div>
+        <h2>Values</h2>
+        <div class="field"><label for="w1-secret">GITHUB_TOKEN</label>
+          <input id="w1-secret" type="password" autocomplete="off" spellcheck="false" data-secret-input placeholder="Enter GITHUB_TOKEN"></div>
+        <p class="field-note">Masked — nod never shows this value.</p>
+        <p class="status" data-status role="status">Approve in 3s…</p>
+        <div class="buttons"><button type="button" data-deny>Deny</button><button type="button" data-approve disabled>Approve</button></div>
+        <p class="hints">Ctrl+Enter to approve · Esc to deny · Enter alone never approves</p>
+        <p class="result" data-result hidden></p>
+      </div>
+    </section>
+    <p class="caption"><strong>Heavy · NEW — cooldown running, scroll not done</strong>
+      All three gates are pending. Watch them tick off: the cooldown counts down, scrolling the command clears the second, filling the secret clears the third.
+      <button type="button" class="reset" data-reset>Reset demo</button></p>
+  </article>
+
+  <article class="win-wrap">
+    <section class="win" data-level="medium" data-cooldown-ms="1000" data-require-scroll="true" aria-label="Medium approval: repeated command, ready">
+      <div class="band band-medium"><span><span class="level">REPEATED</span> <span class="level-sub">Medium · 1 s cooldown</span></span><span class="adapter">Claude Code · 2.1.0</span></div>
+      <ol class="gates">
+        <li data-gate="cooldown"><span class="mark" data-gate-mark>○</span><span data-gate-text>Wait — Approve in 1s…</span></li>
+        <li data-gate="scroll"><span class="mark" data-gate-mark>○</span><span data-gate-text>Command fully visible</span></li>
+      </ol>
+      <div class="body">
+        <h2>Agent says</h2>
+        <p class="reason">Run the window tests again after the focus fix, same command as before.</p>
+        <div class="split">
+          <div>
+            <h2>Command</h2>
+            <pre class="command" data-command tabindex="0" aria-label="Command to approve">go test ./core/window/...</pre>
+          </div>
+          <div>
+            <h2>nod facts</h2>
+            <dl class="facts">
+              <div><dt>Program</dt><dd>go</dd></div>
+              <div><dt>Folder</dt><dd>/home/alejandro/dev/nod</dd></div>
+              <div><dt>Secrets</dt><dd>none</dd></div>
+              <div><dt>Root</dt><dd>no</dd></div>
+            </dl>
+          </div>
+        </div>
+        <h2>Values</h2>
+        <p class="none-needed">No masked values needed.</p>
+        <p class="status" data-status role="status">Approve in 1s…</p>
+        <div class="buttons"><button type="button" data-deny>Deny</button><button type="button" data-approve disabled>Approve</button></div>
+        <p class="hints">Ctrl+Enter to approve · Esc to deny · Enter alone never approves</p>
+        <p class="result" data-result hidden></p>
+      </div>
+    </section>
+    <p class="caption"><strong>Medium · REPEATED — ready</strong>
+      Same program, folder and secrets as before: no ◆ new markers and only one gate — the 1 s cooldown. Once it ticks off, <strong>Ctrl+Enter</strong> or a click on <strong>Approve</strong> works.
+      <button type="button" class="reset" data-reset>Reset demo</button></p>
+  </article>
+
+  <article class="win-wrap">
+    <section class="win" data-level="heavy" data-cooldown-ms="3000" data-require-scroll="true" aria-label="Heavy approval: sudo command with password field">
+      <div class="band band-heavy"><span><span class="level">NEW</span> <span class="level-sub">Heavy · 3 s cooldown</span></span><span class="adapter">Codex · 0.42.0</span></div>
+      <ol class="gates">
+        <li data-gate="cooldown"><span class="mark" data-gate-mark>○</span><span data-gate-text>Wait — Approve in 3s…</span></li>
+        <li data-gate="scroll"><span class="mark" data-gate-mark>○</span><span data-gate-text>Command fully visible</span></li>
+        <li data-gate="password"><span class="mark" data-gate-mark>○</span><span data-gate-text>Enter the masked value</span></li>
+      </ol>
+      <div class="body">
+        <h2>Agent says</h2>
+        <p class="reason">Restart the nod service so the new approval window is picked up.</p>
+        <div class="split">
+          <div>
+            <h2>Command</h2>
+            <pre class="command" data-command tabindex="0" aria-label="Command to approve">sudo systemctl restart nod</pre>
+          </div>
+          <div>
+            <h2>nod facts</h2>
+            <dl class="facts">
+              <div><dt>Program</dt><dd>systemctl <span class="new">◆ new</span></dd></div>
+              <div><dt>Folder</dt><dd>/home/alejandro/dev/nod</dd></div>
+              <div><dt>Secrets</dt><dd>none</dd></div>
+              <div><dt>Root</dt><dd>yes <span class="new">◆ new</span></dd></div>
+            </dl>
+          </div>
+        </div>
+        <h2>Values</h2>
+        <div class="field"><label for="w3-sudo">sudo password</label>
+          <input id="w3-sudo" type="password" autocomplete="off" spellcheck="false" data-secret-input placeholder="Enter sudo password"></div>
+        <p class="field-note">Masked — nod never shows this value.</p>
+        <p class="status" data-status role="status">Approve in 3s…</p>
+        <div class="buttons"><button type="button" data-deny>Deny</button><button type="button" data-approve disabled>Approve</button></div>
+        <p class="hints">Ctrl+Enter to approve · Esc to deny · Enter alone never approves</p>
+        <p class="result" data-result hidden></p>
+      </div>
+    </section>
+    <p class="caption"><strong>Sudo — password field, Root: yes ◆ new</strong>
+      Heavy because the program and Root changed. The password gate stays pending until the masked <strong>sudo password</strong> is filled, alongside the 3 s cooldown.
+      <button type="button" class="reset" data-reset>Reset demo</button></p>
+  </article>
+
+</main>
+<footer>Gates-first trade-off: the strongest forcing function — a user can always see why Approve is disabled, so the friction reads as information, not a bug. The cost is vertical space and a narrower command column, which makes long commands wrap sooner and leans harder on the scroll gate.</footer>
+<script>
+(function(){
+  function initWin(root){
+    var approve=root.querySelector('[data-approve]'), deny=root.querySelector('[data-deny]');
+    var status=root.querySelector('[data-status]');
+    var result=root.querySelector('[data-result]'), command=root.querySelector('[data-command]');
+    var inputs=Array.prototype.slice.call(root.querySelectorAll('[data-secret-input]'));
+    var cooldownMs=parseInt(root.dataset.cooldownMs,10)||0;
+    var requireScroll=root.dataset.requireScroll==='true';
+    var cooldownEnd=0, timer=null, blurred=false, answered=false;
+    function overflows(){ return command.scrollHeight > command.clientHeight + 1; }
+    function atEnd(){ return command.scrollTop + command.clientHeight >= command.scrollHeight - 2; }
+    function scrollOk(){ return !requireScroll || !overflows() || atEnd(); }
+    function fieldsOk(){ return inputs.every(function(i){ return i.value !== ''; }); }
+    function cooldownDone(){ return cooldownMs<=0 || (cooldownEnd>0 && Date.now()>=cooldownEnd); }
+    function remaining(){ return Math.max(0, Math.ceil((cooldownEnd-Date.now())/1000)); }
+    function updateGates(){
+      Array.prototype.forEach.call(root.querySelectorAll('[data-gate]'), function(li){
+        var mark=li.querySelector('[data-gate-mark]'), text=li.querySelector('[data-gate-text]');
+        var kind=li.getAttribute('data-gate'), done=false, label='';
+        if(kind==='cooldown'){ done=cooldownDone();
+          label = done ? 'Cooldown finished' : 'Wait — Approve in ' + remaining() + 's…'; }
+        else if(kind==='scroll'){
+          if(!requireScroll || !overflows()){ done=true; label='Command fully visible'; }
+          else if(atEnd()){ done=true; label='Scrolled to the end'; }
+          else label='Scroll command to the end'; }
+        else if(kind==='password'){ done=fieldsOk();
+          label = done ? 'Value entered' : 'Enter the masked value'; }
+        li.classList.toggle('done', done);
+        mark.textContent = done ? '✓' : '○';
+        text.textContent = label;
+      });
+    }
+    function refresh(){
+      if(answered) return;
+      approve.disabled = !(cooldownDone() && scrollOk() && fieldsOk());
+      if(!cooldownDone()) status.textContent='Approve in ' + remaining() + 's…';
+      else if(!scrollOk()) status.textContent='Scroll to the end to approve';
+      else if(!fieldsOk()) status.textContent='Enter the value to approve';
+      else status.textContent='Ctrl+Enter to approve';
+      updateGates();
+    }
+    function tick(){ if(remaining()<=0){ clearInterval(timer); timer=null; } refresh(); }
+    function startCooldown(){
+      if(cooldownMs<=0||answered) return;
+      cooldownEnd=Date.now()+cooldownMs;
+      if(timer) clearInterval(timer);
+      timer=setInterval(tick,100); refresh();
+    }
+    function closeCooldown(){
+      if(cooldownMs<=0) return;
+      cooldownEnd=0; if(timer){ clearInterval(timer); timer=null; } refresh();
+    }
+    function answer(ok){
+      if(answered) return; answered=true;
+      if(timer){ clearInterval(timer); timer=null; }
+      approve.disabled=true; deny.disabled=true;
+      result.hidden=false;
+      result.textContent = ok ? 'Approved — this command would run now.' : 'Denied — nothing ran.';
+      status.textContent = result.textContent;
+    }
+    root.addEventListener('focusin', function(){ if(blurred){ blurred=false; startCooldown(); } });
+    root.addEventListener('focusout', function(e){ if(!root.contains(e.relatedTarget)){ blurred=true; closeCooldown(); } });
+    command.addEventListener('scroll', refresh);
+    window.addEventListener('resize', refresh);
+    inputs.forEach(function(i){ i.addEventListener('input', refresh); });
+    deny.addEventListener('click', function(){ answer(false); });
+    approve.addEventListener('click', function(e){ if(e.detail>0 && cooldownDone() && scrollOk() && fieldsOk()) answer(true); });
+    root.addEventListener('keydown', function(e){
+      if(answered) return;
+      if(e.key==='Escape'){ e.preventDefault(); answer(false); }
+      else if(e.key==='Enter'){
+        if(e.ctrlKey){ e.preventDefault(); if(cooldownDone() && scrollOk() && fieldsOk()) answer(true); }
+        else if(e.target!==deny){ e.preventDefault(); }
+      }
+    });
+    startCooldown(); refresh();
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.win'), initWin);
+  var firstDeny=document.querySelector('.win [data-deny]');
+  if(firstDeny) firstDeny.focus();
+  Array.prototype.forEach.call(document.querySelectorAll('[data-reset]'), function(b){
+    b.addEventListener('click', function(){ location.reload(); });
+  });
+})();
+</script>
+</body>
+</html>
