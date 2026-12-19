@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -97,31 +98,74 @@ func execRequest(r io.Reader) protocol.Response {
 	ctx, stop := signal.NotifyContext(context.Background(), cancelSignals()...)
 	defer stop()
 
-	var req protocol.Request
 	data, err := io.ReadAll(io.LimitReader(r, maxRequestBytes+1))
 	if err == nil && len(data) > maxRequestBytes {
 		err = fmt.Errorf("request exceeds %d bytes", maxRequestBytes)
 	}
-	if err == nil {
-		err = json.Unmarshal(data, &req)
-	}
 	if err != nil {
-		// Never echo the raw request: it carries secret values.
-		return protocol.Response{Version: protocol.Version, ExitCode: -1, Error: "invalid request: " + safeError(err)}
+		// Never echo the raw request: it may carry secret values.
+		return invalidRequest(err)
+	}
+	// Version first (S1): read ONLY the version before anything else, so a
+	// request of another protocol version gets the version error and not an
+	// unknown-field error from the strict decode below.
+	var head struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return invalidRequest(err)
+	}
+	if head.Version != protocol.Version {
+		return protocol.Response{
+			Version:   protocol.Version,
+			ExitCode:  -1,
+			ErrorCode: protocol.CodeVersionMismatch,
+			Error:     versionMismatchError(head.Version),
+		}
+	}
+	// The full request, strict: unknown fields are refused.
+	var req protocol.Request
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return invalidRequest(err)
 	}
 	// A malformed request keeps its specific error; only a valid plain
 	// command gets the refusal.
 	if err := req.Validate(); err != nil {
-		return protocol.Response{Version: protocol.Version, ExitCode: -1, Error: err.Error()}
+		return protocol.Response{Version: protocol.Version, ExitCode: -1, ErrorCode: protocol.ErrorCodeOf(err), Error: err.Error()}
 	}
 	if !req.HasSecretOrSudo() {
 		return protocol.Response{
-			Version:  protocol.Version,
-			ExitCode: -1,
-			Error:    "nod is only for commands that need sudo or secrets; use your normal shell tool for this command",
+			Version:   protocol.Version,
+			ExitCode:  -1,
+			ErrorCode: protocol.CodeNotNeeded,
+			Error:     "nod is only for commands that need sudo or secrets; use your normal shell tool for this command",
 		}
 	}
 	return runner.Run(ctx, req)
+}
+
+// invalidRequest builds the invalid-request response; the error never
+// carries request bytes.
+func invalidRequest(err error) protocol.Response {
+	return protocol.Response{
+		Version:   protocol.Version,
+		ExitCode:  -1,
+		ErrorCode: protocol.CodeInvalidRequest,
+		Error:     "invalid request: " + safeError(err),
+	}
+}
+
+// versionMismatchError names both versions and what to update: a request
+// below the core's version means the adapter is older (update it through the
+// agent's own channel); a request above it means the core is older (run
+// `nod update`).
+func versionMismatchError(requestVersion int) string {
+	if requestVersion < protocol.Version {
+		return fmt.Sprintf("protocol mismatch: the adapter speaks protocol %d and this core speaks protocol %d: update the nod adapter through your agent's channel", requestVersion, protocol.Version)
+	}
+	return fmt.Sprintf("protocol mismatch: the adapter speaks protocol %d and this core speaks protocol %d: the core is older, run `nod update`", requestVersion, protocol.Version)
 }
 
 // safeError describes a decode failure without quoting request bytes.

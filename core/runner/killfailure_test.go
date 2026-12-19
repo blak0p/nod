@@ -52,6 +52,8 @@ func TestRunTimeoutWithFailedTreeKillSaysMayStillBeRunning(t *testing.T) {
 	t.Cleanup(osadapter.SetAdapter(killFailAdapter{}))
 	res := Run(context.Background(), protocol.Request{
 		Version: protocol.Version, Command: "sleep 30", TimeoutSeconds: 1,
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Reason:  "test reason", Cwd: t.TempDir(),
 	})
 	want := "command timed out after 1s; could not stop the command (taskkill: Access is denied.); it may still be running"
 	if res.Error != want {
@@ -79,7 +81,11 @@ func TestRunCancelWithFailedTreeKillSaysMayStillBeRunning(t *testing.T) {
 		}
 		cancel()
 	}()
-	res := Run(ctx, protocol.Request{Version: protocol.Version, Command: "touch " + shellQuote(marker) + "; sleep 30"})
+	res := Run(ctx, protocol.Request{
+		Version: protocol.Version, Command: "touch " + shellQuote(marker) + "; sleep 30",
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Reason:  "test reason", Cwd: t.TempDir(),
+	})
 	for _, want := range []string{"may still be running", "taskkill: Access is denied."} {
 		if res.OK || !strings.Contains(res.Error, want) {
 			t.Fatalf("Error = %q, want it to contain %q", res.Error, want)
@@ -93,7 +99,9 @@ func TestRunFailedTreeKillNoteDependsOnElevation(t *testing.T) {
 	skipOnWindows(t, "the fake adapter runs commands through /bin/sh")
 	t.Cleanup(osadapter.SetAdapter(killFailAdapter{}))
 	res := Run(context.Background(), protocol.Request{
-		Version: protocol.Version, Command: "sleep 30", TimeoutSeconds: 1, SudoPassword: "pw",
+		Version: protocol.Version, Command: "sleep 30", TimeoutSeconds: 1, Sudo: true,
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Reason:  "test reason", Cwd: t.TempDir(),
 	})
 	want := "command timed out after 1s; could not stop the elevated command (taskkill: Access is denied.); it may still be running"
 	if res.Error != want {
@@ -108,6 +116,8 @@ func TestRunTimeoutWithSuccessfulKillIsUnchanged(t *testing.T) {
 	t.Cleanup(osadapter.SetAdapter(killSuccessAdapter{}))
 	res := Run(context.Background(), protocol.Request{
 		Version: protocol.Version, Command: "echo started; sleep 5", TimeoutSeconds: 1,
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Reason:  "test reason", Cwd: t.TempDir(),
 	})
 	if res.Error != "command timed out after 1s" || res.Output != "started\n" {
 		t.Fatalf("unexpected response: %+v", res)

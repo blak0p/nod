@@ -194,13 +194,13 @@ func TestApprovalOsaScriptGate(t *testing.T) {
 		{"deny-exit-1", "", 1, "approval was denied (Deny)"},
 		{"exit-139", "", 139, "approval was denied (osascript: exit status 139)"},
 		{"exit-2", "", 2, "approval was denied (osascript: exit status 2)"},
-		{"malformed", "not json", 0, "approval dialog returned malformed output; nothing was approved"},
-		{"empty-output", "", 0, "approval dialog returned malformed output; nothing was approved"},
-		{"not-an-array", "{\"a\":1}", 0, "approval dialog returned malformed output; nothing was approved"},
-		{"missing-value", "[\"only-one\"]", 0, "approval dialog returned 1 values for 3 fields; nothing was approved"},
-		{"extra-value", "[\"a\",\"b\",\"c\",\"d\"]", 0, "approval dialog returned 4 values for 3 fields; nothing was approved"},
-		{"empty-value", "[\"\",\"b\",\"c\"]", 0, "approval returned an empty value for TOKEN; nothing was approved"},
-		{"non-string-value", "[1,2,3]", 0, "approval dialog returned malformed output; nothing was approved"},
+		{"malformed", "not json", 0, "the approval window could not be opened: approval dialog returned malformed output; nothing was approved"},
+		{"empty-output", "", 0, "the approval window could not be opened: approval dialog returned malformed output; nothing was approved"},
+		{"not-an-array", "{\"a\":1}", 0, "the approval window could not be opened: approval dialog returned malformed output; nothing was approved"},
+		{"missing-value", "[\"only-one\"]", 0, "the approval window could not be opened: approval dialog returned 1 values for 3 fields; nothing was approved"},
+		{"extra-value", "[\"a\",\"b\",\"c\",\"d\"]", 0, "the approval window could not be opened: approval dialog returned 4 values for 3 fields; nothing was approved"},
+		{"empty-value", "[\"\",\"b\",\"c\"]", 0, "approval was denied: approval returned an empty value for TOKEN; nothing was approved"},
+		{"non-string-value", "[1,2,3]", 0, "the approval window could not be opened: approval dialog returned malformed output; nothing was approved"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

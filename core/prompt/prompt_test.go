@@ -234,7 +234,7 @@ func TestCollectNoProgramIsClearError(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error")
 	}
-	want := "no prompt program available: install pinentry, zenity, kdialog or systemd-ask-password, or set NOD_ASKPASS_PROGRAM"
+	want := "the approval window could not be opened: no prompt program available: install pinentry, zenity, kdialog or systemd-ask-password, or set NOD_ASKPASS_PROGRAM"
 	if err.Error() != want {
 		t.Fatalf("error = %q, want %q", err.Error(), want)
 	}
@@ -252,8 +252,8 @@ func TestCollectCancelDoesNotFallThrough(t *testing.T) {
 	if err == nil || got != "" {
 		t.Fatalf("Collect = %q, %v; want a cancel error", got, err)
 	}
-	if !strings.Contains(err.Error(), "cancelled") {
-		t.Fatalf("error = %q, want it to say cancelled", err.Error())
+	if !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("error = %q, want it to report the cancel as a deny", err.Error())
 	}
 	if strings.Contains(readLog(t, log), "zenity") {
 		t.Fatal("zenity must not run after a pinentry cancel")
@@ -293,7 +293,7 @@ func TestCollectPinentryEmptyValue(t *testing.T) {
 	installPinentry(t, dir, "pinentry", filepath.Join(t.TempDir(), "log"), "OK")
 
 	_, err := collect(t, "API_KEY", "text")
-	if err == nil || err.Error() != "prompt returned an empty value" {
+	if err == nil || err.Error() != "approval was denied: prompt returned an empty value" {
 		t.Fatalf("error = %v, want empty value", err)
 	}
 }
@@ -305,7 +305,7 @@ func TestCollectPinentryFailureExit(t *testing.T) {
 	writeExec(t, filepath.Join(dir, "pinentry"), "#!/bin/sh\nexit 2\n")
 
 	_, err := collect(t, "API_KEY", "text")
-	if err == nil || err.Error() != "prompt was cancelled or failed (pinentry: exit status 2)" {
+	if err == nil || err.Error() != "the approval window could not be opened (pinentry: exit status 2)" {
 		t.Fatalf("error = %v, want pinentry: exit status 2", err)
 	}
 }
@@ -628,7 +628,7 @@ func TestCollectErrorNamesProgram(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	installArgvProgram(t, dir, "zenity", log, "topsecret", 1)
 	_, err := collect(t, "API_KEY", "text")
-	if err == nil || err.Error() != "prompt was cancelled or failed (zenity: exit status 1)" {
+	if err == nil || err.Error() != "the approval window could not be opened (zenity: exit status 1)" {
 		t.Fatalf("error = %v", err)
 	}
 }

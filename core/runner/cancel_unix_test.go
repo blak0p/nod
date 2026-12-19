@@ -36,8 +36,12 @@ func TestRunCancelledContextReportsCancel(t *testing.T) {
 		}
 		cancel()
 	}()
-	res := Run(ctx, protocol.Request{Version: protocol.Version, Command: "touch " + shellQuote(marker) + "; sleep 30"})
-	if res.OK || res.ExitCode != -1 || res.Error != "command cancelled" {
+	res := Run(ctx, protocol.Request{
+		Version: protocol.Version, Command: "touch " + shellQuote(marker) + "; sleep 30",
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Reason:  "test reason", Cwd: t.TempDir(),
+	})
+	if res.OK || res.ExitCode != -1 || res.Error != "command cancelled" || res.ErrorCode != protocol.CodeCancelled {
 		t.Fatalf("unexpected response: %+v", res)
 	}
 }

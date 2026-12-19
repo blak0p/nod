@@ -29,7 +29,7 @@ func collectApprovalWindows(ctx context.Context, program string, ap Approval, fi
 	if !ok {
 		// The dispatch accepted the base name but the builder did not: fail
 		// closed rather than fall back to the generic contract.
-		return nil, "", fmt.Errorf("approval dialog program %q is not a supported PowerShell program", filepath.Base(program))
+		return nil, "", fmt.Errorf("%w: approval dialog program %q is not a supported PowerShell program", ErrWindowUnavailable, filepath.Base(program))
 	}
 	if osadapter.Current().Platform() == osadapter.PlatformWSL {
 		env = append(env, osadapter.WSLApprovalDialogEnv(os.Getenv)...)
@@ -46,14 +46,14 @@ func collectApprovalWindows(ctx context.Context, program string, ap Approval, fi
 	cmd.Stdout = out
 	runErr := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return nil, "", errors.New("prompt timed out")
+		return nil, "", fmt.Errorf("%w", ErrPromptTimeout)
 	}
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil, "", errors.New("approval was denied (Deny)")
+			return nil, "", fmt.Errorf("%w (Deny)", ErrDenied)
 		}
-		return nil, "", fmt.Errorf("approval was denied (%s: %v)", filepath.Base(program), runErr)
+		return nil, "", fmt.Errorf("%w (%s: %v)", ErrDenied, filepath.Base(program), runErr)
 	}
 	values, err := parseApprovalJSON(out.buf, len(fields))
 	if err != nil {
