@@ -118,13 +118,15 @@ func open(ctx context.Context, p Page, create func() nativeWindow) (Result, erro
 
 	d := newDecision(len(p.Fields))
 	// The approval travels only through this binding (never the URL or the
-	// HTML). The error returned to the page never contains a value.
-	if err := w.Bind("nodApprove", func(values []string) error {
+	// HTML). The result returned to the page never contains a value. No bound
+	// function may return error: go-webview panics converting a nil error, so
+	// the page gets "" on success and the message on failure.
+	if err := w.Bind("nodApprove", func(values []string) string {
 		if err := d.approve(values); err != nil {
-			return err
+			return err.Error()
 		}
 		w.Terminate()
-		return nil
+		return ""
 	}); err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
@@ -135,7 +137,7 @@ func open(ctx context.Context, p Page, create func() nativeWindow) (Result, erro
 		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	w.SetTitle(windowTitle)
-	w.SetSize(760, 720, webview.HintNone)
+	w.SetSize(760, 720, webview.HintFixed) // fixed size: tiling WMs (Hyprland) float it like a dialog
 	w.SetHtml(html)
 
 	stop := make(chan struct{})

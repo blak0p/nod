@@ -3,6 +3,7 @@ package window
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -56,16 +57,16 @@ func (f *fakeNative) Bind(name string, fn any) error {
 }
 func (f *fakeNative) Unbind(string) error { return nil }
 
-func (f *fakeNative) approve(values []string) error {
-	return f.bound["nodApprove"].(func([]string) error)(values)
+func (f *fakeNative) approve(values []string) string {
+	return f.bound["nodApprove"].(func([]string) string)(values)
 }
 func (f *fakeNative) deny() { f.bound["nodDeny"].(func())() }
 
 func TestOpenApprovalThroughBinding(t *testing.T) {
 	f := newFakeNative()
 	f.onRun = func(f *fakeNative) {
-		if err := f.approve([]string{"s3cret-value"}); err != nil {
-			t.Error(err)
+		if msg := f.approve([]string{"s3cret-value"}); msg != "" {
+			t.Error(msg)
 		}
 	}
 	res, err := open(context.Background(), samplePage(), func() nativeWindow { return f })
@@ -86,7 +87,7 @@ func TestOpenApprovalThroughBinding(t *testing.T) {
 func TestOpenRejectedApprovalLeavesWindowOpen(t *testing.T) {
 	f := newFakeNative()
 	f.onRun = func(f *fakeNative) {
-		if err := f.approve([]string{""}); err == nil {
+		if msg := f.approve([]string{""}); msg == "" {
 			t.Error("empty value accepted")
 		}
 		select {
@@ -135,5 +136,45 @@ func TestOpenNilWindowIsUnavailable(t *testing.T) {
 	_, err := open(context.Background(), samplePage(), func() nativeWindow { return nil })
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// go-webview panics (nil interface conversion) when a bound function returns
+// error and the value is nil, so no bound function may return error.
+func TestBoundFunctionsReturnNoError(t *testing.T) {
+	f := newFakeNative()
+	f.onRun = func(f *fakeNative) { f.deny() }
+	if _, err := open(context.Background(), samplePage(), func() nativeWindow { return f }); err != nil {
+		t.Fatal(err)
+	}
+	errType := reflect.TypeOf((*error)(nil)).Elem()
+	if len(f.bound) == 0 {
+		t.Fatal("nothing was bound")
+	}
+	for name, fn := range f.bound {
+		ft := reflect.TypeOf(fn)
+		for i := 0; i < ft.NumOut(); i++ {
+			if ft.Out(i).Implements(errType) {
+				t.Errorf("%s returns %v: go-webview panics on a nil error", name, ft.Out(i))
+			}
+		}
+	}
+}
+
+func TestApproveFailureMessageReachesPage(t *testing.T) {
+	f := newFakeNative()
+	var msg string
+	f.onRun = func(f *fakeNative) {
+		msg = f.approve([]string{""})
+		f.deny()
+	}
+	if _, err := open(context.Background(), samplePage(), func() nativeWindow { return f }); err != nil {
+		t.Fatal(err)
+	}
+	if msg == "" {
+		t.Fatal("a rejected approval must return a non-empty message")
+	}
+	if contains(msg, "s3cret") {
+		t.Fatalf("message leaks a value: %q", msg)
 	}
 }

@@ -150,7 +150,9 @@ button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
   function deny() { window.nodDeny(); }
   function approve() {
     if (!ready()) return;
-    window.nodApprove(inputs.map(function (i) { return i.value; })).catch(function (err) {
+    window.nodApprove(inputs.map(function (i) { return i.value; })).then(function (msg) {
+      if (msg) status.textContent = String(msg);
+    }).catch(function (err) {
       status.textContent = String(err);
     });
   }
