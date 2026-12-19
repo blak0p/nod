@@ -40,18 +40,20 @@ func windowApproval() Approval {
 	}
 }
 
-func TestApprovalPageFactsInFixedOrder(t *testing.T) {
+func chipText(p window.Page) string {
+	var out []string
+	for _, c := range p.Chips {
+		out = append(out, c.Verb+" "+c.Value)
+	}
+	return strings.Join(out, "|")
+}
+
+func TestApprovalPageChipsInOrder(t *testing.T) {
 	page := approvalPage(windowApproval(), repeat.Result{})
-	want := []window.Fact{
-		{Label: "Programa", Value: "deploy.sh"},
-		{Label: "Carpeta", Value: "/srv/site"},
-		{Label: "Secretos", Value: "TOKEN, OTHER"},
-		{Label: "Root", Value: "sí"},
+	if got, want := chipText(page), "in /srv/site|uses TOKEN|uses OTHER|as root"; got != want {
+		t.Fatalf("chips = %q, want %q", got, want)
 	}
-	if fmt.Sprint(page.Facts) != fmt.Sprint(want) {
-		t.Fatalf("facts = %v, want %v", page.Facts, want)
-	}
-	if page.Reason != "ship it" || page.Command != "deploy.sh --prod" || page.AdapterName != "codex" || page.AdapterVersion != "0.2.0" {
+	if page.Reason != "ship it" || page.Command != "deploy.sh --prod" || page.AgentName != "codex" {
 		t.Fatalf("page = %+v", page)
 	}
 	labels := []string{}
@@ -63,36 +65,42 @@ func TestApprovalPageFactsInFixedOrder(t *testing.T) {
 	}
 }
 
-func TestApprovalPageEmptyFactsStillPresent(t *testing.T) {
+func TestApprovalPageChipsOnlyWhatApplies(t *testing.T) {
 	page := approvalPage(Approval{Command: "ls", Cwd: "/tmp/x", Secrets: []string{"A"}}, repeat.Result{})
-	if len(page.Facts) != 4 {
-		t.Fatalf("facts = %v, want 4 always present", page.Facts)
+	if got := chipText(page); got != "in /tmp/x|uses A" {
+		t.Fatalf("chips = %q (no root chip without sudo)", got)
 	}
 	page = approvalPage(Approval{Command: "ls", Cwd: "/tmp/x", Sudo: true}, repeat.Result{})
-	if page.Facts[2] != (window.Fact{Label: "Secretos", Value: "ninguno"}) || page.Facts[3] != (window.Fact{Label: "Root", Value: "sí"}) {
-		t.Fatalf("facts = %v", page.Facts)
+	if got := chipText(page); got != "in /tmp/x|as root" {
+		t.Fatalf("chips = %q (no uses chip without secrets)", got)
+	}
+	if len(page.Fields) != 1 || page.Fields[0].Label != "sudo password" {
+		t.Fatalf("fields = %+v", page.Fields)
+	}
+	page = approvalPage(Approval{Command: "ls", Cwd: "/tmp/x"}, repeat.Result{})
+	if got := chipText(page); got != "in /tmp/x" {
+		t.Fatalf("chips = %q", got)
 	}
 	page = approvalPage(Approval{Command: "ls", Secrets: []string{"A"}}, repeat.Result{})
-	if page.Facts[3] != (window.Fact{Label: "Root", Value: "no"}) {
-		t.Fatalf("root fact = %v", page.Facts[3])
+	if got := chipText(page); got != "in (nod's working directory)|uses A" {
+		t.Fatalf("chips = %q", got)
 	}
 }
 
 func TestApprovalPageElevatedWithoutPasswordFieldIsRoot(t *testing.T) {
 	page := approvalPage(Approval{Command: "ls", Secrets: []string{"A"}, Elevated: true}, repeat.Result{})
-	if page.Facts[3].Value != "sí" || len(page.Fields) != 1 {
+	if last := page.Chips[len(page.Chips)-1]; last.Verb != "as" || last.Value != "root" || len(page.Fields) != 1 {
 		t.Fatalf("page = %+v", page)
 	}
 }
 
-func TestApprovalPageProgramsAndUndeterminable(t *testing.T) {
-	page := approvalPage(Approval{Command: "git pull && make", Cwd: "/tmp", Secrets: []string{"A"}}, repeat.Result{})
-	if got := page.Facts[0].Value; got != "git, make" {
-		t.Fatalf("Programa = %q", got)
-	}
-	page = approvalPage(Approval{Command: "eval $X", Cwd: "/tmp", Secrets: []string{"A"}}, repeat.Result{})
-	if got := page.Facts[0].Value; !strings.Contains(got, "no se puede determinar") {
-		t.Fatalf("Programa = %q", got)
+func TestApprovalPageIsEnglishOnly(t *testing.T) {
+	page := approvalPage(Approval{Command: "eval $X", Cwd: "", Secrets: []string{"A"}, Sudo: true}, repeat.Result{})
+	all := fmt.Sprintf("%+v", page)
+	for _, bad := range []string{"Programa", "Carpeta", "Secretos", "ninguno", "REPETIDO", "NUEVO", "nuevo", "sí", "directorio", "repositorio", "NEW", "REPEATED"} {
+		if strings.Contains(all, bad) {
+			t.Errorf("page data contains %q: %s", bad, all)
+		}
 	}
 }
 
@@ -206,12 +214,12 @@ func TestCollectApprovalWindowEmptyValueIsDenied(t *testing.T) {
 	}
 }
 
-// newMarks lists the labels of the facts marked new.
+// newMarks lists the chips marked new, as "verb value".
 func newMarks(p window.Page) []string {
 	var out []string
-	for _, f := range p.Facts {
-		if f.New {
-			out = append(out, f.Label)
+	for _, c := range p.Chips {
+		if c.New {
+			out = append(out, c.Verb+" "+c.Value)
 		}
 	}
 	return out
@@ -231,32 +239,28 @@ func TestApprovalPageLevels(t *testing.T) {
 		ap    Approval
 		look  repeat.Result
 		level string
-		label string
 		ms    int
 		marks string
 	}{
-		{"repeated", sudoSecrets, repeat.Result{Repeated: true}, "medium", "REPETIDO", 1000, ""},
-		{"new programs", secretsOnly, repeat.Result{NewFields: []string{"programs"}}, "heavy", "NUEVO", 3000, "Programa"},
-		{"new folder", secretsOnly, repeat.Result{NewFields: []string{"folder"}}, "heavy", "NUEVO", 3000, "Carpeta"},
-		{"new secrets with root", sudoSecrets, repeat.Result{NewFields: []string{"secrets"}}, "heavy", "NUEVO", 3000, "Secretos|Root"},
-		{"new secrets sudo only", sudoOnly, repeat.Result{NewFields: []string{"secrets"}}, "heavy", "NUEVO", 3000, "Root"},
-		{"new secrets, none and no root", Approval{Command: "ls", Cwd: "/srv/site", Secrets: nil}, repeat.Result{NewFields: []string{"secrets"}}, "heavy", "NUEVO", 3000, ""},
-		{"all new", secretsOnly, repeat.Result{NewFields: []string{"secrets", "programs", "folder"}}, "heavy", "NUEVO", 3000, "Programa|Carpeta|Secretos"},
-		{"combination", sudoSecrets, repeat.Result{}, "heavy", "NUEVO · combinación nueva", 3000, ""},
+		{"repeated", sudoSecrets, repeat.Result{Repeated: true}, "medium", 1000, ""},
+		{"new programs", secretsOnly, repeat.Result{NewFields: []string{"programs"}}, "heavy", 3000, ""},
+		{"new folder", secretsOnly, repeat.Result{NewFields: []string{"folder"}}, "heavy", 3000, "in /srv/site"},
+		{"new secrets with root", sudoSecrets, repeat.Result{NewFields: []string{"secrets"}}, "heavy", 3000, "uses T|as root"},
+		{"new secrets sudo only", sudoOnly, repeat.Result{NewFields: []string{"secrets"}}, "heavy", 3000, "as root"},
+		{"new secrets, none and no root", Approval{Command: "ls", Cwd: "/srv/site", Secrets: nil}, repeat.Result{NewFields: []string{"secrets"}}, "heavy", 3000, ""},
+		{"all new", secretsOnly, repeat.Result{NewFields: []string{"secrets", "programs", "folder"}}, "heavy", 3000, "in /srv/site|uses T"},
+		{"combination", sudoSecrets, repeat.Result{}, "heavy", 3000, ""},
 		{"undeterminable", Approval{Command: "eval $X", Cwd: "/srv/site", Secrets: []string{"T"}},
-			undetLook, "heavy", "NUEVO", 3000, "Programa|Carpeta|Secretos"},
+			undetLook, "heavy", 3000, "in /srv/site|uses T"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			page := approvalPage(tc.ap, tc.look)
-			if page.Level != tc.level || page.LevelLabel != tc.label || page.CooldownMS != tc.ms || !page.RequireScroll {
-				t.Fatalf("level=%q label=%q cooldown=%d scroll=%v", page.Level, page.LevelLabel, page.CooldownMS, page.RequireScroll)
+			if page.Level != tc.level || page.CooldownMS != tc.ms || !page.RequireScroll {
+				t.Fatalf("level=%q cooldown=%d scroll=%v", page.Level, page.CooldownMS, page.RequireScroll)
 			}
 			if got := strings.Join(newMarks(page), "|"); got != tc.marks {
 				t.Fatalf("marked new = %q, want %q", got, tc.marks)
-			}
-			if len(page.Facts) != 4 {
-				t.Fatalf("facts = %v", page.Facts)
 			}
 		})
 	}
@@ -300,14 +304,14 @@ func TestCollectApprovalFirstHeavyThenRepeatedMedium(t *testing.T) {
 		}
 	}
 	first, second := (*pages)[0], (*pages)[1]
-	if first.Level != "heavy" || first.LevelLabel != "NUEVO" || first.CooldownMS != 3000 {
-		t.Fatalf("first = %q %q %d", first.Level, first.LevelLabel, first.CooldownMS)
+	if first.Level != "heavy" || first.CooldownMS != 3000 {
+		t.Fatalf("first = %q %d", first.Level, first.CooldownMS)
 	}
-	if got := strings.Join(newMarks(first), "|"); got != "Programa|Carpeta|Secretos" {
+	if got := strings.Join(newMarks(first), "|"); got != "in "+cwd+"|uses TOKEN" {
 		t.Fatalf("first marks = %q", got)
 	}
-	if second.Level != "medium" || second.LevelLabel != "REPETIDO" || second.CooldownMS != 1000 || len(newMarks(second)) != 0 {
-		t.Fatalf("second = %q %q %d marks %v", second.Level, second.LevelLabel, second.CooldownMS, newMarks(second))
+	if second.Level != "medium" || second.CooldownMS != 1000 || len(newMarks(second)) != 0 {
+		t.Fatalf("second = %q %d marks %v", second.Level, second.CooldownMS, newMarks(second))
 	}
 }
 
@@ -375,11 +379,11 @@ func TestCollectApprovalOtherFolderIsHeavyWithOnlyFolderNew(t *testing.T) {
 		}
 	}
 	second := (*pages)[1]
-	if second.Level != "heavy" || second.LevelLabel != "NUEVO" || second.CooldownMS != 3000 {
-		t.Fatalf("second = %q %q %d", second.Level, second.LevelLabel, second.CooldownMS)
+	if second.Level != "heavy" || second.CooldownMS != 3000 {
+		t.Fatalf("second = %q %d", second.Level, second.CooldownMS)
 	}
-	if got := strings.Join(newMarks(second), "|"); got != "Carpeta" {
-		t.Fatalf("marks = %q, want only Carpeta", got)
+	if got := strings.Join(newMarks(second), "|"); got != "in "+b {
+		t.Fatalf("marks = %q, want only the folder", got)
 	}
 }
 
@@ -388,15 +392,16 @@ func TestCollectApprovalStoreFailureStillApprovesAsHeavy(t *testing.T) {
 	openRepeatStore = func() (*repeat.Store, error) { return nil, errors.New("no store") }
 	t.Cleanup(func() { openRepeatStore = old })
 	pages := approveAll(t)
-	collected, _, err := CollectApproval(context.Background(), plainApproval(t.TempDir()))
+	cwd := t.TempDir()
+	collected, _, err := CollectApproval(context.Background(), plainApproval(cwd))
 	if err != nil || collected["TOKEN"] != "v" {
 		t.Fatalf("collected=%v err=%v", collected, err)
 	}
 	p := (*pages)[0]
-	if p.Level != "heavy" || p.CooldownMS != 3000 || p.LevelLabel != "NUEVO" {
-		t.Fatalf("page = %q %q %d", p.Level, p.LevelLabel, p.CooldownMS)
+	if p.Level != "heavy" || p.CooldownMS != 3000 {
+		t.Fatalf("page = %q %d", p.Level, p.CooldownMS)
 	}
-	if got := strings.Join(newMarks(p), "|"); got != "Programa|Carpeta|Secretos" {
+	if got := strings.Join(newMarks(p), "|"); got != "in "+cwd+"|uses TOKEN" {
 		t.Fatalf("marks = %q", got)
 	}
 }

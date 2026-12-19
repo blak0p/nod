@@ -21,14 +21,6 @@ import (
 // can switch the window off at run time.
 var useChainForTests = false
 
-// Factual labels of the window, in the fixed order of S7.
-const (
-	factProgram = "Programa"
-	factFolder  = "Carpeta"
-	factSecrets = "Secretos"
-	factRoot    = "Root"
-)
-
 // openRepeatStore opens the user's repeat store. A variable so tests point it
 // at a temp dir; any error makes the call heavy, never a failed approval.
 var openRepeatStore = func() (*repeat.Store, error) {
@@ -163,59 +155,42 @@ func splitValues(ap Approval, values []string) (map[string]string, string, error
 }
 
 // approvalPage builds the window data from the request and the repeat
-// lookup: the level band (repeated: medium, 1 s; otherwise heavy, 3 s), the
-// reason, the adapter, the full command, nod's four facts in fixed order
-// (always present, the new ones marked) and one masked field per secret plus
-// the sudo password. Pure: names only, never a value.
+// lookup: the level (repeated: medium, 1 s; otherwise heavy, 3 s), the agent
+// name, the reason, the full command, the context chips that apply (the
+// folder always, one per secret, root for sudo; a chip whose fact is new is
+// marked) and one masked field per secret plus the sudo password. Pure:
+// names only, never a value.
 func approvalPage(ap Approval, look repeat.Result) window.Page {
 	id := identity.Of(ap.Command, ap.Cwd, ap.Secrets, ap.Sudo || ap.Elevated)
-	program := "no se puede determinar"
-	if id.Determinable && len(id.Programs) > 0 {
-		program = strings.Join(id.Programs, ", ")
-	}
 	folder := ap.Cwd
 	switch {
 	case folder == "":
-		folder = "(el directorio de trabajo de nod)"
+		folder = "(nod's working directory)"
 	case id.Folder != "" && id.Folder != folder:
-		folder += " (repositorio: " + id.Folder + ")"
-	}
-	secrets := "ninguno"
-	if len(ap.Secrets) > 0 {
-		secrets = strings.Join(ap.Secrets, ", ")
-	}
-	root := "no"
-	if ap.Sudo || ap.Elevated {
-		root = "sí"
+		folder += " (repository: " + id.Folder + ")"
 	}
 	page := window.Page{
-		AdapterName:    ap.Adapter.Name,
-		AdapterVersion: ap.Adapter.Version,
-		Reason:         ap.Reason,
-		Command:        ap.Command,
-		RequireScroll:  true,
-		Facts: []window.Fact{
-			{Label: factProgram, Value: program},
-			{Label: factFolder, Value: folder},
-			{Label: factSecrets, Value: secrets},
-			{Label: factRoot, Value: root},
-		},
+		AgentName:     ap.Adapter.Name,
+		Reason:        ap.Reason,
+		Command:       ap.Command,
+		RequireScroll: true,
 	}
+	isNew := map[string]bool{}
 	switch {
 	case look.Repeated:
-		page.Level, page.LevelLabel, page.CooldownMS = "medium", "REPETIDO", 1000
-	case len(look.NewFields) == 0:
-		page.Level, page.LevelLabel, page.CooldownMS = "heavy", "NUEVO · combinación nueva", 3000
+		page.Level, page.CooldownMS = "medium", 1000
 	default:
-		page.Level, page.LevelLabel, page.CooldownMS = "heavy", "NUEVO", 3000
-		isNew := map[string]bool{}
+		page.Level, page.CooldownMS = "heavy", 3000
 		for _, n := range look.NewFields {
 			isNew[n] = true
 		}
-		page.Facts[0].New = isNew["programs"]
-		page.Facts[1].New = isNew["folder"]
-		page.Facts[2].New = isNew["secrets"] && len(ap.Secrets) > 0
-		page.Facts[3].New = isNew["secrets"] && (ap.Sudo || ap.Elevated)
+	}
+	page.Chips = append(page.Chips, window.Chip{Verb: "in", Value: folder, New: isNew["folder"]})
+	for _, name := range ap.Secrets {
+		page.Chips = append(page.Chips, window.Chip{Verb: "uses", Value: name, New: isNew["secrets"]})
+	}
+	if ap.Sudo || ap.Elevated {
+		page.Chips = append(page.Chips, window.Chip{Verb: "as", Value: "root", New: isNew["secrets"]})
 	}
 	for _, label := range ap.fields() {
 		page.Fields = append(page.Fields, window.Field{Label: label})

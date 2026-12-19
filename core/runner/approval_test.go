@@ -12,7 +12,7 @@ import (
 )
 
 // S1/S2/S7: a collect request opens ONE window carrying the reason the
-// agent wrote, the requesting adapter, the full command, nod's four facts
+// agent wrote, the requesting adapter, the full command, nod's context chips
 // and one masked field per value; the values are injected and redacted.
 func TestRunApprovalWindowShowsDetailOnce(t *testing.T) {
 	skipOnWindows(t, "the command is /bin/sh syntax")
@@ -33,7 +33,7 @@ func TestRunApprovalWindowShowsDetailOnce(t *testing.T) {
 		t.Fatalf("exactly one window must open, got %d", rec.calls())
 	}
 	page := rec.last(t)
-	if page.Reason != "rotate the deploy token" || page.AdapterName != "codex" || page.AdapterVersion != "0.2.0" || page.Command != `test -n "$TOKEN" && echo approved` {
+	if page.Reason != "rotate the deploy token" || page.AgentName != "codex" || page.Command != `test -n "$TOKEN" && echo approved` {
 		t.Fatalf("page = %+v", page)
 	}
 	var labels []string
@@ -43,14 +43,14 @@ func TestRunApprovalWindowShowsDetailOnce(t *testing.T) {
 	if strings.Join(labels, "|") != "TOKEN|sudo password" {
 		t.Fatalf("fields = %v", labels)
 	}
-	var facts []string
-	for _, f := range page.Facts {
-		facts = append(facts, f.Label+"="+f.Value)
+	var chips []string
+	for _, c := range page.Chips {
+		chips = append(chips, c.Verb+" "+c.Value)
 	}
-	got := strings.Join(facts, "; ")
-	for _, want := range []string{"Programa=", "Secretos=TOKEN", "Root=sí"} {
+	got := strings.Join(chips, "; ")
+	for _, want := range []string{"in ", "uses TOKEN", "as root"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("facts %q miss %q", got, want)
+			t.Errorf("chips %q miss %q", got, want)
 		}
 	}
 	if strings.Contains(fmt.Sprintf("%+v", page), "tok-value") || strings.Contains(fmt.Sprintf("%+v", page), "sudo-pw") {
@@ -63,7 +63,7 @@ func TestRunApprovalWindowShowsDetailOnce(t *testing.T) {
 
 // R1-001: on a platform that confirms the elevation through the OS instead of
 // collecting a password (CollectsSudoPassword false, Windows UAC), a request
-// naming secrets with sudo still shows the elevation in the window: Root sí —
+// naming secrets with sudo still shows the elevation in the window: the root chip —
 // while no sudo password field is added (the platform elevates by itself).
 func TestRunApprovalShowsSudoWhenOSConfirmsElevation(t *testing.T) {
 	skipOnWindows(t, "the fake elevation tool is a /bin/sh script")
@@ -85,8 +85,8 @@ func TestRunApprovalShowsSudoWhenOSConfirmsElevation(t *testing.T) {
 	if len(page.Fields) != 1 || page.Fields[0].Label != "TOKEN" {
 		t.Errorf("exactly one masked field (the secret) must be shown: %+v", page.Fields)
 	}
-	if root := page.Facts[3]; root.Label != "Root" || root.Value != "sí" {
-		t.Errorf("Root fact = %+v, want sí", root)
+	if root := page.Chips[len(page.Chips)-1]; root.Verb != "as" || root.Value != "root" {
+		t.Errorf("last chip = %+v, want as root", root)
 	}
 	// The command still runs elevated through the platform's tool.
 	if len(a.calls) != 1 || !a.calls[0].sudo {
