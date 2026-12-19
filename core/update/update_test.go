@@ -168,6 +168,20 @@ func TestCheckDoesNotRepinsAdapters(t *testing.T) {
 	}
 }
 
+func TestExplicitVersionEqualToCurrentRepins(t *testing.T) {
+	f := newFake(t, "NEW")
+	cfg, exe, _, _ := setup(t, f, "1.5.0")
+	calls := 0
+	cfg.SetupUpgrade = func(io.Reader, io.Writer, io.Writer) error { calls++; return nil }
+	if code := Run([]string{"--version", "1.5.0"}, cfg); code != 0 || calls != 1 || read(t, exe) != "OLD" {
+		t.Fatalf("code %d calls %d exe %q", code, calls, read(t, exe))
+	}
+	calls = 0
+	if code := Run([]string{"--check", "--version", "1.5.0"}, cfg); code != 0 || calls != 0 {
+		t.Fatalf("check: code %d calls %d", code, calls)
+	}
+}
+
 func TestAlreadyLatestRepinsAdapters(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("sh script")

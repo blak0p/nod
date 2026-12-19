@@ -42,6 +42,7 @@ update only the core. When the binary is already the latest, `nod update` still
 runs `nod setup --upgrade` (`update.go:173`), without downloading, so adapters
 pinned to an older version are re-pinned to the core's version; `setup
 --upgrade` reports per agent whether it changed or was already configured.
+`nod update --version <current>` also re-pins, without downloading.
 `--check` only reports and never re-pins. `setup --upgrade` (`core/setup/upgrade.go:16`) works
 per agent, only where nod is already set up, never adding it to a new agent,
 and always to the core's own version (`cmd/nod/main.go:50`):
