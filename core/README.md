@@ -267,8 +267,11 @@ cd core && go build -o /tmp/nod-win ./cmd/nod && printf '%s' \
   | /tmp/nod-win exec 2>/tmp/nod-win.stderr; echo "exit=$?"; wc -c /tmp/nod-win.stderr
 ```
 
-Expect the window, then a JSON response; `/tmp/nod-win.stderr` should be empty
-(see the signal notes in [docs/architecture.md](../docs/architecture.md#the-approval-window)).
+Expect the window, then a JSON response. On Linux `/tmp/nod-win.stderr` holds one
+harmless WebKit line, `Overriding existing handler for signal 10. Set
+JSC_SIGNAL_FOR_GC if you want WebKit to use a different signal`: JavaScriptCore
+warns because the Go runtime already handles every signal it could use. Nothing
+else should appear (see the signal notes in [docs/architecture.md](../docs/architecture.md#the-approval-window)).
 
 ## Collecting values through a native prompt (system-dialog chain, being removed in T9)
 
