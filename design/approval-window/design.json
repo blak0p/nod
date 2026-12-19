@@ -1,0 +1,8 @@
+{
+  "title": "nod approval window",
+  "brief": "nod's approval window in the Gentleman style without the pink (T7, S7/S8). English only, follows the system theme, self-contained. Three states: first time (gold, 3 s, scroll gate, secret field), approved before (calm, 1 s), sudo in a new folder (password field, changed folder in gold).",
+  "feature": "odd/tasks/nod-v0.2.md",
+  "artboards": [
+    { "file": "01-gentleman.html", "title": "nod · Gentleman", "width": 1660, "height": 1260 }
+  ]
+}
