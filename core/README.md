@@ -99,12 +99,12 @@ Unknown JSON fields are refused: the request is decoded strictly, so a field
 this version does not define never runs. Value-carrying fields are gone: v1's
 `secrets` map (with values), `sudo_password`, `collect_secrets` and
 `collect_sudo_password` do not exist in v2 — the core always collects values
-through its prompt/dialog path.
+through its approval window.
 
 At least one of `secrets` or `sudo` is required: nod exists only for sudo and
 secrets. A plain command is refused with
 `nod is only for commands that need sudo or secrets; use your normal shell tool for this command`
-(`error_code: "not_needed"`) and nothing runs (no dialog, no process). Plain
+(`error_code: "not_needed"`) and nothing runs (no window, no process). Plain
 commands belong in the agent's own shell tool.
 
 Response (stdout):
@@ -144,12 +144,12 @@ Response (stdout):
 Supported: Linux, macOS, Windows and WSL (a Linux whose
 `/proc/sys/kernel/osrelease` contains `microsoft`, case-insensitive).
 
-| Platform | Shell | Process-tree kill | `sudo: true` | Old dialog (not used by `nod exec`) |
-|----------|-------|-------------------|--------------|-----------------------|
-| Linux | `/bin/sh -c` | process group (`SIGKILL`) | `sudo -A`, `SUDO_ASKPASS` served by nod | pinentry → kdialog/zenity → systemd-ask-password |
-| macOS | `/bin/sh -c` | process group | as Linux | osascript |
-| Windows | `pwsh` if on `PATH`, else `powershell.exe`, with `-NoProfile -NonInteractive -Command` | `taskkill /T /F` | Windows 11 `sudo` if on `PATH`, else `gsudo`, else the command is not run and the error names both; UAC confirms, no password is collected | `powershell.exe` credential dialog (CredUI), masked; title and prompt passed as environment data |
-| WSL | `/bin/sh -c` | process group | as Linux | the Windows dialog through `powershell.exe` interop (found on `PATH` or at `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`); falls back to the Linux chain when unreachable |
+| Platform | Shell | Process-tree kill | `sudo: true` |
+|----------|-------|-------------------|--------------|
+| Linux | `/bin/sh -c` | process group (`SIGKILL`) | `sudo -A`, `SUDO_ASKPASS` served by nod |
+| macOS | `/bin/sh -c` | process group | as Linux |
+| Windows | `pwsh` if on `PATH`, else `powershell.exe`, with `-NoProfile -NonInteractive -Command` | `taskkill /T /F` | Windows 11 `sudo` if on `PATH`, else `gsudo`, else the command is not run and the error names both; UAC confirms, no password is collected |
+| WSL | `/bin/sh -c` | process group | as Linux |
 
 On Windows `sudo` collects no password: UAC confirms the elevation.
 
@@ -163,11 +163,6 @@ covered only by the darwin cross-build (`GOOS=darwin go build ./...`). The
 approval window, UAC elevation and killing elevated commands on Windows, WSL
 and macOS have **not** been tried on real machines. Please open an issue with
 your OS version and the error.
-
-The "Old dialog" column and the `NOD_ASKPASS_PROGRAM` text below describe
-the old system-dialog chain. In release builds `nod exec` never reaches it:
-the window is the only approval. The chain stays in `core/prompt` behind the
-`nodtestchain` test tag until T9 removes it.
 
 ## Adding an OS adapter
 
@@ -185,9 +180,7 @@ The core never branches on the OS; everything OS-specific lives in
    | `ShellArgv(command)` | Return the argv that runs `command` through the OS shell |
    | `ConfigureProcess(cmd)` | Make cancel/timeout kill the whole process tree; return a reporter of the last failed kill (or nil when the failure already surfaces through the command's error) |
    | `Elevate(ctx, sudo, argv, password)` | For `sudo: true`, return the argv to run, a cleanup (always safe to call) and extra env; without sudo change nothing and never fail; if the elevation tool is missing, fail before running |
-   | `CollectsSudoPassword()` | `true` if the sudo password is collected through a dialog, `false` when the OS confirms elevation itself |
-   | `PromptCandidates(getenv)` | Default dialog programs in preference order; the first on `PATH` wins |
-   | `PromptArgv(program, title, prompt, getenv)` | Native invocation for a resolved program, with title and prompt as data (env), never inside a script; `ok=false` leaves the generic contract |
+   | `CollectsSudoPassword()` | `true` if the sudo password is collected in the approval window, `false` when the OS confirms elevation itself |
 
 3. Add the detection case in `Detect` (`core/osadapter/osadapter.go`) and the
    `Platform` constant, and make `AdapterFor` return your adapter. The adapter
@@ -253,11 +246,12 @@ the main goroutine (go-webview locks it to the main thread at init).
 
 Tests never open a window: `core/internal/testguard` replaces `window.Open`
 with a fake, and the real opener refuses to run inside any test binary unless
-`NOD_TEST_REAL_WINDOW=1`. The test suites that build the nod binary and drive
-it with fake dialog programs (`core/cmd/nod`) need a build with
-`-tags nodtestchain`, which makes `prompt.CollectApproval` use the old
-system-dialog chain; no run-time switch exists, and release builds never set
-that tag.
+`NOD_TEST_REAL_WINDOW=1`. The suites that build the nod binary (`core/cmd/nod`)
+use `-tags nodtestwindow`, which swaps only the webview opener for the fake
+(`cmd/nod/testwindow_tag.go`); no run-time switch exists, and release builds
+never set that tag. Tripwire programs named like the old system dialogs sit
+first on `PATH` in every test binary and record any execution, so a
+reintroduced fallback fails the suite.
 
 Manual check with a real window (not run by the tests):
 
@@ -273,120 +267,34 @@ JSC_SIGNAL_FOR_GC if you want WebKit to use a different signal`: JavaScriptCore
 warns because the Go runtime already handles every signal it could use. Nothing
 else should appear (see the signal notes in [docs/architecture.md](../docs/architecture.md#the-approval-window)).
 
-## Collecting values through a native prompt (system-dialog chain, being removed in T9)
-
-The section below describes the system-dialog chain that preceded the core
-window. `prompt.CollectApproval` no longer reaches it (S7, S9): it stays in the
-tree, tested directly, until T9 deletes the old dialog paths.
-
+## Values and limits
 
 Every request that names secrets or asks for sudo opens the core's approval
-window: the core collects the values itself through a configured prompt program
-— a native masked dialog such as `zenity` — so a value never transits an
-adapter or an agent; only the redacted output comes back. The window shows the
-reason and the requesting adapter above the full detail (see below), then one
-masked field per value. Concurrent requests are serialized by a per-user file
-lock: at most ONE approval window is open at a time, and a second window waits
-until the first one closes (the lock lives in a per-user directory under the OS
-temp dir, `<tmp>/nod-<uid>/window.lock`, 0700, and is held only while the
-window is open).
+window (see above): the core collects the values itself, in masked fields of
+that window, so a value never transits an adapter or an agent; only the
+redacted output comes back. No program, environment variable or request field
+can choose another way to ask: there are no system dialogs (zenity, kdialog,
+pinentry, osascript, PowerShell) and no `NOD_ASKPASS_PROGRAM`.
 
-- The prompt program is configured by the environment variable
-  `NOD_ASKPASS_PROGRAM`, never by the request: an agent cannot choose an
-  arbitrary program. When unset, the core uses the system's default dialog,
-  the first available on `PATH` of:
-  - macOS: `osascript` (one NSAlert window through JXA);
-  - Windows: `powershell.exe` (one WinForms window);
-  - WSL: the Windows `powershell.exe` through interop, else the Linux chain;
-  - Linux: `pinentry` (only in a graphical session, `WAYLAND_DISPLAY` or
-    `DISPLAY` set, since its terminal variants need a tty the core does not
-    have), then the desktop's tool — `kdialog` then `zenity` when
-    `XDG_CURRENT_DESKTOP` contains `KDE`, otherwise `zenity` then `kdialog` —
-    then `systemd-ask-password`.
-
-  A `pinentry` that resolves (symlinks followed) to a terminal-only variant,
-  `pinentry-curses` or `pinentry-tty`, is skipped by this default chain and
-  the next program is used; `NOD_ASKPASS_PROGRAM` set explicitly is never
-  filtered.
-
-  The choice is by availability only: cancelling the chosen dialog never
-  falls through to the next program. With none available the command is not
-  run and the error is `the approval window could not be opened: no prompt
-  program available: install pinentry, zenity, kdialog or
-  systemd-ask-password, or set NOD_ASKPASS_PROGRAM` (`error_code:
-  "window_unavailable"`).
-- Known programs get their native invocation, described per backend under
-  [The approval dialog](#the-approval-dialog). Any other program (the generic
-  contract, `NOD_ASKPASS_PROGRAM`) keeps the per-value collection: `program
-  <title> <prompt>`, and it prints the value as the first line of stdout.
-  `pkexec` is deliberately not a default: it authenticates through polkit but
-  never returns a secret to its caller; it can still be used behind
-  `NOD_ASKPASS_PROGRAM` with a wrapper script following the generic contract.
-- A failed or cancelled prompt names the program and the outcome:
-  `the approval window could not be opened (<program>: <reason>)` for a program
-  that failed (`error_code: "window_unavailable"`),
-  `approval was denied (<program>: <reason>)` for a Deny or cancel
-  (`error_code: "denied"`), `prompt timed out` for the dialog's own limit
-  (`error_code: "timeout"`). The value never appears in an error.
-- The program's stdout is captured in memory and its stderr is discarded; the
-  value never reaches stdout, stderr or the response, and it is redacted from
-  the command output like any other secret. A collected sudo password keeps the
-  served-once askpass-socket behaviour described below.
-- Deny, cancel, an empty value or a prompt failure means the command is NOT
-  run: the response has `ok: false`, `exit_code: -1`, its `error_code` and an
-  error that says so without leaking anything.
-
-### The approval dialog
-
-The first (and only) window of a request shows the full detail before any
-value is typed, so you approve exactly what runs, in one window:
-
-- the reason the agent wrote, labelled as what the agent says
-  (`Agent says: <reason>`), above the command;
-- the requesting adapter (name and version);
-- the exact, full command (multi-line kept where the backend allows);
-- the cwd and the secret NAMES (never values);
-- `sudo: yes` or `no`, and a `⚠ runs as root` warning when sudo;
-- then one masked field per secret and, last, the sudo password;
-- **Run** and **Deny**.
-
-It fires for every request that names secrets or asks for sudo — the core is
-the only place values are collected, from every agent.
+Concurrent requests are serialized by a per-user file lock: at most ONE window
+is open at a time, and a second one waits until the first closes (the lock lives
+in a per-user directory under the OS temp dir, `<tmp>/nod-<uid>/window.lock`,
+0700, and is held only while the window is open; the wait honors the request's
+context).
 
 **Fixed limit.** The command is always shown in full or not at all: at most
-800 bytes (`MaxCommandBytes`) and 20 lines (`MaxCommandLines`), and the whole
-rendered detail (reason, adapter, command, cwd, names, sudo, warning) at most
-900 bytes. A command over the limit is refused before any dialog with an error
-naming its length and the limit (`command is N bytes, over the 800-byte limit:
-split the command …`); nothing runs. Split it into shorter commands.
+800 bytes (`MaxCommandBytes`) and 20 lines (`MaxCommandLines`). A command over
+the limit is refused before the window opens with an error naming its length
+and the limit (`command is N bytes, over the 800-byte limit: split the command
+...`); nothing runs. Split it into shorter commands.
 
-**Characters.** The command is shown literally: markup is escaped, and control,
-bidi and invisible characters are shown visibly (`\x1b`, `<U+202E>`) in the
-shown text only — the executed command is unchanged.
-
-**Cancel = Deny = nothing runs.** Deny, cancel, an empty value, any dialog
-failure or an over-limit command runs nothing. **One window at a time:**
-concurrent `nod exec` processes serialize on a per-user file lock, so a second
-window waits until the first one closes; the wait honors the request's context
-(cancel/timeout).
-
-Per backend:
-
-| Backend | Shape and limits |
-| --- | --- |
-| `zenity` | one `--forms` window: detail text, one password field per value, Run/Deny; any exit other than 0 (Run) is a deny |
-| `pinentry` | one Assuan session: `SETDESC` carries the detail (percent-encoded), one `GETPIN` per value; the first `ERR` (deny) stops the session |
-| `kdialog` | the detail with ONE masked field: a request with more than one value is refused before any dialog (use pinentry, zenity or systemd-ask-password) |
-| `systemd-ask-password` | terminal fallback: the detail printed in the prompt text, one prompt per value |
-| `osascript` (macOS) | one NSAlert window via JXA: read-only detail plus one secure field per value |
-| `powershell.exe` (Windows, WSL) | one WinForms form: read-only detail plus one masked box per value |
-
-On Windows there is no sudo password field: UAC confirms the elevation, but
-the dialog still shows `sudo: yes` and the warning.
-
-The kdialog, macOS and Windows/WSL windows are built from the platform
-documentation and tested through fake programs; their real rendering is
-unverified on real hardware (no real KDE, macOS or Windows run yet).
+**Cancel = Deny = nothing runs.** Deny, Esc, closing the window, an empty value,
+a window that cannot open or an over-limit command runs nothing: the response
+has `ok: false`, `exit_code: -1`, its `error_code` (`denied`,
+`window_unavailable`, `timeout`) and an error that says so without leaking a
+value. A collected sudo password keeps the served-once askpass-socket behaviour
+described below. On Windows there is no sudo password field: UAC confirms the
+elevation, but the window still shows the root chip.
 
 ## sudo
 

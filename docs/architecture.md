@@ -73,10 +73,10 @@ Concurrent requests show at most one window at a time: a per-user file lock
 serializes them, and a second window waits until the first one closes. The
 lock is held only while the window is open, never while the command runs.
 
-The window is the only approval (S7, S9). The system-dialog chain (pinentry,
-zenity, kdialog, osascript, PowerShell, `NOD_ASKPASS_PROGRAM`) is no longer
-reachable from `nod exec`; its code stays until T9 removes it. The "Default
-dialog" column in the platform table below describes that old chain.
+The window is the only approval (S7, S9), for every agent and also Pi in RPC
+mode. The old system-dialog chain (pinentry, zenity, kdialog, osascript,
+PowerShell, `NOD_ASKPASS_PROGRAM`) is removed; no code path runs a dialog
+program.
 
 For `sudo`, the core creates a private `0700` temp directory with a unix
 socket that serves the password **once**, an askpass script
@@ -94,7 +94,7 @@ amd64 and arm64). Layout and keys: [core/README.md](../core/README.md#the-approv
 **Flow.** `prompt.CollectApproval` checks the request, takes the window lock
 (S3), builds a `window.Page` (names only) and calls `window.Open`. `Open`
 renders the page with `html/template` after the hidden-character escaping
-(`window.Visible`, a pure function shared with the old dialogs), creates the
+(`window.Visible`, a pure function), creates the
 webview, binds `nodApprove(values)` and `nodDeny()`, runs the loop, and returns
 the first answer. Outcomes: approved → values by field; Denegar/Esc/closed
 window → `denied`; context cancel or timeout → the loop is terminated and the
@@ -214,14 +214,14 @@ leakage only). Adapters redact once more on their side.
 ## One adapter per OS (`core/osadapter`)
 
 The core never branches on the OS. `Detect` picks a platform once; its adapter
-supplies the shell, the process-tree kill, the elevation and the default dialog.
+supplies the shell, the process-tree kill and the elevation.
 
-| Platform | Shell | Kill | `sudo: true` | Default dialog |
-|----------|-------|------|--------------|----------------|
-| Linux | `/bin/sh -c` | process group | `sudo -A` + nod askpass | pinentry → kdialog/zenity → systemd-ask-password |
-| macOS | `/bin/sh -c` | process group | as Linux | osascript |
-| Windows | `pwsh`, else `powershell.exe` | `taskkill /T /F` | Windows 11 `sudo`, else `gsudo`; UAC confirms | PowerShell credential dialog |
-| WSL | `/bin/sh -c` | process group | as Linux | Windows dialog via interop, else Linux chain |
+| Platform | Shell | Kill | `sudo: true` |
+|----------|-------|------|--------------|
+| Linux | `/bin/sh -c` | process group | `sudo -A` + nod askpass |
+| macOS | `/bin/sh -c` | process group | as Linux |
+| Windows | `pwsh`, else `powershell.exe` | `taskkill /T /F` | Windows 11 `sudo`, else `gsudo`; UAC confirms |
+| WSL | `/bin/sh -c` | process group | as Linux |
 
 How to add a platform: [core/README.md](../core/README.md#adding-an-os-adapter).
 

@@ -1,7 +1,7 @@
 // Package osadapter is the seam between the OS-agnostic core and each
 // operating system: the core detects the platform once and delegates every
 // OS-specific operation (the shell, the process-tree kill on cancel, the
-// sudo elevation and the native prompt chain) to exactly one adapter.
+// sudo elevation) to exactly one adapter.
 // Adding an OS means adding one adapter file set and one detection case;
 // nothing outside this package may branch on the OS itself.
 package osadapter
@@ -19,8 +19,7 @@ import (
 type Platform string
 
 // The platforms the core distinguishes. WSL is a Linux whose kernel release
-// carries "microsoft"; it behaves like Linux until its adapter grows a
-// Windows-side secret dialog.
+// carries "microsoft"; it behaves like Linux.
 const (
 	PlatformLinux   Platform = "linux"
 	PlatformDarwin  Platform = "darwin"
@@ -69,21 +68,6 @@ type Adapter interface {
 	// password through a prompt dialog. Windows answers false: UAC confirms
 	// the elevation, so a sudo request there never opens a password dialog.
 	CollectsSudoPassword() bool
-
-	// PromptCandidates returns the default native prompt program chain, in
-	// preference order, for the platform; the first one available on PATH
-	// wins. env reads the environment (os.Getenv in production).
-	PromptCandidates(env func(string) string) ([]string, error)
-
-	// PromptArgv gives the platform a chance to adapt a resolved prompt
-	// program: it returns the argv (argv[0] is the program) and extra
-	// environment the platform's native dialog needs for the title and the
-	// prompt. ok is false when the program follows the generic contract the
-	// prompt package applies. The texts travel as data (environment), never
-	// inside a script source. env reads the environment (os.Getenv in
-	// production): WSL needs it to merge the prompt texts into WSLENV, so
-	// they reach the Windows dialog process.
-	PromptArgv(program, title, prompt string, getenv func(string) string) (argv []string, extraEnv []string, ok bool)
 }
 
 // osReleasePath is the kernel release used to tell WSL from plain Linux.
@@ -154,11 +138,3 @@ func (notSupportedAdapter) Elevate(_ context.Context, sudo bool, argv []string, 
 }
 
 func (notSupportedAdapter) CollectsSudoPassword() bool { return true }
-
-func (notSupportedAdapter) PromptCandidates(func(string) string) ([]string, error) {
-	return nil, errNotSupported
-}
-
-func (notSupportedAdapter) PromptArgv(string, string, string, func(string) string) ([]string, []string, bool) {
-	return nil, nil, false
-}

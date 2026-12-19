@@ -14,13 +14,6 @@ import (
 	"nod/core/window"
 )
 
-// useChainForTests is false in every real build. Only a build made with
-// `-tags nodtestchain` (chain_testtag.go) sets it, so the core test suites
-// that build the nod binary and drive it with fake dialog programs keep
-// working without a display: there is no environment variable or flag that
-// can switch the window off at run time.
-var useChainForTests = false
-
 // openRepeatStore opens the user's repeat store. A variable so tests point it
 // at a temp dir; any error makes the call heavy, never a failed approval.
 var openRepeatStore = func() (*repeat.Store, error) {
@@ -60,9 +53,6 @@ var recordApprovalTime = func(level string, d time.Duration) {
 // window lock (S3) is held only while the window is open. The errors never
 // contain a value.
 func CollectApproval(ctx context.Context, ap Approval) (map[string]string, string, error) {
-	if useChainForTests {
-		return collectApprovalChain(ctx, ap)
-	}
 	fields := ap.fields()
 	if len(fields) == 0 {
 		return nil, "", errors.New("approval request has no values to collect")

@@ -6,20 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
-)
-
-// wslLookPath and wslFileExists locate the Windows powershell.exe for the
-// WSL interop dialog (S7); tests replace them, production uses the real ones.
-var (
-	wslLookPath   = exec.LookPath
-	wslFileExists = func(path string) bool { _, err := os.Stat(path); return err == nil }
 )
 
 // unixAdapter serves linux, darwin and wsl: the behaviour the core has
@@ -31,9 +22,7 @@ type unixAdapter struct {
 
 // AdapterFor returns the adapter for a detected platform. Every unix build
 // serves linux, darwin and wsl with the unix adapter; wsl runs everything as
-// linux but opens its secret dialog on the Windows desktop through
-// powershell.exe interop (S7), falling back to the Linux chain when
-// powershell.exe is not reachable. The windows platform is not served here.
+// linux. The windows platform is not served here.
 func AdapterFor(p Platform) Adapter {
 	if p == PlatformWindows {
 		return notSupportedAdapter{}
@@ -127,55 +116,3 @@ func (unixAdapter) Elevate(ctx context.Context, sudo bool, argv []string, passwo
 // CollectsSudoPassword: unix platforms collect the sudo password through
 // the prompt dialog.
 func (unixAdapter) CollectsSudoPassword() bool { return true }
-
-// PromptArgv: unix prompt programs follow the invocations the prompt
-// package knows; the adapter gives them no platform-specific treatment —
-// except on wsl, where a Windows PowerShell program is the S6 credential
-// dialog run through interop: its texts reach the Windows process only when
-// WSLENV lists them, so the command env carries the merged WSLENV entry too.
-func (a unixAdapter) PromptArgv(program, title, prompt string, getenv func(string) string) ([]string, []string, bool) {
-	if a.platform == PlatformWSL {
-		if argv, textEnv, ok := windowsPromptArgv(program, title, prompt); ok {
-			return argv, append(textEnv, wslDialogEnv(getenv)...), true
-		}
-	}
-	return nil, nil, false
-}
-
-// PromptCandidates returns the default native prompt chain of the platform.
-// On wsl the chain tries the Windows credential dialog first (S7): the
-// interop powershell.exe when it is reachable, else the Linux chain.
-func (a unixAdapter) PromptCandidates(env func(string) string) ([]string, error) {
-	if a.platform == PlatformWSL {
-		if program := wslPowerShellProgram(wslLookPath, wslFileExists); program != "" {
-			return []string{program}, nil
-		}
-	}
-	return defaultCandidates(a.platform, env), nil
-}
-
-// defaultCandidates is the fallback order when the prompt program
-// environment variable is unset, picked by availability only: a cancel of the
-// chosen program never falls through. macOS uses its native dialog through
-// osascript. Elsewhere (linux, wsl and any other unix) pinentry comes first,
-// but only in a graphical session (its tty variants would need a terminal
-// the core does not have); then the desktop's own tool (kdialog on KDE,
-// zenity otherwise, each the other's fallback); then
-// systemd-ask-password. pkexec is deliberately absent: it authenticates
-// through polkit but never returns a secret to its caller, so it cannot
-// collect values.
-func defaultCandidates(platform Platform, getenv func(string) string) []string {
-	if platform == PlatformDarwin {
-		return []string{"osascript"}
-	}
-	var out []string
-	if getenv("WAYLAND_DISPLAY") != "" || getenv("DISPLAY") != "" {
-		out = append(out, "pinentry")
-	}
-	if strings.Contains(strings.ToUpper(getenv("XDG_CURRENT_DESKTOP")), "KDE") {
-		out = append(out, "kdialog", "zenity")
-	} else {
-		out = append(out, "zenity", "kdialog")
-	}
-	return append(out, "systemd-ask-password")
-}

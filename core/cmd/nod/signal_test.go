@@ -74,16 +74,7 @@ func TestExecSignalKillsProcessTree(t *testing.T) {
 			bin := buildNod(t)
 			dir := t.TempDir()
 			pidfile := filepath.Join(dir, "pid")
-			// The core collects the secret through the prompt program;
-			// the fake one answers at once, so the command starts without
-			// a human and the signal can land while it runs.
-			prompt := filepath.Join(dir, "fake-prompt")
-			if err := os.WriteFile(prompt, []byte("#!/bin/sh\nprintf '%s\\n' x\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-
 			cmd := exec.Command(bin, "exec")
-			cmd.Env = append(os.Environ(), "NOD_ASKPASS_PROGRAM="+prompt)
 			// A secrets field keeps the request acceptable to nod (a plain
 			// command is refused); the command itself needs no secret.
 			cmd.Stdin = strings.NewReader(`{"version":2,"adapter":{"name":"test-adapter","version":"0.0.0"},"reason":"signal test","command":"sleep 300 & echo $! > ` + shellQuote(pidfile) + `; wait","cwd":"` + dir + `","secrets":["TOKEN"]}`)

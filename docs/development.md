@@ -58,21 +58,22 @@ a real `nod` on `PATH` and a human to approve the native window. It is skipped
 without `nod`, and whenever the `CI` environment variable is set (as in CI), so
 it only runs locally.
 
-## The fake-dialog guard
+## The window guard
 
-No test may open a real approval or password window. Every core test package
-that can reach a dialog (`core/runner`, `core/cmd/nod`, `core/prompt`) starts
-with `testguard.Install()` (`core/internal/testguard`) in its `TestMain`. It
-unsets `DISPLAY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS` and
-`NOD_ASKPASS_PROGRAM`, sets `XDG_SESSION_TYPE=tty`, puts fake `pinentry`,
+No test may open a real approval window. Every core test package that can
+reach it (`core/runner`, `core/cmd/nod`, `core/prompt`) starts with
+`testguard.Install()` (`core/internal/testguard`) in its `TestMain`. It unsets
+`DISPLAY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS` and `SUDO_ASKPASS`,
+sets `XDG_SESSION_TYPE=tty`, replaces `window.Open` with a fake that approves
+with `fake-test-password`, and puts tripwire programs named `pinentry`,
 `zenity`, `kdialog`, `systemd-ask-password`, `osascript` and `powershell`
-first on `PATH` (they answer `fake-test-password`), and exits the test binary
-if any of them still resolves elsewhere, so a filtered `go test -run` is
-guarded too. `TestNoTestCanReachARealDialogProgram` repeats the check. Tests
-that set `PATH` must keep the fake directory on it (or replace the chain with
-their own fakes); `nod exec` subprocesses inherit the guarded environment. A
-new test package that calls `runner.Run`, `prompt.Collect*` or `nod exec` needs
-the same `TestMain` call.
+first on `PATH`: the core runs none of them (S9), so any execution is recorded
+(`testguard.Called()`) and fails the test that checks it. The test binary exits
+if a tripwire resolves elsewhere. `TestNoTestCanReachARealDialogProgram`
+repeats the check. The CLI suites build the binary with `-tags nodtestwindow`,
+which only swaps the webview opener for the fake. A new test package that calls
+`runner.Run`, `prompt.CollectApproval` or `nod exec` needs the same `TestMain`
+call.
 
 ## Next
 

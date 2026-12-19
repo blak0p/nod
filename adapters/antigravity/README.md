@@ -59,14 +59,14 @@ An installed copy from an earlier version may still carry a `hooks.json` and a
 nothing beyond the core's own window.
 
 Deny, cancel or any failure in nod's window runs nothing. A command over the
-fixed limit (800 bytes / 20 lines) is refused before any dialog.
+fixed limit (800 bytes / 20 lines) is refused before the window opens.
 
 ## Approval window
 
 The core opens its OS-native window showing the exact full command, the cwd,
 the secret names, `sudo` yes/no with a "runs as root" warning, then the masked
 fields and Run/Deny. Per-backend shape and limits:
-[core/README.md](../../core/README.md#the-approval-dialog).
+[core/README.md](../../core/README.md#the-approval-window-s7).
 
 ## Working directory
 
@@ -93,7 +93,7 @@ and ran it without a harness prompt. The two tools now exposed are `sudo` and
 `nod/secrets`) and that the agy-spawned server sees `DISPLAY`/
 `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS` (present in this
 shell) are verified on the manual e2e run. Add those variables to the installed
-`mcp_config.json` `env` if the dialog does not open.
+`mcp_config.json` `env` if the window does not open.
 
 ## Tests
 

@@ -103,7 +103,6 @@ should read `✔ Validation passed`).
 | Variable | Where | Effect |
 |----------|-------|--------|
 | `NOD_BIN` | the mod's environment | Core binary path; default `nod` on `PATH` |
-| `NOD_ASKPASS_PROGRAM` | the **core's** environment | Used by the core only, never by this adapter. See `core/README.md` |
 
 The core binary inherits its environment from Claude Code's process.
 
@@ -120,7 +119,7 @@ invalid reason is refused before any core call and nothing runs.
   - `reason` — why you run it (required)
   - `command` — the shell command
   - `timeout_seconds` — optional command timeout (minimum 1 s; default and
-    effective cap 295 s — the approval dialog's up-to-5-min window is not
+    effective cap 295 s — the approval window's up-to-5-min window is not
     counted in it)
 
 - `nod_secrets` (`mcp__nod__nod_secrets`) — runs the command with named secrets
@@ -128,9 +127,9 @@ invalid reason is refused before any core call and nothing runs.
   - `reason` — why you run it (required)
   - `command` — the shell command; reference secrets as `$NAME`
   - `secrets` — array of secret **names** (at least one; values are asked in
-    the native dialog)
+    the core window)
   - `timeout_seconds` — optional command timeout (minimum 1 s; default and
-    effective cap 295 s — the approval dialog's up-to-5-min window is not
+    effective cap 295 s — the approval window's up-to-5-min window is not
     counted in it)
 
 Never ask Claude to paste a secret value into the chat; the tool input is
@@ -139,7 +138,7 @@ persisted in the session transcript and model-visible.
 ## Input validation (fail closed)
 
 - **nod's native window is the only approval (S4).** The mod registers no
-  `tool.check` hook and never shows a chat dialog; whether to run is decided only
+  `tool.check` hook and never shows a chat prompt; whether to run is decided only
   by Run/Deny in nod's own window. A call denied there runs nothing.
 - **Undeclared arguments are rejected.** Each tool accepts exactly the
   arguments listed above; any other key is refused before any core probe or
@@ -242,10 +241,10 @@ mod never receives one — only the NAMES and flags it sent.
 - **10-minute cap per run; approval window up to 5 min, commands up to 295 s.**
   `$.process.run` (the only stdin path on the supported Claude Code versions;
   `$.process.open` needs 2.1.336+) defaults to a 30 s timeout and caps at
-  10 min. The core's approval dialog waits on its own fixed limit of up to
+  10 min. The core's approval window waits on its own fixed limit of up to
   5 minutes (it is NOT counted in `timeout_seconds`), and the request's
   `timeout_seconds` bounds only the command, starting after Run — so one core
-  call can last dialog + command. Because both wait inside the core process,
+  call can last window + command. Because both wait inside the core process,
   the mod's run timeout covers the approval window plus the command, never
   30 s; commands longer than 295 s are not supported through this adapter.
   A timeout returns a clear `ok: false` result saying the run timed out and may
@@ -279,7 +278,7 @@ mod never receives one — only the NAMES and flags it sent.
   in `core/README.md` and unchanged from the Pi adapter.
 - The manual end-to-end test in real Claude Code was run by the user in
   Claude Code 2.1.337 (Log L10) for the previous single-tool design: the native
-  dialog's Run/Deny/dismiss, sudo via the native dialog, prompt-cancel, and a
+  window's Run/Deny/dismiss, sudo via the core window, prompt-cancel, and a
   > 10 s command all behaved as specified; the secret-redaction case is still
   pending. The two-tool split (S1/S4) has not been re-run end-to-end yet.
 

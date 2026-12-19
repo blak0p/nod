@@ -1,11 +1,13 @@
 // Package testguard keeps the core's test binaries away from real approval
-// and password dialogs. A test that reaches runner.Run, prompt.Collect or
-// `nod exec` would otherwise open a real window on the developer's desktop
-// (pinentry, zenity, kdialog, systemd-ask-password, osascript, powershell).
+// windows and dialogs. A test that reaches runner.Run, prompt.CollectApproval
+// or `nod exec` would otherwise open a real window on the developer's
+// desktop.
 //
-// Install is called first in a package's TestMain. It puts fake dialog
-// programs first on PATH, neutralizes the display environment and fails when
-// any program of the dialog chain still resolves outside the fake directory.
+// Install is called first in a package's TestMain. It replaces the webview
+// opener with a fake, neutralizes the display environment, and puts tripwire
+// programs named like the old system dialogs (zenity, kdialog, pinentry,
+// osascript, powershell...) first on PATH: the core no longer runs any of
+// them (S9), and Called reports the ones that ran.
 package testguard
 
 import (
@@ -20,43 +22,40 @@ import (
 	"nod/core/window"
 )
 
-// Programs is every dialog program name the prompt chain can pick.
+// Programs is every system dialog program name the removed chain used to
+// pick. They stay as tripwires on PATH so a reintroduced fallback is caught.
 var Programs = []string{
 	"pinentry", "zenity", "kdialog", "systemd-ask-password", "osascript",
 	"powershell", "powershell.exe", "pwsh",
 }
 
-// Password is what the fake dialogs answer to every masked field.
+// Password is what the fake window answers to every masked field.
 const Password = "fake-test-password"
 
-// fakeDialog answers deterministically: a `--forms` call (zenity approval)
-// gets one Password per --add-password, tab separated; anything else gets one
-// Password line. Nothing is drawn.
-const fakeDialog = `#!/bin/sh
-n=0
-forms=0
-for a in "$@"; do
-  case "$a" in
-    --forms) forms=1 ;;
-    --add-password*) n=$((n+1)) ;;
-  esac
-done
-if [ "$forms" = 1 ] && [ "$n" -gt 0 ]; then
-  i=0
-  while [ "$i" -lt "$n" ]; do
-    [ "$i" -gt 0 ] && printf '\t'
-    printf '%s' ` + "'" + Password + "'" + `
-    i=$((i+1))
-  done
-  printf '\n'
-else
-  printf '%s\n' ` + "'" + Password + "'" + `
-fi
+// tripwire is what every fake dialog program runs: the core has no code path
+// that launches a system dialog (S9), so any call is a bug. The program
+// records its own name and fails, so nothing is ever drawn or answered.
+const tripwire = `#!/bin/sh
+printf '%s\n' "$(basename "$0")" >> "$(dirname "$0")/called"
+exit 1
 `
 
-// fakeWindow is the opener tests get instead of the real webview: it
+// Called lists the dialog programs that were executed in this process since
+// Install (always empty while the core is correct).
+func Called() []string {
+	if Dir == "" {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(Dir, "called"))
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(b))
+}
+
+// FakeWindow is the opener tests get instead of the real webview: it
 // approves with Password for every masked field and draws nothing.
-func fakeWindow(_ context.Context, p window.Page) (window.Result, error) {
+func FakeWindow(_ context.Context, p window.Page) (window.Result, error) {
 	values := make([]string, len(p.Fields))
 	for i := range values {
 		values[i] = Password
@@ -82,7 +81,7 @@ func Install() (cleanup func()) {
 	os.Setenv("XDG_SESSION_TYPE", "tty")
 	// The approval window is the webview: tests get a fake opener (the real
 	// one also refuses to run inside a test binary).
-	window.Open = fakeWindow
+	window.Open = FakeWindow
 	if runtime.GOOS == "windows" {
 		// The dialog is powershell.exe, which the tests never reach: they
 		// skip every path that would (their fake programs are /bin/sh).
@@ -94,7 +93,7 @@ func Install() (cleanup func()) {
 	}
 	cleanup = func() { os.RemoveAll(dir) }
 	for _, name := range Programs {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(fakeDialog), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(tripwire), 0o755); err != nil {
 			cleanup()
 			fail("%v", err)
 		}

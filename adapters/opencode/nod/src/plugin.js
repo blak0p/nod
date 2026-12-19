@@ -26,8 +26,8 @@ export const SUDO_TOOL_DESCRIPTION =
 export const SECRETS_TOOL_DESCRIPTION =
   "Run a shell command with secret environment variables injected, after the user " +
   "approves the exact command and secret names in nod's native window. The agent " +
-  "sends only the secret NAMES: the core collects the values in a native masked " +
-  "dialog and they are never shown to the agent. You must give a `reason`: one line, at " +
+  "sends only the secret NAMES: the core collects the values in masked fields of " +
+  "its window and they are never shown to the agent. You must give a `reason`: one line, at " +
   "most 200 characters, saying why you run this command.";
 
 const REASON_PROPERTY = {
@@ -69,7 +69,7 @@ export const SECRETS_TOOL_INPUT_SCHEMA = {
       items: { type: "string" },
       minItems: 1,
       description:
-        "Env-var NAMES whose values must be injected (collected by the core in a native masked dialog, never stored, never seen by the agent).",
+        "Env-var NAMES whose values must be injected (collected by the core in a masked field of its window, never stored, never seen by the agent).",
     },
     timeout_seconds: {
       type: "number",

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"nod/core/internal/testguard"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,18 +73,10 @@ func installElevationTool(t *testing.T, dir, envDump string) string {
 
 // S5: a sudo request on a platform that confirms the elevation through the OS
 // never opens a password dialog: the command still runs, wrapped with the
-// platform's elevation tool, and no prompt program is launched.
+// platform's elevation tool, and no dialog program is launched.
 func TestRunSudoWithoutPasswordCollectionNeverPrompts(t *testing.T) {
 	skipOnWindows(t, "the fake adapter and tools run through /bin/sh")
 	dir := t.TempDir()
-	promptLog := filepath.Join(dir, "prompt.log")
-	prompt := filepath.Join(dir, "fake-prompt")
-	script := "#!/bin/sh\necho touched >> " + shellQuote(promptLog) + "\nprintf '%s\\n' should-not-be-asked\n"
-	if err := os.WriteFile(prompt, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("NOD_ASKPASS_PROGRAM", prompt)
-
 	tool := installElevationTool(t, dir, filepath.Join(dir, "unused.env"))
 	a := &nonCollectingAdapter{tool: tool}
 	t.Cleanup(osadapter.SetAdapter(a))
@@ -92,8 +85,8 @@ func TestRunSudoWithoutPasswordCollectionNeverPrompts(t *testing.T) {
 	if !res.OK || res.Output != "elevated-ok\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
-	if _, err := os.Stat(promptLog); err == nil {
-		t.Fatal("a password dialog opened for a sudo request")
+	if called := testguard.Called(); len(called) != 0 {
+		t.Fatalf("a dialog program ran for a sudo request: %v", called)
 	}
 	if len(a.calls) != 1 || !a.calls[0].sudo || a.calls[0].password != "" {
 		t.Fatalf("elevation calls = %+v, want one sudo call without a password", a.calls)
