@@ -1,6 +1,6 @@
 // Real-core tests only for paths that never reach an approval window
 // (`nod version`, a refused reason, a v1 request). Anything that would open
-// the system dialog uses a fake core, or runs only with NOD_TEST_REAL_WINDOW=1.
+// the approval window uses a fake core, or runs only with NOD_TEST_REAL_WINDOW=1.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";

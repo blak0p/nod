@@ -94,20 +94,3 @@ func (windowsAdapter) Elevate(_ context.Context, sudo bool, argv []string, _ str
 // CollectsSudoPassword reports false: UAC confirms the elevation, so a sudo
 // request on Windows never opens a password dialog.
 func (windowsAdapter) CollectsSudoPassword() bool { return false }
-
-// PromptCandidates returns the PowerShell programs that can show the native
-// credential dialog. powershell.exe is the only default candidate: Windows
-// PowerShell 5.1 (always present) shows the CredUI GUI, while pwsh 7 renders
-// PromptForCredential as a console text prompt (S6 review advisory
-// R3-001/R4); an explicit NOD_ASKPASS_PROGRAM naming pwsh is still honoured.
-func (windowsAdapter) PromptCandidates(func(string) string) ([]string, error) {
-	return windowsPromptCandidates(), nil
-}
-
-// PromptArgv runs the native masked credential dialog through PowerShell
-// with the title and the prompt as environment data, never inside the
-// script source. getenv is unused here: Windows processes need no WSLENV
-// merge.
-func (windowsAdapter) PromptArgv(program, title, prompt string, _ func(string) string) ([]string, []string, bool) {
-	return windowsPromptArgv(program, title, prompt)
-}

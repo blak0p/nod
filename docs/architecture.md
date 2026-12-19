@@ -23,7 +23,7 @@ flowchart LR
 | Protocol | `core/protocol` | Request/response types and validation |
 | Runner | `core/runner` | Runs the command, timeouts, process-tree kill, redaction of the output |
 | Window | `core/window` | The approval window: embedded HTML in the system webview (`go-webview`, purego), page rendering, escaping of hidden characters, fail-closed opener, the pinned native library |
-| Prompt | `core/prompt` | Builds the window data from a request (level from the repeat lookup, facts with the new ones marked, fields), records the identity after an approval, the window lock and the outcome mapping; the old system-dialog backends stay until T9 |
+| Prompt | `core/prompt` | Builds the window data from a request (level from the repeat lookup, facts with the new ones marked, fields), records the identity after an approval, the window lock and the outcome mapping |
 | OS adapters | `core/osadapter` | Everything that differs per OS |
 | Identity | `core/identity` | What makes two requests "the same": secret names (sudo as `root`), the programs the command runs (parsed with `mvdan.cc/sh`, wrappers unwrapped), and the folder (git root or cwd) |
 | Repeat | `core/repeat` | Per-user state file (temp dir, 0600, atomic) of keyed HMAC-SHA256 hashes of each identity and each field, 4 h expiry (`repeat_ttl` in the user config `config.json`; the environment is ignored); read by `core/prompt` to pick the level, recorded after an approval |
@@ -61,11 +61,12 @@ Every agent sends names only; the core is the only place values are collected.
 For each request the core:
 
 1. shows **one approval window** (the core's own, see below) with the agent's
-   reason (labelled as what the agent says, above the command), the requesting
-   adapter, the exact command and nod's facts (Programa, Carpeta, Secretos,
-   Root);
+   reason, the exact command (with a `$`) and nod's facts as chips
+   (`in <folder>`, `uses <SECRET>`, `as root`; a fact that is new since last
+   time is a gold chip), under a `nod · approval` header and "<Agent> wants to
+   run";
 2. shows one masked field per value, the sudo password last;
-3. on **Ejecutar** (click or Ctrl+Enter), runs the command. On Denegar, Esc,
+3. on **Approve · N** (click or Ctrl+Enter; N is the countdown), runs the command. On Deny, Esc,
    closing the window, an empty value or any failure, nothing runs. If the
    window cannot open, nod refuses with `window_unavailable`: no fallback.
 
@@ -73,10 +74,10 @@ Concurrent requests show at most one window at a time: a per-user file lock
 serializes them, and a second window waits until the first one closes. The
 lock is held only while the window is open, never while the command runs.
 
-The window is the only approval (S7, S9). The system-dialog chain (pinentry,
-zenity, kdialog, osascript, PowerShell, `NOD_ASKPASS_PROGRAM`) is no longer
-reachable from `nod exec`; its code stays until T9 removes it. The "Default
-dialog" column in the platform table below describes that old chain.
+The window is the only approval (S7, S9), for every agent and also Pi in RPC
+mode. The old system-dialog chain (pinentry, zenity, kdialog, osascript,
+PowerShell, `NOD_ASKPASS_PROGRAM`) is removed; no code path runs a dialog
+program.
 
 For `sudo`, the core creates a private `0700` temp directory with a unix
 socket that serves the password **once**, an askpass script
@@ -94,7 +95,7 @@ amd64 and arm64). Layout and keys: [core/README.md](../core/README.md#the-approv
 **Flow.** `prompt.CollectApproval` checks the request, takes the window lock
 (S3), builds a `window.Page` (names only) and calls `window.Open`. `Open`
 renders the page with `html/template` after the hidden-character escaping
-(`window.Visible`, a pure function shared with the old dialogs), creates the
+(`window.Visible`, a pure function), creates the
 webview, binds `nodApprove(values)` and `nodDeny()`, runs the loop, and returns
 the first answer. Outcomes: approved → values by field; Denegar/Esc/closed
 window → `denied`; context cancel or timeout → the loop is terminated and the
@@ -174,7 +175,12 @@ imports no signal functions itself; `libwebkit2gtk-4.1` and
 never registers `SIGUSR1`, so the Go runtime's default handler for it is the
 only possible clash: if WebKit replaces it without `SA_ONSTACK` the Go runtime
 can report `non-Go code set up signal handler without SA_ONSTACK flag`. That
-is the thing to look for in the manual check (empty stderr). A signal that
+is the thing to look for in the manual check. The real-window check on
+Hyprland showed no such report; stderr holds only JavaScriptCore's own notice
+`Overriding existing handler for signal 10. Set JSC_SIGNAL_FOR_GC if you want
+WebKit to use a different signal`, which is harmless and stays: the Go runtime
+handles every signal JSC could pick instead, so `JSC_SIGNAL_FOR_GC` cannot
+avoid it. A signal that
 cancels the call (`SIGTERM`/`SIGHUP`/`SIGINT`) cancels the context, which
 terminates the loop through `Dispatch(Terminate)`, so the window closes.
 Shutdown order inside `window.open`: loop ends, the cancel watcher is stopped
@@ -209,14 +215,14 @@ leakage only). Adapters redact once more on their side.
 ## One adapter per OS (`core/osadapter`)
 
 The core never branches on the OS. `Detect` picks a platform once; its adapter
-supplies the shell, the process-tree kill, the elevation and the default dialog.
+supplies the shell, the process-tree kill and the elevation.
 
-| Platform | Shell | Kill | `sudo: true` | Default dialog |
-|----------|-------|------|--------------|----------------|
-| Linux | `/bin/sh -c` | process group | `sudo -A` + nod askpass | pinentry → kdialog/zenity → systemd-ask-password |
-| macOS | `/bin/sh -c` | process group | as Linux | osascript |
-| Windows | `pwsh`, else `powershell.exe` | `taskkill /T /F` | Windows 11 `sudo`, else `gsudo`; UAC confirms | PowerShell credential dialog |
-| WSL | `/bin/sh -c` | process group | as Linux | Windows dialog via interop, else Linux chain |
+| Platform | Shell | Kill | `sudo: true` |
+|----------|-------|------|--------------|
+| Linux | `/bin/sh -c` | process group | `sudo -A` + nod askpass |
+| macOS | `/bin/sh -c` | process group | as Linux |
+| Windows | `pwsh`, else `powershell.exe` | `taskkill /T /F` | Windows 11 `sudo`, else `gsudo`; UAC confirms |
+| WSL | `/bin/sh -c` | process group | as Linux |
 
 How to add a platform: [core/README.md](../core/README.md#adding-an-os-adapter).
 

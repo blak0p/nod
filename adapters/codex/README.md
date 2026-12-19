@@ -68,12 +68,11 @@ above that; the approval wait does not count).
 **Why `env_vars`:** Codex 0.175 starts stdio MCP servers with a *filtered*
 environment — a probe MCP server saw only `HOME LANG LOGNAME PATH SHELL TMPDIR
 USER`. Without `DISPLAY`/`WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`/
-`DBUS_SESSION_BUS_ADDRESS` the core's native secret/sudo dialog cannot open on
+`DBUS_SESSION_BUS_ADDRESS` the core's approval window cannot open on
 Linux. The line above passes those through (verified with codex 0.175.0: the
 probe saw all of them once `env_vars` was set). On macOS none of the Linux
-display variables are needed; the line is harmless there. A terminal-only
-pinentry is **not** usable from this server: the dialog belongs to the core
-process, which has no terminal of its own.
+display variables are needed; the line is harmless there. The window belongs
+to the core process, which has no terminal of its own.
 
 **Working directory:** the request carries the MCP server's working directory
 as an absolute `cwd` — the directory Codex was launched from (its launch dir),
@@ -104,9 +103,9 @@ that matters.
 The core opens its OS-native window showing the exact full command, the cwd,
 the secret names, `sudo` yes/no with a "runs as root" warning, then the masked
 fields and Run/Deny. Cancel, Deny or any failure runs nothing, and a command
-over the fixed limit (800 bytes / 20 lines) is refused before any dialog.
+over the fixed limit (800 bytes / 20 lines) is refused before the window opens.
 Per-backend shape and limits:
-[core/README.md](../../core/README.md#the-approval-dialog).
+[core/README.md](../../core/README.md#the-approval-window-s7).
 
 ## Out-of-band values
 
@@ -115,11 +114,11 @@ Per-backend shape and limits:
 [core/README.md](../../core/README.md)); the request also carries `version: 2`,
 `adapter: {name: "codex", version}` (this package's version), `reason` and an
 absolute `cwd`. No request ever carries a value. The core asks you for the
-values in a native masked dialog. Refer to a value as `$API_TOKEN` in the command; never
+values in nod's window. Refer to a value as `$API_TOKEN` in the command; never
 put a value in the command or the arguments.
 
 Codex does not sandbox MCP server processes, so the core can run `sudo` and
-open the dialog like in the other adapters.
+open the window like in the other adapters.
 
 ## Protocol v2 and errors
 

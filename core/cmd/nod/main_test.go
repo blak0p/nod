@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"nod/core/internal/testguard"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,9 +100,10 @@ func buildNod(t *testing.T) string {
 		name = "nod.exe"
 	}
 	bin := filepath.Join(t.TempDir(), name)
-	// nodtestchain: the test binary approves through the fake dialog programs,
-	// never through a real approval window.
-	out, err := exec.Command("go", "build", "-tags", "nodtestchain", "-o", bin, ".").CombinedOutput()
+	// nodtestwindow swaps only the webview opener for a fake that approves
+	// (testwindow_tag.go); no system dialog exists to fall back to, and no
+	// test ever opens a real window. Never set this tag on a release build.
+	out, err := exec.Command("go", "build", "-tags", "nodtestwindow", "-o", bin, ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("build failed: %v\n%s", err, out)
 	}
@@ -126,14 +128,8 @@ func TestCLI(t *testing.T) {
 	})
 
 	t.Run("exec redacts secrets", func(t *testing.T) {
-		skipOnWindows(t, "the fake prompt program is a /bin/sh script")
 		dir := t.TempDir()
-		prompt := filepath.Join(dir, "fake-prompt")
-		if err := os.WriteFile(prompt, []byte("#!/bin/sh\nprintf '%s\\n' abc-999\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		cmd := exec.Command(bin, "exec")
-		cmd.Env = append(os.Environ(), "NOD_ASKPASS_PROGRAM="+prompt)
 		cmd.Stdin = strings.NewReader(v2Request(echoEnv("echo %s", "TOKEN"), []string{"TOKEN"}, false, dir))
 		out, err := cmd.Output()
 		if err != nil {
@@ -279,24 +275,22 @@ echo "$*" >> "` + log + `"
 shift
 for try in 1 2; do
   pw=$("$SUDO_ASKPASS" "[sudo] password:") || { echo "sudo: no password was provided" >&2; exit 1; }
-  if [ "$pw" = "right-pass" ]; then exec "$@"; fi
+  if [ "$pw" = "` + testguard.Password + `" ]; then exec "$@"; fi
   echo "Sorry, try again. got $pw" >&2
 done
 exit 1
 `
-		if err := os.WriteFile(filepath.Join(fakeDir, "sudo"), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		sudoScript := script
 		runSudo := func(password string) protocol.Response {
-			// The core collects the sudo password through the prompt program;
-			// the fake one serves it to the askpass socket like the real
-			// dialog would.
-			prompt := filepath.Join(fakeDir, "fake-prompt")
-			if err := os.WriteFile(prompt, []byte("#!/bin/sh\nprintf '%s\\n' "+shellQuote(password)+"\n"), 0o755); err != nil {
+			// The core window (the fake of the nodtestwindow build) answers
+			// testguard.Password; the fake sudo accepts only the password it is
+			// given, so a different one is the wrong-password case.
+			script := strings.ReplaceAll(sudoScript, testguard.Password, password)
+			if err := os.WriteFile(filepath.Join(fakeDir, "sudo"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(bin, "exec")
-			cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"), "NOD_ASKPASS_PROGRAM="+prompt)
+			cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"))
 			// S3: the command text need not start with sudo; the core wraps it
 			// in the real sudo itself, so the whole shell runs as root.
 			req, _ := json.Marshal(protocol.Request{
@@ -322,11 +316,11 @@ exit 1
 			return res
 		}
 
-		ok := runSudo("right-pass")
+		ok := runSudo(testguard.Password)
 		if !ok.OK || ok.Output != "root-ok\n\n" {
 			t.Fatalf("right password: %+v", ok)
 		}
-		bad := runSudo("wrong-pass")
+		bad := runSudo("some-other-pass")
 		if bad.Output != "Sorry, try again. got [REDACTED:sudo]\nnod askpass: password already used or unavailable\nsudo: no password was provided\n" {
 			t.Fatalf("wrong password: %+v", bad)
 		}
@@ -340,14 +334,10 @@ exit 1
 	t.Run("exec without sudo password leaves sudo untouched", func(t *testing.T) {
 		skipOnWindows(t, "the fake prompt program is a /bin/sh script")
 		dir := t.TempDir()
-		prompt := filepath.Join(dir, "fake-prompt")
-		if err := os.WriteFile(prompt, []byte("#!/bin/sh\nprintf '%s\\n' x\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		cmd := exec.Command(bin, "exec")
 		// A secrets-only request never elevates: SUDO_ASKPASS stays untouched.
 		cmd.Stdin = strings.NewReader(v2Request(echoEnv(`echo "[%s]"`, "SUDO_ASKPASS"), []string{"TOKEN"}, false, dir))
-		cmd.Env = append(os.Environ(), "SUDO_ASKPASS=", "NOD_ASKPASS_PROGRAM="+prompt)
+		cmd.Env = append(os.Environ(), "SUDO_ASKPASS=")
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
@@ -359,17 +349,10 @@ exit 1
 		}
 	})
 
-	t.Run("exec collects secrets through the prompt program", func(t *testing.T) {
-		skipOnWindows(t, "the fake prompt program is a /bin/sh script")
+	t.Run("exec collects values through the core window", func(t *testing.T) {
+		skipOnWindows(t, "the test window build answers through /bin/sh fakes")
 		dir := t.TempDir()
-		log := filepath.Join(dir, "argv.log")
-		prompt := filepath.Join(dir, "fake-prompt")
-		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> " + shellQuote(log) + "\nprintf '%s\\n' collected-cli-tok\n"
-		if err := os.WriteFile(prompt, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		cmd := exec.Command(bin, "exec")
-		cmd.Env = append(os.Environ(), "NOD_ASKPASS_PROGRAM="+prompt)
 		cmd.Stdin = strings.NewReader(v2Request("echo $TOKEN", []string{"TOKEN"}, false, dir))
 		out, err := cmd.Output()
 		if err != nil {
@@ -379,12 +362,11 @@ exit 1
 		if err := json.Unmarshal(out, &res); err != nil {
 			t.Fatalf("bad json %q: %v", out, err)
 		}
-		if !res.OK || res.Output != "[REDACTED:TOKEN]\n" || strings.Contains(string(out), "collected-cli-tok") {
+		if !res.OK || res.Output != "[REDACTED:TOKEN]\n" || strings.Contains(string(out), testguard.Password) {
 			t.Fatalf("unexpected: %s", out)
 		}
-		argv, err := os.ReadFile(log)
-		if err != nil || !strings.Contains(string(argv), "TOKEN") {
-			t.Fatalf("prompt argv log = %q (%v)", argv, err)
+		if called := testguard.Called(); len(called) != 0 {
+			t.Fatalf("a system dialog program ran: %v", called)
 		}
 	})
 
@@ -400,7 +382,7 @@ echo "$*" >> "` + sudoLog + `"
 shift
 for try in 1 2; do
   pw=$("$SUDO_ASKPASS" "[sudo] password:") || { echo "sudo: no password was provided" >&2; exit 1; }
-  if [ "$pw" = "right-pass" ]; then exec "$@"; fi
+  if [ "$pw" = "` + testguard.Password + `" ]; then exec "$@"; fi
   echo "Sorry, try again. got $pw" >&2
 done
 exit 1
@@ -408,14 +390,8 @@ exit 1
 		if err := os.WriteFile(filepath.Join(fakeDir, "sudo"), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		promptLog := filepath.Join(fakeDir, "prompt-argv.log")
-		prompt := filepath.Join(fakeDir, "fake-prompt")
-		pscript := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> " + shellQuote(promptLog) + "\nprintf '%s\\n' right-pass\n"
-		if err := os.WriteFile(prompt, []byte(pscript), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		cmd := exec.Command(bin, "exec")
-		cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"), "NOD_ASKPASS_PROGRAM="+prompt)
+		cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"))
 		req, _ := json.Marshal(protocol.Request{
 			Version: protocol.Version,
 			Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
@@ -429,7 +405,7 @@ exit 1
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(out), "right-pass") {
+		if strings.Contains(string(out), testguard.Password) {
 			t.Fatalf("sudo password leaked: %s", out)
 		}
 		var res protocol.Response
@@ -443,27 +419,17 @@ exit 1
 		if string(calls) != "-A /bin/sh -c echo root-ok\n" {
 			t.Fatalf("sudo calls = %q", calls)
 		}
-		argv, err := os.ReadFile(promptLog)
-		if err != nil || !strings.Contains(string(argv), "sudo password") || !strings.Contains(string(argv), "echo root-ok") {
-			t.Fatalf("prompt argv = %q (%v)", argv, err)
-		}
 	})
 
 	t.Run("exec refuses a request that names its own prompt program", func(t *testing.T) {
 		skipOnWindows(t, "the fake prompt programs are /bin/sh scripts")
 		dir := t.TempDir()
-		benignLog := filepath.Join(dir, "benign.log")
-		benign := filepath.Join(dir, "benign-prompt")
-		if err := os.WriteFile(benign, []byte("#!/bin/sh\necho touched >> "+shellQuote(benignLog)+"\nprintf '%s\\n' collected-cli-tok\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		evilLog := filepath.Join(dir, "evil.log")
 		evil := filepath.Join(dir, "evil-prompt")
 		if err := os.WriteFile(evil, []byte("#!/bin/sh\necho touched >> "+shellQuote(evilLog)+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(bin, "exec")
-		cmd.Env = append(os.Environ(), "NOD_ASKPASS_PROGRAM="+benign)
 		// The request tries to name its own prompt program: the strict decode
 		// refuses the unknown fields, so no dialog opens at all — neither the
 		// request-chosen one nor the configured one.
@@ -483,8 +449,8 @@ exit 1
 		if _, err := os.Stat(evilLog); err == nil {
 			t.Fatal("the request-chosen prompt program ran")
 		}
-		if _, err := os.Stat(benignLog); err == nil {
-			t.Fatal("a dialog opened despite the refused request")
+		if called := testguard.Called(); len(called) != 0 {
+			t.Fatalf("a system dialog program ran: %v", called)
 		}
 	})
 

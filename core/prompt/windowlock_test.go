@@ -5,69 +5,49 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"nod/core/window"
 )
 
-// The window lock (S3): concurrent approval dialogs — each in its own nod
+// The window lock (S3): concurrent approval windows — each in its own nod
 // exec process, but serialised by one cross-process lock — must never be
-// open at the same time. A second dialog waits until the first one closes.
+// open at the same time. A second window waits until the first one closes.
 
-// installBlockingDialog installs a fake zenity --forms dialog in the fake
-// bin dir (on PATH) that records its open and close to log (one marker per
-// line) and waits delay before answering, so overlapping windows are
-// observable.
-func installBlockingDialog(t *testing.T, dir, log string, delay time.Duration) {
+func itoa(n int) string { return strconv.Itoa(n) }
+
+// blockingWindow installs a fake opener that records "open" and "close" to
+// a shared event list and waits delay before approving, so overlapping
+// windows are observable. It returns the events accessor.
+func blockingWindow(t *testing.T, delay time.Duration) func() []string {
 	t.Helper()
-	script := "#!/bin/sh\n" +
-		"printf 'open\\n' >> " + quote(log) + "\n" +
-		"/bin/sleep " + formatDelay(delay) + "\n" +
-		"printf 'close\\n' >> " + quote(log) + "\n" +
-		"printf 'v1\\tv2\\tsudo-pw\\n'\n"
-	writeExec(t, filepath.Join(dir, "zenity"), script)
-}
-
-// formatDelay renders a sleep argument for the fake dialog scripts.
-func formatDelay(d time.Duration) string {
-	if d.Nanoseconds()%int64(time.Second) == 0 {
-		return itoa(int(d.Seconds()))
-	}
-	// Millisecond precision is enough for the tests.
-	ms := int(d.Nanoseconds() / int64(time.Millisecond))
-	return "0." + pad3(itoa(ms%1000))
-}
-
-func pad3(s string) string {
-	for len(s) < 3 {
-		s = "0" + s
-	}
-	return s
-}
-
-// openCloseOrder checks that no dialog opens before the previous one closed:
-// the markers alternate open, close, open, close, ...
-func openCloseOrder(t *testing.T, log string) {
-	t.Helper()
-	data, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatalf("no dialog opened: %v", err)
-	}
-	want := "open\nclose\nopen\nclose\n"
-	if string(data) != want {
-		t.Fatalf("dialog log = %q, want %q (the second window opened before the first closed)", string(data), want)
+	var mu sync.Mutex
+	var events []string
+	fakeOpen(t, func(ctx context.Context, p window.Page) (window.Result, error) {
+		mu.Lock()
+		events = append(events, "open")
+		mu.Unlock()
+		time.Sleep(delay)
+		mu.Lock()
+		events = append(events, "close")
+		mu.Unlock()
+		return window.Result{Approved: true, Values: []string{"v1", "v2", "pw"}}, nil
+	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), events...)
 	}
 }
 
-// S3: two concurrent approval dialogs, serialised by the window lock: the
+// S3: two concurrent approval windows, serialised by the window lock: the
 // second window does not open before the first one closes.
-func TestWindowLockSerializesDialogs(t *testing.T) {
-	dir := fakeBin(t)
-	graphical(t, "Hyprland") // zenity is the chosen dialog
-	log := filepath.Join(t.TempDir(), "dialog.log")
-	installBlockingDialog(t, dir, log, 400*time.Millisecond)
-
+func TestWindowLockSerializesWindows(t *testing.T) {
+	events := blockingWindow(t, 400*time.Millisecond)
 	start := time.Now()
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
@@ -77,11 +57,7 @@ func TestWindowLockSerializesDialogs(t *testing.T) {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			_, _, errs[i] = collectApprovalChain(ctx, Approval{
-				Command: "deploy.sh",
-				Secrets: []string{"TOKEN", "OTHER"},
-				Sudo:    true,
-			})
+			_, _, errs[i] = CollectApproval(ctx, windowApproval())
 		}(i)
 	}
 	wg.Wait()
@@ -90,42 +66,32 @@ func TestWindowLockSerializesDialogs(t *testing.T) {
 			t.Fatalf("CollectApproval error: %v", err)
 		}
 	}
-	openCloseOrder(t, log)
-	// The two dialogs really waited in series: the whole run outlasts one
-	// dialog's delay (the fake's sleep ran, not silently failed).
-	if elapsed := time.Since(start); elapsed < 400*time.Millisecond {
-		t.Fatalf("both dialogs finished in %v: the fake dialog never waited", elapsed)
+	if got := strings.Join(events(), ","); got != "open,close,open,close" {
+		t.Fatalf("events = %s, want open,close,open,close (the second window opened before the first closed)", got)
+	}
+	if elapsed := time.Since(start); elapsed < 800*time.Millisecond {
+		t.Fatalf("both windows finished in %v: they did not wait in series", elapsed)
 	}
 }
 
 // S3: the lock wait honors the context: a caller waiting for the window
-// whose context is cancelled gives up without opening a dialog, and the
-// holder's dialog is unaffected.
+// whose context is cancelled gives up without opening a window, and the
+// holder's window is unaffected.
 func TestWindowLockWaitHonorsContextCancel(t *testing.T) {
-	dir := fakeBin(t)
-	graphical(t, "Hyprland")
-	log := filepath.Join(t.TempDir(), "dialog.log")
-	installBlockingDialog(t, dir, log, 2*time.Second)
-
-	// The holder: one approval dialog, running.
-	held := make(chan struct{})
+	events := blockingWindow(t, 2*time.Second)
 	heldErr := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		close(held)
-		_, _, err := collectApprovalChain(ctx, Approval{Command: "deploy.sh", Secrets: []string{"TOKEN", "OTHER"}, Sudo: true})
+		_, _, err := CollectApproval(ctx, windowApproval())
 		heldErr <- err
 	}()
-	<-held
-	// Give the holder time to actually open its dialog and take the lock.
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
 
-	// The waiter: its context is cancelled while it waits for the lock.
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer waitCancel()
 	start := time.Now()
-	_, _, err := collectApprovalChain(waitCtx, Approval{Command: "deploy.sh", Secrets: []string{"TOKEN", "OTHER"}, Sudo: true})
+	_, _, err := CollectApproval(waitCtx, windowApproval())
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("the waiter must not succeed while the lock is held")
@@ -136,14 +102,11 @@ func TestWindowLockWaitHonorsContextCancel(t *testing.T) {
 	if elapsed > 3*time.Second {
 		t.Fatalf("waiter took %v: the lock wait did not honor the context", elapsed)
 	}
-	// The holder finishes normally once the window closes.
 	if err := <-heldErr; err != nil {
 		t.Fatalf("holder error: %v", err)
 	}
-	// Only the holder's dialog opened: the waiter never reached one.
-	data, readErr := os.ReadFile(log)
-	if readErr != nil || strings.Count(string(data), "open\n") != 1 {
-		t.Fatalf("the waiter opened a dialog: log=%q err=%v", string(data), readErr)
+	if got := strings.Join(events(), ","); got != "open,close" {
+		t.Fatalf("events = %s: the waiter opened a window", got)
 	}
 }
 

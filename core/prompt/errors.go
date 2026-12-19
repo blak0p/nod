@@ -8,13 +8,11 @@ import "errors"
 // only make that distinction machine-readable without inventing new outcome
 // detection.
 var (
-	// ErrDenied: the user denied the approval window (Deny, cancel, an ERR
-	// reply, or the empty value the terminal fallback reads as a deny).
+	// ErrDenied: the user denied the approval window (Deny, Esc or closing the window).
 	ErrDenied = errors.New("approval was denied")
 	// ErrWindowUnavailable: the approval window could not be opened or
-	// stayed unusable (no prompt program, the program failed, the Assuan
-	// session stopped answering, the dialog program could not start).
+	// stayed unusable (missing webview runtime, the window failed, the lock failed).
 	ErrWindowUnavailable = errors.New("the approval window could not be opened")
-	// ErrPromptTimeout: the dialog did not answer within its limit.
+	// ErrPromptTimeout: the approval did not answer within its limit.
 	ErrPromptTimeout = errors.New("prompt timed out")
 )

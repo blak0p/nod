@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"nod/core/window"
 )
 
 // A symlink planted at the per-user lock path (the temp dir is shared) is
@@ -32,20 +34,19 @@ func TestWindowLockDirRefusesSymlink(t *testing.T) {
 // S7: when the window lock cannot be taken (here a planted symlink), the
 // approval fails closed as "window unavailable" and no dialog opens.
 func TestWindowLockFailureIsWindowUnavailable(t *testing.T) {
-	dir := fakeBin(t)
-	graphical(t, "Hyprland")
-	log := filepath.Join(t.TempDir(), "dialog.log")
-	installBlockingDialog(t, dir, log, 0)
+	calls := fakeOpen(t, func(context.Context, window.Page) (window.Result, error) {
+		return window.Result{Approved: true, Values: []string{"v1", "v2", "pw"}}, nil
+	})
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	if err := os.Symlink(t.TempDir(), filepath.Join(tmp, "nod-"+strconv.Itoa(os.Getuid()))); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := collectApprovalChain(context.Background(), Approval{Command: "deploy.sh", Secrets: []string{"TOKEN"}})
+	_, _, err := CollectApproval(context.Background(), windowApproval())
 	if !errors.Is(err, ErrWindowUnavailable) {
 		t.Fatalf("err = %v, want ErrWindowUnavailable", err)
 	}
-	if _, statErr := os.Stat(log); !os.IsNotExist(statErr) {
-		t.Fatalf("a dialog opened although the lock failed: %v", statErr)
+	if *calls != 0 {
+		t.Fatalf("a window opened although the lock failed (%d calls)", *calls)
 	}
 }

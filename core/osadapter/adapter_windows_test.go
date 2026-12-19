@@ -64,26 +64,4 @@ func TestWindowsAdapter(t *testing.T) {
 	if a.CollectsSudoPassword() {
 		t.Error("Windows must never collect a sudo password: UAC confirms the elevation")
 	}
-
-	// S6: the dialog candidates and invocation. powershell.exe is the only
-	// default candidate: only Windows PowerShell 5.1 shows the CredUI GUI
-	// (pwsh 7 renders it as a console text prompt); an explicit
-	// NOD_ASKPASS_PROGRAM naming pwsh is still honoured as the user's choice.
-	candidates, err := a.PromptCandidates(func(string) string { return "" })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(candidates) != 1 || candidates[0] != "powershell.exe" {
-		t.Errorf("PromptCandidates = %q, want [powershell.exe]", candidates)
-	}
-	pArgv, pEnv, ok := a.PromptArgv("powershell.exe", "T", "P", func(string) string { return "" })
-	if !ok || len(pArgv) != 4 || pArgv[0] != "powershell.exe" || pArgv[1] != "-NoProfile" || pArgv[2] != "-Command" || pArgv[3] != windowsCredentialDialogScript {
-		t.Errorf("PromptArgv = %q, %v; want powershell.exe -NoProfile -Command <fixed dialog script>", pArgv, ok)
-	}
-	if len(pEnv) != 2 || pEnv[0] != "NOD_PROMPT_TITLE=T" || pEnv[1] != "NOD_PROMPT_TEXT=P" {
-		t.Errorf("PromptArgv env = %q, want the texts as environment data", pEnv)
-	}
-	if _, _, ok := a.PromptArgv("some-other.exe", "T", "P", func(string) string { return "" }); ok {
-		t.Error("other programs must keep the generic contract")
-	}
 }

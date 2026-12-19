@@ -16,7 +16,7 @@ replaced by `[REDACTED]`.
 Secret values and the sudo password **never enter OpenCode at all**: the
 plugin sends only secret NAMES and a sudo flag (`secrets: [names]` /
 `sudo: true`, protocol v2); the core collects the values itself in a native
-masked dialog before running the command.
+masked window field before running the command.
 
 Most users should run `nod setup` instead (see the [main README](../../README.md#connect-your-agents) and [docs/adapters.md](../../docs/adapters.md)); the steps below are for installing from a checkout.
 
@@ -91,7 +91,7 @@ always requests at least one named value:
   "Allow once / Reject" on top of nod's window.
 - **Deny/cancel runs nothing.** Deny, Cancel or any failure in nod's window
   (or before it) means the command is not run. A command over the fixed limit
-  (800 bytes / 20 lines) is refused before any dialog.
+  (800 bytes / 20 lines) is refused before the window opens.
 - **Stopping.** If you stop the session before the command starts, nothing
   runs and the tool says so. If you stop while the command runs, the `nod exec`
   child is terminated (the core kills the whole process tree) and the command
@@ -101,7 +101,7 @@ always requests at least one named value:
   already starts with `sudo` still works.
 
 Per-backend window shape and limits:
-[core/README.md](../../core/README.md#the-approval-dialog).
+[core/README.md](../../core/README.md#the-approval-window-s7).
 
 The tool returns only the core's redacted output, exit code and ok flag — the
 same contract as the other adapters. The agent never sees secret values.
