@@ -1,0 +1,162 @@
+// Package window draws nod's approval window: embedded HTML in the system
+// webview through github.com/abemedia/go-webview (purego, no cgo). It fails
+// closed: any problem opening the window is ErrUnavailable and nothing is
+// approved.
+package window
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"runtime"
+	"testing"
+
+	webview "github.com/abemedia/go-webview"
+)
+
+// ErrUnavailable means the window could not be opened (missing runtime, no
+// graphical session, native library failure). The message names what to
+// install; callers map it to window_unavailable.
+var ErrUnavailable = errors.New("the approval window could not be opened")
+
+// Open shows the page and returns the human's answer. It is a variable so
+// tests (core/internal/testguard) replace it with a fake: no test opens a
+// real window.
+//
+// Threading: the native window must be created and run on the process main
+// thread. go-webview locks the main goroutine to it at init, so Open must be
+// called from the main goroutine (nod exec does; the cancel watcher only
+// calls the thread-safe Dispatch/Terminate).
+var Open = realOpen
+
+// nativeWindow is the part of the webview the window uses.
+type nativeWindow = webview.WebView
+
+const windowTitle = "nod · approve command"
+
+// realOpen is the production opener.
+func realOpen(ctx context.Context, p Page) (Result, error) {
+	if testing.Testing() && os.Getenv("NOD_TEST_REAL_WINDOW") != "1" {
+		return Result{}, fmt.Errorf("%w: refusing to open a real window inside a test binary", ErrUnavailable)
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if !displayAvailable(runtime.GOOS, os.Getenv) {
+		return Result{}, fmt.Errorf("%w: no graphical session (DISPLAY and WAYLAND_DISPLAY are empty). %s", ErrUnavailable, missingRuntimeHelp(runtime.GOOS))
+	}
+	restore, err := prepareNativeLibrary()
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	// Also on paths where open never creates the window (restore is idempotent).
+	defer restore()
+	// go-webview loads the library inside its first New; restore right after
+	// (also on a panic) so the approved command never inherits the loader env.
+	return open(ctx, p, func() nativeWindow {
+		defer restore()
+		return webview.New(false)
+	})
+}
+
+// displayAvailable reports whether a graphical session can exist. Only Linux
+// depends on environment variables; macOS and Windows always have one.
+func displayAvailable(goos string, getenv func(string) string) bool {
+	if goos != "linux" {
+		return true
+	}
+	return getenv("DISPLAY") != "" || getenv("WAYLAND_DISPLAY") != ""
+}
+
+// missingRuntimeHelp names what to install when the system webview is absent.
+func missingRuntimeHelp(goos string) string {
+	switch goos {
+	case "linux":
+		return "install WebKitGTK 4.1 (webkit2gtk-4.1: Debian/Ubuntu libwebkit2gtk-4.1-0, Fedora webkit2gtk4.1, Arch webkit2gtk-4.1) and run nod in a graphical session"
+	case "windows":
+		return "install the Microsoft Edge WebView2 Runtime (https://developer.microsoft.com/microsoft-edge/webview2/)"
+	case "darwin":
+		return "the system WebKit could not be loaded; macOS needs a logged-in graphical session"
+	}
+	return "this platform has no approval window"
+}
+
+// safeCreate runs create and turns go-webview's panics (library not found,
+// a missing symbol, window creation failure) into ErrUnavailable.
+func safeCreate(create func() nativeWindow) (w nativeWindow, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			w = nil
+			err = fmt.Errorf("%w: %v. To fix: %s", ErrUnavailable, r, missingRuntimeHelp(runtime.GOOS))
+		}
+	}()
+	w = create()
+	if w == nil {
+		return nil, fmt.Errorf("%w: the webview was not created. To fix: %s", ErrUnavailable, missingRuntimeHelp(runtime.GOOS))
+	}
+	return w, nil
+}
+
+// open runs one window: render, create, bind, run, destroy. Shutdown order:
+// the cancel watcher is stopped and joined BEFORE Destroy, so no Dispatch or
+// Terminate can reach a destroyed window; Destroy runs before Open returns,
+// so the caller releases the window lock only once the window is gone.
+func open(ctx context.Context, p Page, create func() nativeWindow) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	html, err := Render(p)
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	w, err := safeCreate(create)
+	if err != nil {
+		return Result{}, err
+	}
+	defer w.Destroy()
+
+	d := newDecision(len(p.Fields))
+	// The approval travels only through this binding (never the URL or the
+	// HTML). The error returned to the page never contains a value.
+	if err := w.Bind("nodApprove", func(values []string) error {
+		if err := d.approve(values); err != nil {
+			return err
+		}
+		w.Terminate()
+		return nil
+	}); err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if err := w.Bind("nodDeny", func() {
+		d.deny()
+		w.Terminate()
+	}); err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	w.SetTitle(windowTitle)
+	w.SetSize(760, 720, webview.HintNone)
+	w.SetHtml(html)
+
+	stop := make(chan struct{})
+	joined := make(chan struct{})
+	go func() {
+		defer close(joined)
+		select {
+		case <-ctx.Done():
+			// Dispatch queues the terminate on the UI thread, so it also
+			// works when it fires before the loop starts.
+			w.Dispatch(w.Terminate)
+		case <-stop:
+		}
+	}()
+	w.Run()
+	close(stop)
+	<-joined
+
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	// Closing the window without answering is a denial (zero Result).
+	return d.result(), nil
+}

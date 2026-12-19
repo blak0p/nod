@@ -41,7 +41,7 @@ func TestWindowLockFailureIsWindowUnavailable(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(tmp, "nod-"+strconv.Itoa(os.Getuid()))); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := CollectApproval(context.Background(), Approval{Command: "deploy.sh", Secrets: []string{"TOKEN"}})
+	_, _, err := collectApprovalChain(context.Background(), Approval{Command: "deploy.sh", Secrets: []string{"TOKEN"}})
 	if !errors.Is(err, ErrWindowUnavailable) {
 		t.Fatalf("err = %v, want ErrWindowUnavailable", err)
 	}

@@ -57,7 +57,7 @@ func reapProbe(t *testing.T, script string, timeout time.Duration) (time.Duratio
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	t0 := time.Now()
-	secrets, sudo, err := CollectApproval(ctx, Approval{Command: "x", Secrets: []string{"A", "B"}, Sudo: true})
+	secrets, sudo, err := collectApprovalChain(ctx, Approval{Command: "x", Secrets: []string{"A", "B"}, Sudo: true})
 	return time.Since(t0), secrets, sudo, err
 }
 

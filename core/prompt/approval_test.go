@@ -13,7 +13,7 @@ func collectApproval(t *testing.T, ap Approval) (map[string]string, string, erro
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return CollectApproval(ctx, ap)
+	return collectApprovalChain(ctx, ap)
 }
 
 // approvalRequest is the canonical request the dialog tests drive: one

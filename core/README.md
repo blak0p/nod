@@ -84,7 +84,7 @@ Response (stdout):
 | `invalid_request` | Any other validation or decode failure (unknown field, bad name, relative cwd, …) |
 | `not_needed` | A plain command: nod is only for sudo and secrets |
 | `denied` | The user denied the approval window |
-| `window_unavailable` | The approval window could not be opened (no prompt program, the program failed, the session stopped answering) |
+| `window_unavailable` | The approval window could not be opened: the system webview runtime is missing (WebKitGTK `webkit2gtk-4.1` on Linux, WebView2 on Windows), there is no graphical session, or the window failed to start. Nothing runs and there is no fallback |
 | `timeout` | The approval window or the command ran out of time |
 | `cancelled` | The call was cancelled (an adapter cancelling signals the core) |
 
@@ -154,7 +154,67 @@ The core never branches on the OS; everything OS-specific lives in
 CI runs five `core (<platform>)` jobs — ubuntu, windows, fedora, arch
 and wsl — on every PR and every push to main.
 
-## Collecting values through a native prompt
+## The approval window (S7)
+
+Since v0.2 the core draws its own approval window: embedded HTML
+(`core/window/approval.html`) in the system webview through
+[`github.com/abemedia/go-webview`](https://github.com/abemedia/go-webview)
+(purego, no cgo; `CGO_ENABLED=0` cross-compiles for linux, darwin and
+windows). It is the **only** approval: if it cannot open, nod refuses with
+`error_code: "window_unavailable"` and a message naming what to install; there
+is no fallback to a system dialog.
+
+Layout, top to bottom, always the same: the level band (a placeholder until the
+levels are wired) with the adapter name and version; «El agente dice» with the
+reason; the full command, monospace, wrapped and scrollable, never truncated,
+with control, bidi, zero-width and invisible characters shown escaped
+(`\x1b`, `<U+202E>`, `<U+200B>`); nod's facts, always present and in this
+order: **Programa**, **Carpeta**, **Secretos** (`ninguno` when empty), **Root**
+(`no`/`sí`); one masked field per secret plus the sudo password when collected;
+**Denegar** and **Ejecutar**.
+
+Keys: **Denegar has the focus**. Enter alone never approves. **Ctrl+Enter** or a
+mouse click on **Ejecutar** approves (a keyboard-triggered click is ignored);
+**Esc**, **Denegar** and closing the window deny. Ejecutar stays disabled while
+any masked field is empty. Values travel from the page to Go only through the
+webview binding (`nodApprove`), never in the URL or the HTML, and are never
+logged. Cooldowns, the scroll gate, the focus restart and the «◆ nuevo» mark are
+T8: the page has `window.nodGates` (functions that must all return true) and
+`data-cooldown-ms`, `data-require-scroll` and `data-level` on `<body>`; the Go
+side has `window.Page.CooldownMS`, `RequireScroll`, `Level`, `LevelLabel` and
+`Field.New`. T7 restyles the page (the ids are what the script uses).
+
+Requirements: Linux needs `webkit2gtk-4.1` (Debian/Ubuntu
+`libwebkit2gtk-4.1-0`, Fedora `webkit2gtk4.1`, Arch `webkit2gtk-4.1`) and a
+graphical session; Windows needs the Microsoft Edge WebView2 Runtime; macOS uses
+the system WebKit. The window runs on the main thread: `nod exec` calls it from
+the main goroutine (go-webview locks it to the main thread at init).
+
+Tests never open a window: `core/internal/testguard` replaces `window.Open`
+with a fake, and the real opener refuses to run inside any test binary unless
+`NOD_TEST_REAL_WINDOW=1`. The test suites that build the nod binary and drive
+it with fake dialog programs (`core/cmd/nod`) need a build with
+`-tags nodtestchain`, which makes `prompt.CollectApproval` use the old
+system-dialog chain; no run-time switch exists, and release builds never set
+that tag.
+
+Manual check with a real window (not run by the tests):
+
+```sh
+cd core && go build -o /tmp/nod-win ./cmd/nod && printf '%s' \
+  '{"version":2,"adapter":{"name":"manual","version":"0"},"reason":"manual window check","command":"echo ok $T","cwd":"'"$HOME"'","secrets":["T"]}' \
+  | /tmp/nod-win exec 2>/tmp/nod-win.stderr; echo "exit=$?"; wc -c /tmp/nod-win.stderr
+```
+
+Expect the window, then a JSON response; `/tmp/nod-win.stderr` should be empty
+(see the signal notes in [docs/architecture.md](../docs/architecture.md#the-approval-window)).
+
+## Collecting values through a native prompt (system-dialog chain, being removed in T9)
+
+The section below describes the system-dialog chain that preceded the core
+window. `prompt.CollectApproval` no longer reaches it (S7, S9): it stays in the
+tree, tested directly, until T9 deletes the old dialog paths.
+
 
 Every request that names secrets or asks for sudo opens the core's approval
 window: the core collects the values itself through a configured prompt program
