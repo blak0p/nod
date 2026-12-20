@@ -19,3 +19,18 @@ const (
 
 // topmostExStyle returns the extended window style with WS_EX_TOPMOST set.
 func topmostExStyle(ex uintptr) uintptr { return ex | wsExTopmost }
+
+// altTapGate lets one approval window send the synthetic ALT tap (the
+// foreground-lock release) at most once. The tap reaches whatever app is in
+// front, so repeating it on every retry would keep toggling that app's menu
+// mode while the user types there. Only the window's UI thread uses it.
+type altTapGate struct{ used bool }
+
+// take reports whether the tap may be sent now, and spends it.
+func (g *altTapGate) take() bool {
+	if g.used {
+		return false
+	}
+	g.used = true
+	return true
+}

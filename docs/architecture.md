@@ -158,7 +158,7 @@ the window behind others. So the window is `HWND_TOPMOST` (`WS_EX_TOPMOST`) from
 creation until it closes and is never demoted (nothing calls `HWND_NOTOPMOST`):
 it overlaps every other window even when Windows refuses the foreground.
 `Present` also tries to take the foreground (`SetForegroundWindow`;
-if refused, `AttachThreadInput` to the foreground thread; then a lone synthetic ALT tap, the usual way to release the
+if refused, `AttachThreadInput` to the foreground thread; then a lone synthetic ALT tap, sent at most once per window, the usual way to release the
 foreground lock, which reaches the foreground app at most as a menu-bar
 highlight; last, `FlashWindowEx` on the taskbar button) and keeps retrying from
 the message loop for about 4 s, because the WebView2 controller is created

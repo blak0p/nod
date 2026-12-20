@@ -127,7 +127,8 @@ func (w winWebview) Present() {
 		return
 	}
 	keepTopmost(hwnd)
-	w.bringToFront(hwnd)
+	alt := &altTapGate{} // touched only on the UI thread (here and in Dispatch)
+	w.bringToFront(hwnd, alt)
 	w.focusWebview(hwnd)
 	go func() {
 		for i := 0; i < 20; i++ {
@@ -136,7 +137,7 @@ func (w winWebview) Present() {
 			w.Dispatch(func() {
 				ok := foreground(hwnd)
 				if !ok {
-					w.bringToFront(hwnd)
+					w.bringToFront(hwnd, alt)
 					ok = foreground(hwnd)
 				}
 				w.focusWebview(hwnd)
@@ -161,10 +162,11 @@ func (w winWebview) Present() {
 // window already topmost (it is never demoted); and finally a
 // synthetic ALT key press, the well-known way to release the foreground lock
 // (it reaches the foreground app as a lone Alt tap, which at most highlights
-// its menu bar; it is used only when everything else failed). If the window
+// its menu bar; it is used only when everything else failed, and at most once
+// per window, gated by alt). If the window
 // still cannot take the front it stays visible because it is topmost, and it
 // flashes its taskbar button.
-func (w winWebview) bringToFront(hwnd uintptr) {
+func (w winWebview) bringToFront(hwnd uintptr, alt *altTapGate) {
 	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
 		procShowWindow.Call(hwnd, swRestore)
 	} else {
@@ -184,12 +186,14 @@ func (w winWebview) bringToFront(hwnd uintptr) {
 		debugWindow("foreground while topmost")
 		return
 	}
-	// Lone ALT tap (down + up) to release the foreground lock.
-	procKeybdEvent.Call(vkMenu, 0, 0, 0)
-	procKeybdEvent.Call(vkMenu, 0, keyeventfKeyUp, 0)
-	if w.attachedForeground(hwnd) {
-		debugWindow("foreground via ALT key + AttachThreadInput")
-		return
+	// Lone ALT tap (down + up) to release the foreground lock, once.
+	if alt.take() {
+		procKeybdEvent.Call(vkMenu, 0, 0, 0)
+		procKeybdEvent.Call(vkMenu, 0, keyeventfKeyUp, 0)
+		if w.attachedForeground(hwnd) {
+			debugWindow("foreground via ALT key + AttachThreadInput")
+			return
+		}
 	}
 	debugWindow("could not take the foreground; flashing the taskbar button (foreground is %#x)", currentForeground())
 	fi := flashInfo{Hwnd: hwnd, Flags: flashwAll | flashwTimerNoFg}

@@ -57,3 +57,34 @@ func TestWindowsSourcePinsTopmost(t *testing.T) {
 		t.Fatal("SetFixedSize must pass zOrderFlags (no SWP_NOZORDER)")
 	}
 }
+
+// The lone ALT tap reaches whatever app is in front (it can put that app's
+// menu bar in menu mode), so one window sends it at most once, even though
+// Present retries bringToFront for about 4 s.
+func TestAltTapIsSentAtMostOncePerWindow(t *testing.T) {
+	var gate altTapGate
+	if !gate.take() {
+		t.Fatal("first take() = false, want true")
+	}
+	for i := 0; i < 20; i++ {
+		if gate.take() {
+			t.Fatalf("take() #%d = true, want false after the first", i+2)
+		}
+	}
+}
+
+func TestBringToFrontSendsAltOnlyThroughTheGate(t *testing.T) {
+	b, err := os.ReadFile("winui_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	if strings.Count(src, "procKeybdEvent.Call(") != 2 {
+		t.Fatalf("want exactly one ALT down+up pair in winui_windows.go")
+	}
+	i := strings.Index(src, "procKeybdEvent.Call(vkMenu")
+	gate := strings.LastIndex(src[:i], "alt.take()")
+	if gate < 0 || i-gate > 200 {
+		t.Fatal("the ALT key press must be guarded by alt.take() right before it")
+	}
+}
