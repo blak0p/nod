@@ -3,8 +3,11 @@
 package window
 
 import (
+	"fmt"
+	"os"
 	"reflect"
 	"syscall"
+	"time"
 	"unsafe"
 
 	webview "github.com/jchv/go-webview2"
@@ -24,6 +27,7 @@ var (
 	procSetWindowPos       = user32.NewProc("SetWindowPos")
 	procGetWindowThreadPID = user32.NewProc("GetWindowThreadProcessId")
 	procAttachThreadInput  = user32.NewProc("AttachThreadInput")
+	procKeybdEvent         = user32.NewProc("keybd_event")
 	procFlashWindowEx      = user32.NewProc("FlashWindowEx")
 	procMonitorFromWindow  = user32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW    = user32.NewProc("GetMonitorInfoW")
@@ -47,6 +51,8 @@ const (
 	gwlExStyle       = ^uintptr(19) // -20
 	wsMaximizeBox    = 0x00010000
 	wsThickFrame     = 0x00040000
+	vkMenu           = 0x12
+	keyeventfKeyUp   = 0x2
 	flashwAll        = 0x3
 	flashwTimerNoFg  = 0xC
 	moveFocusProgram = 0 // COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC
@@ -99,11 +105,21 @@ func (w winWebview) SetFixedSize(width, height int) {
 	procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(ow), uintptr(oh), swpNoZOrder|swpNoActivate|swpFrameChanged)
 }
 
+// debugWindow reports (on stderr, never stdout) which foreground step worked
+// when NOD_DEBUG_WINDOW=1, to diagnose the window order on a real desktop.
+func debugWindow(format string, args ...any) {
+	if os.Getenv("NOD_DEBUG_WINDOW") == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "nod window: "+format+"\n", args...)
+}
+
 // Present brings the window to the front and gives the webview the keyboard
-// focus so Deny has the initial focus and Esc works. A background process
-// cannot take the foreground directly (foreground lock), so it falls back to
-// attaching to the foreground thread's input, then a topmost toggle, and as a
-// last resort flashes the taskbar button.
+// focus so Deny has the initial focus and Esc works. It must be called before
+// Run: it makes one attempt now and then keeps trying from inside the message
+// loop (the WebView2 controller is created asynchronously and takes the focus
+// and the foreground back while it starts), until the window is in front or
+// about 4 s have passed.
 func (w winWebview) Present() {
 	hwnd := w.hwnd()
 	if hwnd == 0 {
@@ -111,16 +127,39 @@ func (w winWebview) Present() {
 	}
 	w.bringToFront(hwnd)
 	w.focusWebview(hwnd)
-	// Startup of the runtime can steal the foreground again: retry once from
-	// inside the loop.
-	w.Dispatch(func() {
-		if fg, _, _ := procGetForegroundWin.Call(); fg != hwnd {
-			w.bringToFront(hwnd)
+	go func() {
+		for i := 0; i < 20; i++ {
+			time.Sleep(200 * time.Millisecond)
+			done := make(chan bool, 1)
+			w.Dispatch(func() {
+				ok := foreground(hwnd)
+				if !ok {
+					w.bringToFront(hwnd)
+					ok = foreground(hwnd)
+				}
+				w.focusWebview(hwnd)
+				done <- ok
+			})
+			select {
+			case ok := <-done:
+				if ok && i >= 4 { // keep checking ~1 s after the page loads
+					return
+				}
+			case <-time.After(time.Second):
+				return // the loop has ended
+			}
 		}
-		w.focusWebview(hwnd)
-	})
+	}()
 }
 
+// bringToFront makes hwnd the foreground window. Windows only lets the
+// foreground process (or one it started and allowed) do that, so it tries, in
+// order: plain SetForegroundWindow; the same attached to the input queue of
+// the foreground thread (lifts the lock); a topmost toggle; and finally a
+// synthetic ALT key press, the well-known way to release the foreground lock
+// (it reaches the foreground app as a lone Alt tap, which at most highlights
+// its menu bar; it is used only when everything else failed). If the window
+// still cannot take the front, it flashes its taskbar button.
 func (w winWebview) bringToFront(hwnd uintptr) {
 	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
 		procShowWindow.Call(hwnd, swRestore)
@@ -128,23 +167,11 @@ func (w winWebview) bringToFront(hwnd uintptr) {
 		procShowWindow.Call(hwnd, swShow)
 	}
 	if foreground(hwnd) {
+		debugWindow("already foreground")
 		return
 	}
-	// Attach to the thread that owns the foreground, which lifts the lock.
-	fg, _, _ := procGetForegroundWin.Call()
-	fgThread, _, _ := procGetWindowThreadPID.Call(fg, 0)
-	cur := windows.GetCurrentThreadId()
-	attached := false
-	if fgThread != 0 && uint32(fgThread) != cur {
-		r, _, _ := procAttachThreadInput.Call(uintptr(cur), fgThread, 1)
-		attached = r != 0
-	}
-	procBringWindowToTop.Call(hwnd)
-	procSetForegroundWin.Call(hwnd)
-	if attached {
-		procAttachThreadInput.Call(uintptr(cur), fgThread, 0)
-	}
-	if foreground(hwnd) {
+	if w.attachedForeground(hwnd) {
+		debugWindow("foreground via AttachThreadInput")
 		return
 	}
 	// Topmost toggle puts the window above the others without keeping it there.
@@ -153,17 +180,51 @@ func (w winWebview) bringToFront(hwnd uintptr) {
 	procSetWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, flags)
 	procSetForegroundWin.Call(hwnd)
 	if foreground(hwnd) {
+		debugWindow("foreground via topmost toggle")
 		return
 	}
+	// Lone ALT tap (down + up) to release the foreground lock.
+	procKeybdEvent.Call(vkMenu, 0, 0, 0)
+	procKeybdEvent.Call(vkMenu, 0, keyeventfKeyUp, 0)
+	if w.attachedForeground(hwnd) {
+		debugWindow("foreground via ALT key + AttachThreadInput")
+		return
+	}
+	debugWindow("could not take the foreground; flashing the taskbar button (foreground is %#x)", currentForeground())
 	fi := flashInfo{Hwnd: hwnd, Flags: flashwAll | flashwTimerNoFg}
 	fi.Size = uint32(unsafe.Sizeof(fi))
 	procFlashWindowEx.Call(uintptr(unsafe.Pointer(&fi)))
 }
 
-func foreground(hwnd uintptr) bool {
+func currentForeground() uintptr {
 	fg, _, _ := procGetForegroundWin.Call()
-	return fg == hwnd
+	return fg
 }
+
+// attachedForeground shares the input queue of the foreground window's
+// thread while it raises, activates and focuses hwnd, then detaches.
+func (w winWebview) attachedForeground(hwnd uintptr) bool {
+	cur := uintptr(windows.GetCurrentThreadId())
+	fgThread := uintptr(0)
+	if fg := currentForeground(); fg != 0 {
+		fgThread, _, _ = procGetWindowThreadPID.Call(fg, 0)
+	}
+	attached := false
+	if fgThread != 0 && fgThread != cur {
+		r, _, _ := procAttachThreadInput.Call(cur, fgThread, 1)
+		attached = r != 0
+	}
+	procShowWindow.Call(hwnd, swShow)
+	procBringWindowToTop.Call(hwnd)
+	procSetForegroundWin.Call(hwnd)
+	procSetFocus.Call(hwnd)
+	if attached {
+		procAttachThreadInput.Call(cur, fgThread, 0)
+	}
+	return foreground(hwnd)
+}
+
+func foreground(hwnd uintptr) bool { return currentForeground() == hwnd }
 
 // focusWebview moves the keyboard focus into the WebView2 content (page JS
 // then focuses Deny); without access to the chromium it focuses the window.

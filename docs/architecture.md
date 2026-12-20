@@ -156,9 +156,14 @@ extracted library is skipped there: `permCheckApplies`).
 nod is started by a background agent, so Windows' foreground lock would leave
 the window behind others. `Present` brings it to the front (`SetForegroundWindow`;
 if refused, `AttachThreadInput` to the foreground thread; then a temporary
-`HWND_TOPMOST`; last, `FlashWindowEx` on the taskbar button) and moves the
+`HWND_TOPMOST`; then a lone synthetic ALT tap, the usual way to release the
+foreground lock, which reaches the foreground app at most as a menu-bar
+highlight; last, `FlashWindowEx` on the taskbar button) and keeps retrying from
+the message loop for about 4 s, because the WebView2 controller is created
+asynchronously and takes the focus and foreground back while it starts. It
+moves the
 keyboard focus into the WebView2 controller so Deny has the initial focus and
-Esc works; the page's own focus/blur events still drive the cooldown. The
+Esc works. `NOD_DEBUG_WINDOW=1` prints to stderr which step won. The page's own focus/blur events still drive the cooldown. The
 window is fixed size (maximize box and sizing frame removed) and clamped to the
 monitor work area (screen minus taskbar), centered, so the buttons stay
 visible on small screens; the page scrolls. On Destroy nod closes the WebView2
