@@ -184,7 +184,7 @@ func syntaxQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\'
 func TestFields(t *testing.T) {
 	id := Of("make", "/srv/x", []string{"B", "A"}, false)
 	got := id.Fields()
-	want := []Field{{"secrets", "A\x00B"}, {"programs", "make"}, {"folder", "/srv/x"}}
+	want := []Field{{"secrets", "A\x00B"}, {"programs", "make"}, {"folder", filepath.Clean("/srv/x")}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Fields = %q, want %q", got, want)
 	}

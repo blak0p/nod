@@ -1,0 +1,23 @@
+# Text assets must stay LF even on a core.autocrlf checkout: the embedded
+# approval page and its tests slice on LF markers, and the embedded webview
+# libraries are byte-checked against upstream.
+*.html text eol=lf
+*.go text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.ts text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+*.dll -text
+*.so -text
+*.dylib -text
+*.exe -text
+*.tgz -text
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.mjs text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
+core/window/native/SHA256SUMS text eol=lf

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -122,15 +123,24 @@ func TestWindowLockPathIsPerUserUnderTempDir(t *testing.T) {
 	if !strings.HasPrefix(dir, tmp+string(os.PathSeparator)) {
 		t.Fatalf("lock dir %q is not under %q", dir, tmp)
 	}
-	if want := "nod-" + itoa(os.Getuid()); filepath.Base(dir) != want {
-		t.Fatalf("lock dir %q, want its base to be %q", dir, want)
-	}
-	info, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o700 {
-		t.Fatalf("lock dir permissions = %o, want 0700", perm)
+	if runtime.GOOS == "windows" {
+		// Windows names the dir after the user SID (nod-S-...), not the uid.
+		if base := filepath.Base(dir); !strings.HasPrefix(base, "nod-S-") {
+			t.Fatalf("lock dir %q, want its base to start with nod-S- (SID)", dir)
+		}
+		// Windows user-only protection is a DACL, not a mode: userdir.Prepare
+		// checks it, so the 0700 assertion below is Unix-only.
+	} else {
+		if want := "nod-" + itoa(os.Getuid()); filepath.Base(dir) != want {
+			t.Fatalf("lock dir %q, want its base to be %q", dir, want)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("lock dir permissions = %o, want 0700", perm)
+		}
 	}
 	// Taking and releasing the lock materialises window.lock inside it.
 	unlock, err := acquireWindowLock(context.Background())

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,7 +157,7 @@ func approvalPage(ap Approval, look repeat.Result) window.Page {
 	switch {
 	case folder == "":
 		folder = "(nod's working directory)"
-	case id.Folder != "" && id.Folder != folder:
+	case id.Folder != "" && filepath.Clean(id.Folder) != filepath.Clean(folder):
 		folder += " (repository: " + id.Folder + ")"
 	}
 	page := window.Page{

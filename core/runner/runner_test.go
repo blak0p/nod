@@ -160,7 +160,7 @@ func TestRunTruncatesLongOutputKeepingTail(t *testing.T) {
 }
 
 func TestRunReportsMissingCwd(t *testing.T) {
-	res := run(t, protocol.Request{Command: "true", Cwd: "/nonexistent/nod-dir"})
+	res := run(t, protocol.Request{Command: "true", Cwd: filepath.Join(t.TempDir(), "nonexistent", "nod-dir")})
 	if res.OK || res.ExitCode != -1 || !strings.HasPrefix(res.Error, "could not start command:") {
 		t.Fatalf("unexpected response: %+v", res)
 	}

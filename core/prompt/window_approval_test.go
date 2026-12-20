@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +85,43 @@ func TestApprovalPageChipsOnlyWhatApplies(t *testing.T) {
 	page = approvalPage(Approval{Command: "ls", Secrets: []string{"A"}}, repeat.Result{})
 	if got := chipText(page); got != "in (nod's working directory)|uses A" {
 		t.Fatalf("chips = %q", got)
+	}
+}
+
+// A cwd that differs from its cleaned form only by separators must not
+// gain a repository chip: the git root is the cleaned cwd, not a
+// different folder.
+func TestApprovalPageNoRepositoryChipForCleanedCwd(t *testing.T) {
+	page := approvalPage(Approval{Command: "ls", Cwd: "/srv/site/", Secrets: []string{"A"}}, repeat.Result{})
+	if strings.Contains(chipText(page), "(repository:") {
+		t.Fatalf("cleaned cwd gained a repository chip: %q", chipText(page))
+	}
+}
+
+// Durable probe over a real git-shaped tree: a subfolder of a repository
+// gains the repository chip, and spellings that clean to the root itself
+// (trailing slash, a/..) do not.
+func TestApprovalPageRepositoryChipFromRealGitRoot(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "a", "b")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, cwd := range []string{sub, sub + string(os.PathSeparator)} {
+		page := approvalPage(Approval{Command: "ls", Cwd: cwd, Secrets: []string{"A"}}, repeat.Result{})
+		want := "(repository: " + root + ")"
+		if !strings.Contains(chipText(page), want) {
+			t.Fatalf("cwd %q: chips = %q, want %q", cwd, chipText(page), want)
+		}
+	}
+	for _, cwd := range []string{root + string(os.PathSeparator), filepath.Join(root, "a", "..")} {
+		page := approvalPage(Approval{Command: "ls", Cwd: cwd, Secrets: []string{"A"}}, repeat.Result{})
+		if strings.Contains(chipText(page), "(repository:") {
+			t.Fatalf("cwd %q cleaning to the root gained a repository chip: %q", cwd, chipText(page))
+		}
 	}
 }
 

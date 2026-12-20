@@ -304,6 +304,8 @@ func TestRenderRevealToggleStartsHiddenAndLabelled(t *testing.T) {
 
 func TestRevealToggleDoesNotApproveOrTakeFocus(t *testing.T) {
 	html := mustRender(t, samplePage())
+	// A CRLF checkout must not panic the slice: normalize line ends first.
+	html = strings.ReplaceAll(html, "\r\n", "\n")
 	if !strings.Contains(html, "denyBtn.focus()") {
 		t.Fatal("Deny keeps the initial focus")
 	}
@@ -311,7 +313,11 @@ func TestRevealToggleDoesNotApproveOrTakeFocus(t *testing.T) {
 	if i < 0 {
 		t.Fatal("toggleReveal missing")
 	}
-	body := html[i : i+strings.Index(html[i:], "\n  }\n")]
+	end := strings.Index(html[i:], "\n  }\n")
+	if end < 0 {
+		t.Fatal("toggleReveal end marker missing")
+	}
+	body := html[i : i+end]
 	for _, bad := range []string{"approve(", "deny(", "nodApprove", "nodDeny", ".value", "console", "fetch", "XMLHttp", ".focus("} {
 		if strings.Contains(body, bad) {
 			t.Errorf("toggleReveal uses %q", bad)

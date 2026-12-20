@@ -99,6 +99,37 @@ test("runExec: parses a fake core response and sends the request on stdin", asyn
   assert.equal(resp.output, "hi\n");
 });
 
+test("runExec: a fake core that delays its response after reading stdin still parses", async () => {
+  // Guards the stdout race: the response must be read only after stdout
+  // has ended, not as soon as the child exits.
+  const delayed = fake("delayed-nod", `cat >/dev/null\nsleep 0.2\necho '{"version":2,"ok":true,"exit_code":0,"output":"hi\\n"}'`);
+  const resp = await runExec(delayed, buildRequest({ command: "x", reason: "r", cwd: "/tmp", sudo: true }));
+  assert.equal(resp.ok, true);
+  assert.equal(resp.output, "hi\n");
+});
+
+test("runExec: a core that never reads stdin still resolves from its response despite a huge payload", async () => {
+  // The child exits before the 5 MB stdin is written: the write hits
+  // EPIPE, which must be swallowed so the response on stdout still wins.
+  const denied = fake("denied-nod", `echo '{"version":2,"ok":false,"exit_code":-1,"output":"","error":"denied","error_code":"denied"}'`);
+  const resp = await runExec(denied, buildRequest({ command: "x".repeat(5_000_000), reason: "r", cwd: "/tmp" }));
+  assert.equal(resp.ok, false);
+  assert.equal(resp.error_code, "denied");
+});
+
+test("runExec: a core that exits 3 without reading stdin rejects with the exit code, not EPIPE", async () => {
+  const failing = fake("exit3-nod", `exit 3`);
+  await assert.rejects(
+    () => runExec(failing, buildRequest({ command: "x".repeat(5_000_000), reason: "r", cwd: "/tmp" })),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, "nod core exec produced no response (exit 3)");
+      assert.doesNotMatch(err.message, /EPIPE/i);
+      return true;
+    },
+  );
+});
+
 test("runExec: a non-JSON core output is a no-response error that does not echo stderr", async () => {
   const bad = fake("bad-nod", `echo "leaked LEAKME" >&2\nprintf 'not json'\nexit 3`);
   await assert.rejects(() => runExec(bad, { version: 2 }), (err: unknown) => {

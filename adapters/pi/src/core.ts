@@ -71,6 +71,18 @@ function runCapture(
     }
     let stdout = "";
     let settled = false;
+    let closeCode: number | null = null;
+    let closeSeen = false;
+    let stdoutEnded = false;
+    const tryResolve = () => {
+      // Resolve only once the process has closed AND stdout has ended:
+      // resolving on 'close' alone can race a final 'data' chunk, and
+      // resolving on 'exit' would drop output still in the pipe.
+      if (settled || !closeSeen || !stdoutEnded) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      resolve({ stdout, code: closeCode });
+    };
     const onAbort = () => {
       if (settled) return;
       settled = true;
@@ -80,7 +92,16 @@ function runCapture(
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (d: Buffer) => (stdout += d));
+    child.stdout.on("end", () => {
+      stdoutEnded = true;
+      tryResolve();
+    });
     child.stderr.on("data", () => {}); // drained, never surfaced
+    // A child that exits before stdin is written (e.g. a missing or
+    // immediately-failing core) raises EPIPE on the stdin stream: swallow it
+    // instead of crashing with an unhandled 'error' event; the 'close'
+    // handler still reports the real outcome.
+    child.stdin.on("error", () => {});
     child.on("error", (err: NodeJS.ErrnoException) => {
       if (settled) return;
       settled = true;
@@ -93,11 +114,15 @@ function runCapture(
     });
     child.on("close", (code) => {
       if (settled) return;
-      settled = true;
-      signal?.removeEventListener("abort", onAbort);
-      resolve({ stdout, code });
+      closeCode = code;
+      closeSeen = true;
+      tryResolve();
     });
-    child.stdin.end(stdinData);
+    try {
+      child.stdin.end(stdinData);
+    } catch {
+      // Stdin already closed (child exited first); 'close' decides.
+    }
   });
 }
 
