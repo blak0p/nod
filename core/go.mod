@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/abemedia/go-webview v0.0.0-20250327021345-7b06ad397f16
-	github.com/charmbracelet/lipgloss v1.1.0
+	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
