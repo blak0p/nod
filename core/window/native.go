@@ -35,12 +35,9 @@ type nativeLibrary struct {
 // set for the loader may leak into it. A failure is reported as the reason
 // the window is unavailable.
 //
-// Linux and macOS: go-webview loads $WEBVIEW_PATH/<name> by absolute path,
-// so WEBVIEW_PATH is set only until restore. Windows: go-webview loads
-// "webview.dll" by bare name, which the DLL search order would look up in
-// the current directory (the agent's project) too; preloadLibrary loads the
-// verified file by absolute path first, and Windows then reuses that module
-// for the bare name without searching.
+// go-webview loads $WEBVIEW_PATH/<name> by absolute path, so WEBVIEW_PATH is
+// set only until restore. Used on Linux and macOS only: Windows has no
+// embedded library (it talks to the system WebView2 runtime, backend_windows.go).
 func prepareNativeLibrary() (restore func(), err error) {
 	lib := platformLibrary()
 	if lib.data == nil {
@@ -53,12 +50,6 @@ func prepareNativeLibrary() (restore func(), err error) {
 	dir, err := extractLibrary(lib, filepath.Join(base, "nod"))
 	if err != nil {
 		return nil, err
-	}
-	if runtime.GOOS == "windows" {
-		if err := preloadLibrary(filepath.Join(dir, lib.name)); err != nil {
-			return nil, fmt.Errorf("loading the verified webview library: %v", err)
-		}
-		return func() {}, nil
 	}
 	old, had := os.LookupEnv("WEBVIEW_PATH")
 	if err := os.Setenv("WEBVIEW_PATH", dir); err != nil {
@@ -89,7 +80,7 @@ func extractLibrary(lib nativeLibrary, root string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("cannot create %s: %v", dir, err)
 	}
-	if runtime.GOOS != "windows" {
+	if permCheckApplies(runtime.GOOS) {
 		info, err := os.Stat(dir)
 		if err != nil {
 			return "", err
@@ -128,3 +119,8 @@ func extractLibrary(lib nativeLibrary, root string) (string, error) {
 	}
 	return dir, nil
 }
+
+// permCheckApplies says whether the directory mode bits mean anything: Go
+// reports every Windows directory as 0777, so the world-writable check would
+// always refuse there.
+func permCheckApplies(goos string) bool { return goos != "windows" }

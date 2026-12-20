@@ -87,10 +87,12 @@ Limits and details: [core/README.md](../core/README.md#sudo).
 
 ## The approval window
 
-`core/window` shows `approval.html` with `github.com/abemedia/go-webview`
-(Go bindings for [webview/webview](https://github.com/webview/webview) through
-purego: no cgo, `CGO_ENABLED=0` cross-compiles for linux, darwin and windows,
-amd64 and arm64). Layout and keys: [core/README.md](../core/README.md#the-approval-window-s7).
+`core/window` shows `approval.html` with `github.com/abemedia/go-webview` on
+Linux and macOS (Go bindings for [webview/webview](https://github.com/webview/webview)
+through purego) and with `github.com/jchv/go-webview2` on Windows (pure Go COM
+binding to the WebView2 runtime). No cgo: `CGO_ENABLED=0` cross-compiles for
+linux, darwin and windows, amd64 and arm64. Build tags pick the backend
+(`backend_other.go` `!windows`, `backend_windows.go`). Layout and keys: [core/README.md](../core/README.md#the-approval-window-s7).
 
 **Flow.** `prompt.CollectApproval` checks the request, takes the window lock
 (S3), builds a `window.Page` (names only) and calls `window.Open`. `Open`
@@ -125,7 +127,7 @@ WebView2 Runtime on Windows. The runner maps it to `window_unavailable`.
 `core/go.sum`) ships prebuilt `libwebview` libraries in its `embedded/`
 directory (`VERSION.txt` 0.12.0). nod does not import `go-webview/embedded`:
 its `init` writes the library to `<tmp>/webview-<version>` with mode 0777 at
-every start and panics on failure. Instead the six libraries are copied byte
+every start and panics on failure. Instead the four libraries (Linux and macOS) are copied byte
 for byte to `core/window/native/<os>_<arch>/`, embedded per platform, and their
 SHA-256 digests are compiled into the binary (`native_<os>_<arch>.go`) and
 listed in `core/window/native/SHA256SUMS`. At the first window the library is
@@ -134,14 +136,53 @@ written (only if absent or different) to
 directory is group/world-writable), after checking the embedded bytes against
 the digest. On Linux and macOS go-webview loads it by absolute path through
 `WEBVIEW_PATH`, which nod sets only while the webview is created and then
-restores, so the approved command never inherits it. On Windows go-webview
-asks for `webview.dll` by bare name, which the DLL search order would also
-look up in the current directory (the agent's project); nod first loads the
-verified file by absolute path with `LoadLibraryEx`, and Windows reuses that
-module for the bare name without searching. `PATH` is never changed.
+restores, so the approved command never inherits it. `PATH` is never changed.
+
+**Windows backend.** Windows has no bundled DLL: the prebuilt libwebview needed
+the Visual C++ runtime (`MSVCP140.dll`, `VCRUNTIME140*.dll`), absent on a clean
+Windows. `go-webview2` (MIT, pure Go, `v0.0.0-20260205173254-56598839c808`)
+talks COM to the preinstalled WebView2 runtime, so the only requirement is that
+runtime. Its tiny `WebView2Loader.dll` is embedded in the Go module and loaded
+from memory (`go-winloader`); before that nod restricts the process DLL search
+path to System32 (`SetDefaultDllDirectories`) so the loader's first try, a
+by-name `LoadLibrary`, cannot pick up a DLL planted in the project directory.
+nod checks the runtime is installed first (`window_unavailable` with the
+download link if not) and keeps the WebView2 profile in
+`<user cache>/nod/webview2` instead of next to `nod.exe`; on Windows that
+directory is protected by the inherited `%LocalAppData%` ACL, not by mode bits
+(Go reports every Windows directory as 0777, so the world-writable check of the
+extracted library is skipped there: `permCheckApplies`).
+
+nod is started by a background agent, so Windows' foreground lock would leave
+the window behind others. `Present` brings it to the front (`SetForegroundWindow`;
+if refused, `AttachThreadInput` to the foreground thread; then a temporary
+`HWND_TOPMOST`; last, `FlashWindowEx` on the taskbar button) and moves the
+keyboard focus into the WebView2 controller so Deny has the initial focus and
+Esc works; the page's own focus/blur events still drive the cooldown. The
+window is fixed size (maximize box and sizing frame removed) and clamped to the
+monitor work area (screen minus taskbar), centered, so the buttons stay
+visible on small screens; the page scrolls. On Destroy nod closes the WebView2
+controller (so `msedgewebview2` processes do not outlive the window) and calls
+`DestroyWindow` itself. The controller and chromium handles are read from
+go-webview2's private fields by reflection (pinned version, every step checked;
+a mismatch only degrades to plain Win32 focus and no controller close).
+Linux and macOS do not clamp: go-webview has no work-area API, so small screens
+are not handled there.
+
+Known limit: go-webview2 calls `log.Fatal` (the process exits without a JSON
+answer) if the runtime is installed but creating the WebView2 environment or
+controller fails inside its COM callbacks, which nod cannot intercept. nod
+removes the usual cause up front (a profile directory that cannot be written is
+refused as `window_unavailable`); other runtime-internal failures remain.
+
+**Licenses.** `core/window/native/` keeps the notices of what ships in the
+binaries: `LICENSE-go-webview` (go-webview, MIT), `LICENSE-go-webview2`
+(go-webview2, MIT), `LICENSE-go-winloader` (go-winloader, ISC) and
+`LICENSE-WebView2Loader` (Microsoft WebView2Loader.dll, BSD-3, embedded in the
+Windows binary as bytes).
 
 `TestEmbeddedLibrariesMatchPinnedModule` (core/window) compares the committed
-libraries byte for byte with go-webview's own embedded copies whenever the
+(Linux and macOS) libraries byte for byte with go-webview's own embedded copies whenever the
 module is in the module cache. The same check by hand:
 
 ```sh
@@ -162,8 +203,6 @@ Digests at the pinned version:
 834d3c07…  darwin_arm64/libwebview.dylib
 0776fa4a…  linux_amd64/libwebview.so
 955c28b6…  linux_arm64/libwebview.so
-2709ebb7…  windows_amd64/webview.dll
-8a0d225e…  windows_arm64/webview.dll
 ```
 
 **Signals and stderr (S7 check).** Findings from reading, not from a run with a

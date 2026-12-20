@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 	"unsafe"
-
-	webview "github.com/abemedia/go-webview"
 )
 
 // fakeNative stands in for the webview: nothing is drawn and no library is
@@ -73,14 +71,14 @@ func (f *fakeNative) flush() int {
 		n++
 	}
 }
-func (f *fakeNative) Destroy()                       { f.log("destroy") }
-func (f *fakeNative) Window() unsafe.Pointer         { return nil }
-func (f *fakeNative) SetTitle(string)                {}
-func (f *fakeNative) SetSize(int, int, webview.Hint) {}
-func (f *fakeNative) Navigate(string)                {}
-func (f *fakeNative) SetHtml(h string)               { f.html = h }
-func (f *fakeNative) Init(string)                    {}
-func (f *fakeNative) Eval(string)                    {}
+func (f *fakeNative) Destroy()               { f.log("destroy") }
+func (f *fakeNative) Window() unsafe.Pointer { return nil }
+func (f *fakeNative) SetTitle(string)        {}
+func (f *fakeNative) SetFixedSize(int, int)  {}
+func (f *fakeNative) Navigate(string)        {}
+func (f *fakeNative) SetHtml(h string)       { f.html = h }
+func (f *fakeNative) Init(string)            {}
+func (f *fakeNative) Eval(string)            {}
 func (f *fakeNative) Bind(name string, fn any) error {
 	f.bound[name] = fn
 	return nil

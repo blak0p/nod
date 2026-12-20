@@ -1,5 +1,7 @@
 // Package window draws nod's approval window: embedded HTML in the system
-// webview through github.com/abemedia/go-webview (purego, no cgo). It fails
+// webview, no cgo. Linux and macOS use github.com/abemedia/go-webview
+// (purego, verified embedded library); Windows uses github.com/jchv/go-webview2
+// (pure Go COM binding to the preinstalled WebView2 runtime). It fails
 // closed: any problem opening the window is ErrUnavailable and nothing is
 // approved.
 package window
@@ -11,8 +13,6 @@ import (
 	"os"
 	"runtime"
 	"testing"
-
-	webview "github.com/abemedia/go-webview"
 )
 
 // ErrUnavailable means the window could not be opened (missing runtime, no
@@ -30,8 +30,19 @@ var ErrUnavailable = errors.New("the approval window could not be opened")
 // calls the thread-safe Dispatch/Terminate).
 var Open = realOpen
 
-// nativeWindow is the part of the webview the window uses.
-type nativeWindow = webview.WebView
+// nativeWindow is the part of the webview the window uses. Each backend
+// (backend_other.go, backend_windows.go) adapts its library to it.
+type nativeWindow interface {
+	Run()
+	Terminate()
+	Dispatch(f func())
+	Destroy()
+	SetTitle(title string)
+	// SetFixedSize sets a non-resizable client area of w x h pixels.
+	SetFixedSize(w, h int)
+	SetHtml(html string)
+	Bind(name string, f interface{}) error
+}
 
 const windowTitle = "nod · approve command"
 
@@ -46,19 +57,19 @@ func realOpen(ctx context.Context, p Page) (Result, error) {
 	if !displayAvailable(runtime.GOOS, os.Getenv) {
 		return Result{}, fmt.Errorf("%w: no graphical session (DISPLAY and WAYLAND_DISPLAY are empty). %s", ErrUnavailable, missingRuntimeHelp(runtime.GOOS))
 	}
-	restore, err := prepareNativeLibrary()
+	create, cleanup, err := prepareBackend()
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	// Also on paths where open never creates the window (restore is idempotent).
-	defer restore()
-	// go-webview loads the library inside its first New; restore right after
-	// (also on a panic) so the approved command never inherits the loader env.
-	return open(ctx, p, func() nativeWindow {
-		defer restore()
-		return webview.New(false)
-	})
+	// Also on paths where open never creates the window (cleanup is idempotent).
+	defer cleanup()
+	return open(ctx, p, create)
 }
+
+// usesEmbeddedLibrary says whether the platform's backend loads the embedded,
+// checksum-verified native library (Linux, macOS) or the system WebView2
+// runtime (Windows: no bundled DLL, no Visual C++ runtime).
+func usesEmbeddedLibrary(goos string) bool { return goos != "windows" }
 
 // displayAvailable reports whether a graphical session can exist. Only Linux
 // depends on environment variables; macOS and Windows always have one.
@@ -147,8 +158,14 @@ func open(ctx context.Context, p Page, create func() nativeWindow) (Result, erro
 		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	w.SetTitle(windowTitle)
-	w.SetSize(760, 720, webview.HintFixed) // fixed size: tiling WMs (Hyprland) float it like a dialog
+	w.SetFixedSize(760, 720) // fixed size: tiling WMs (Hyprland) float it like a dialog
 	w.SetHtml(html)
+	// Windows only: bring the window to the front and give it the keyboard
+	// focus (the process starts from a background agent, so the OS would
+	// otherwise leave it behind other windows).
+	if pr, ok := w.(interface{ Present() }); ok {
+		pr.Present()
+	}
 
 	stop := make(chan struct{})
 	joined := make(chan struct{})

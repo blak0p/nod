@@ -200,8 +200,10 @@ and wsl — on every PR and every push to main.
 Since v0.2 the core draws its own approval window: embedded HTML
 (`core/window/approval.html`) in the system webview through
 [`github.com/abemedia/go-webview`](https://github.com/abemedia/go-webview)
-(purego, no cgo; `CGO_ENABLED=0` cross-compiles for linux, darwin and
-windows). It is the **only** approval: if it cannot open, nod refuses with
+on Linux and macOS (purego, embedded verified library) and
+[`github.com/jchv/go-webview2`](https://github.com/jchv/go-webview2) on
+Windows (pure Go COM binding to the preinstalled WebView2 runtime). No cgo:
+`CGO_ENABLED=0` cross-compiles for linux, darwin and windows. It is the **only** approval: if it cannot open, nod refuses with
 `error_code: "window_unavailable"` and a message naming what to install; there
 is no fallback to a system dialog.
 
@@ -242,9 +244,11 @@ that signal handler. It is cosmetic and left as is.
 
 Requirements: Linux needs `webkit2gtk-4.1` (Debian/Ubuntu
 `libwebkit2gtk-4.1-0`, Fedora `webkit2gtk4.1`, Arch `webkit2gtk-4.1`) and a
-graphical session; Windows needs the Microsoft Edge WebView2 Runtime; macOS uses
-the system WebKit. The window runs on the main thread: `nod exec` calls it from
-the main goroutine (go-webview locks it to the main thread at init).
+graphical session; Windows needs only the Microsoft Edge WebView2 Runtime, which Windows 11
+ships (no Visual C++ runtime and no bundled DLL: the binding is pure Go);
+macOS uses the system WebKit. The window runs on the main thread: `nod exec`
+calls it from the main goroutine (both backends lock it to the main thread at
+init).
 
 Tests never open a window: `core/internal/testguard` replaces `window.Open`
 with a fake, and the real opener refuses to run inside any test binary unless

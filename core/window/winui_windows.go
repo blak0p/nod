@@ -1,0 +1,235 @@
+//go:build windows
+
+package window
+
+import (
+	"reflect"
+	"syscall"
+	"unsafe"
+
+	webview "github.com/jchv/go-webview2"
+	"github.com/jchv/go-webview2/pkg/edge"
+	"golang.org/x/sys/windows"
+)
+
+var (
+	user32                 = windows.NewLazySystemDLL("user32.dll")
+	procDestroyWindow      = user32.NewProc("DestroyWindow")
+	procShowWindow         = user32.NewProc("ShowWindow")
+	procIsIconic           = user32.NewProc("IsIconic")
+	procSetForegroundWin   = user32.NewProc("SetForegroundWindow")
+	procGetForegroundWin   = user32.NewProc("GetForegroundWindow")
+	procBringWindowToTop   = user32.NewProc("BringWindowToTop")
+	procSetFocus           = user32.NewProc("SetFocus")
+	procSetWindowPos       = user32.NewProc("SetWindowPos")
+	procGetWindowThreadPID = user32.NewProc("GetWindowThreadProcessId")
+	procAttachThreadInput  = user32.NewProc("AttachThreadInput")
+	procFlashWindowEx      = user32.NewProc("FlashWindowEx")
+	procMonitorFromWindow  = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW    = user32.NewProc("GetMonitorInfoW")
+	procAdjustWindowRectEx = user32.NewProc("AdjustWindowRectEx")
+	procGetWindowLongPtrW  = user32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtrW  = user32.NewProc("SetWindowLongPtrW")
+)
+
+const (
+	swShow           = 5
+	swRestore        = 9
+	swpNoSize        = 0x0001
+	swpNoMove        = 0x0002
+	swpNoZOrder      = 0x0004
+	swpNoActivate    = 0x0010
+	swpFrameChanged  = 0x0020
+	hwndTopmost      = ^uintptr(0) // (HWND)-1
+	hwndNoTopmost    = ^uintptr(1) // (HWND)-2
+	monitorNearest   = 2
+	gwlStyle         = ^uintptr(15) // -16
+	gwlExStyle       = ^uintptr(19) // -20
+	wsMaximizeBox    = 0x00010000
+	wsThickFrame     = 0x00040000
+	flashwAll        = 0x3
+	flashwTimerNoFg  = 0xC
+	moveFocusProgram = 0 // COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC
+)
+
+type monitorInfo struct {
+	Size    uint32
+	Monitor rect
+	Work    rect
+	Flags   uint32
+}
+
+type flashInfo struct {
+	Size    uint32
+	Hwnd    uintptr
+	Flags   uint32
+	Count   uint32
+	Timeout uint32
+}
+
+// winWebview adapts go-webview2 to nativeWindow.
+type winWebview struct{ webview.WebView }
+
+func (w winWebview) hwnd() uintptr { return uintptr(w.Window()) }
+
+// SetFixedSize makes the window non-resizable (no maximize box, no sizing
+// frame), sizes it to the client area and clamps it to the work area of its
+// monitor, centered. The page scrolls when the client area shrinks.
+func (w winWebview) SetFixedSize(width, height int) {
+	hwnd := w.hwnd()
+	style, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle)
+	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+	style &^= wsMaximizeBox | wsThickFrame
+	procSetWindowLongPtrW.Call(hwnd, gwlStyle, style)
+
+	frame := rect{0, 0, int32(width), int32(height)}
+	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&frame)), style, 0, exStyle)
+	frameW := (frame.Right - frame.Left) - int32(width)
+	frameH := (frame.Bottom - frame.Top) - int32(height)
+
+	var work rect
+	mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorNearest)
+	mi := monitorInfo{Size: uint32(unsafe.Sizeof(monitorInfo{}))}
+	if ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+		work = mi.Work
+	} else {
+		work = rect{0, 0, int32(width) + frameW, int32(height) + frameH} // no monitor info: keep the size
+	}
+	x, y, ow, oh := fitWindow(int32(width), int32(height), frameW, frameH, work)
+	procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(ow), uintptr(oh), swpNoZOrder|swpNoActivate|swpFrameChanged)
+}
+
+// Present brings the window to the front and gives the webview the keyboard
+// focus so Deny has the initial focus and Esc works. A background process
+// cannot take the foreground directly (foreground lock), so it falls back to
+// attaching to the foreground thread's input, then a topmost toggle, and as a
+// last resort flashes the taskbar button.
+func (w winWebview) Present() {
+	hwnd := w.hwnd()
+	if hwnd == 0 {
+		return
+	}
+	w.bringToFront(hwnd)
+	w.focusWebview(hwnd)
+	// Startup of the runtime can steal the foreground again: retry once from
+	// inside the loop.
+	w.Dispatch(func() {
+		if fg, _, _ := procGetForegroundWin.Call(); fg != hwnd {
+			w.bringToFront(hwnd)
+		}
+		w.focusWebview(hwnd)
+	})
+}
+
+func (w winWebview) bringToFront(hwnd uintptr) {
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		procShowWindow.Call(hwnd, swRestore)
+	} else {
+		procShowWindow.Call(hwnd, swShow)
+	}
+	if foreground(hwnd) {
+		return
+	}
+	// Attach to the thread that owns the foreground, which lifts the lock.
+	fg, _, _ := procGetForegroundWin.Call()
+	fgThread, _, _ := procGetWindowThreadPID.Call(fg, 0)
+	cur := windows.GetCurrentThreadId()
+	attached := false
+	if fgThread != 0 && uint32(fgThread) != cur {
+		r, _, _ := procAttachThreadInput.Call(uintptr(cur), fgThread, 1)
+		attached = r != 0
+	}
+	procBringWindowToTop.Call(hwnd)
+	procSetForegroundWin.Call(hwnd)
+	if attached {
+		procAttachThreadInput.Call(uintptr(cur), fgThread, 0)
+	}
+	if foreground(hwnd) {
+		return
+	}
+	// Topmost toggle puts the window above the others without keeping it there.
+	flags := uintptr(swpNoMove | swpNoSize)
+	procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, flags)
+	procSetWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, flags)
+	procSetForegroundWin.Call(hwnd)
+	if foreground(hwnd) {
+		return
+	}
+	fi := flashInfo{Hwnd: hwnd, Flags: flashwAll | flashwTimerNoFg}
+	fi.Size = uint32(unsafe.Sizeof(fi))
+	procFlashWindowEx.Call(uintptr(unsafe.Pointer(&fi)))
+}
+
+func foreground(hwnd uintptr) bool {
+	fg, _, _ := procGetForegroundWin.Call()
+	return fg == hwnd
+}
+
+// focusWebview moves the keyboard focus into the WebView2 content (page JS
+// then focuses Deny); without access to the chromium it focuses the window.
+func (w winWebview) focusWebview(hwnd uintptr) {
+	if ch := chromiumOf(w.WebView); ch != nil {
+		ch.Focus()
+		return
+	}
+	procSetFocus.Call(hwnd)
+}
+
+// Destroy closes the WebView2 controller (so msedgewebview2 does not outlive
+// the window while the approved command runs) and destroys the window now.
+// go-webview2's own Destroy only posts WM_CLOSE, which nobody handles once Run
+// has returned. Called on the UI thread.
+func (w winWebview) Destroy() {
+	if ch := chromiumOf(w.WebView); ch != nil {
+		closeController(ch)
+	}
+	procDestroyWindow.Call(w.hwnd())
+}
+
+// chromiumOf digs the *edge.Chromium out of go-webview2's private state. The
+// module is pinned in go.mod; every step is checked and any mismatch returns
+// nil so the callers degrade to plain Win32 behavior.
+func chromiumOf(wv webview.WebView) (ch *edge.Chromium) {
+	defer func() {
+		if recover() != nil {
+			ch = nil
+		}
+	}()
+	v := reflect.ValueOf(wv)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return nil
+	}
+	f := v.Elem().FieldByName("browser")
+	if !f.IsValid() || f.Kind() != reflect.Interface || f.IsNil() {
+		return nil
+	}
+	e := f.Elem()
+	if e.Type() != reflect.TypeOf((*edge.Chromium)(nil)) {
+		return nil
+	}
+	return (*edge.Chromium)(e.UnsafePointer())
+}
+
+// closeController calls ICoreWebView2Controller::Close through the COM
+// vtable of Chromium's private controller field (the slot is looked up by
+// name in the vtable struct, not hard-coded).
+func closeController(ch *edge.Chromium) {
+	defer func() { _ = recover() }()
+	c := reflect.ValueOf(ch).Elem().FieldByName("controller")
+	if !c.IsValid() || c.Kind() != reflect.Pointer || c.IsNil() {
+		return
+	}
+	vf := c.Elem().FieldByName("vtbl")
+	if !vf.IsValid() || vf.Kind() != reflect.Pointer || vf.IsNil() {
+		return
+	}
+	closeField, ok := vf.Type().Elem().FieldByName("Close")
+	if !ok || closeField.Type.Kind() != reflect.Uintptr {
+		return
+	}
+	proc := *(*uintptr)(unsafe.Add(vf.UnsafePointer(), closeField.Offset))
+	if proc == 0 {
+		return
+	}
+	syscall.SyscallN(proc, uintptr(c.UnsafePointer()))
+}

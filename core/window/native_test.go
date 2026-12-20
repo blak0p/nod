@@ -166,7 +166,7 @@ func TestEmbeddedLibrariesMatchPinnedModule(t *testing.T) {
 		}
 		n++
 	}
-	if n != 6 {
-		t.Fatalf("SHA256SUMS lists %d libraries, want 6 (linux, darwin, windows × amd64, arm64); update this test when the platform set changes", n)
+	if n != 4 {
+		t.Fatalf("SHA256SUMS lists %d libraries, want 4 (linux, darwin × amd64, arm64; Windows uses WebView2, no bundled library); update this test when the platform set changes", n)
 	}
 }
