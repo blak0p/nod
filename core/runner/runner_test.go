@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"nod/core/protocol"
+	"nod/core/redact"
 )
 
 // skipOnWindows skips a test of Unix-only behaviour.
@@ -36,6 +37,18 @@ func run(t *testing.T, req protocol.Request) protocol.Response {
 	if req.Version == 0 {
 		req.Version = protocol.Version
 	}
+	// v2 required fields: tests that do not care about the reason, the
+	// adapter or the cwd get a valid default (the validation itself is
+	// tested in the protocol package and in the dedicated cases below).
+	if req.Reason == "" {
+		req.Reason = "test reason"
+	}
+	if req.Adapter.Name == "" {
+		req.Adapter = protocol.Adapter{Name: "test-adapter", Version: "0.0.0"}
+	}
+	if req.Cwd == "" {
+		req.Cwd = t.TempDir()
+	}
 	return Run(context.Background(), req)
 }
 
@@ -60,31 +73,36 @@ func TestRunReportsExitCode(t *testing.T) {
 }
 
 func TestRunInjectsSecretsAsEnvAndRedactsThem(t *testing.T) {
+	skipOnWindows(t, "the command is /bin/sh syntax")
+	setFakeWindow(t, fakeWindowOpts{value: "tok-12345"})
 	res := run(t, protocol.Request{
-		Command: pick(`test "$API_TOKEN" = "tok-12345" && echo "using $API_TOKEN"`, `if ($env:API_TOKEN -eq 'tok-12345') { echo "using $env:API_TOKEN" } else { exit 1 }`),
-		Secrets: map[string]string{"API_TOKEN": "tok-12345"},
+		Command: `test "$API_TOKEN" = "tok-12345" && echo "using $API_TOKEN"`,
+		Secrets: []string{"API_TOKEN"},
 	})
-	if !res.OK || lines(res.Output) != "using [REDACTED]\n" {
+	if !res.OK || lines(res.Output) != "using [REDACTED:API_TOKEN]\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
 }
 
 func TestRunRedactsSecretPrintedByFailingCommand(t *testing.T) {
+	skipOnWindows(t, "the command is /bin/sh syntax")
+	setFakeWindow(t, fakeWindowOpts{value: "hunter2-db"})
 	res := run(t, protocol.Request{
-		Command: pick(`echo "error: bad password $DB_PASS" >&2; exit 1`, `[Console]::Error.WriteLine("error: bad password $env:DB_PASS"); exit 1`),
-		Secrets: map[string]string{"DB_PASS": "hunter2-db"},
+		Command: `echo "error: bad password $DB_PASS" >&2; exit 1`,
+		Secrets: []string{"DB_PASS"},
 	})
 	if res.OK || res.ExitCode != 1 {
 		t.Fatalf("unexpected response: %+v", res)
 	}
-	if strings.Contains(res.Output, "hunter2-db") || lines(res.Output) != "error: bad password [REDACTED]\n" {
+	if strings.Contains(res.Output, "hunter2-db") || lines(res.Output) != "error: bad password [REDACTED:DB_PASS]\n" {
 		t.Fatalf("output leaked or wrong: %q", res.Output)
 	}
 }
 
 func TestRunDoesNotLeakSecretsToCommandStdin(t *testing.T) {
-	skipOnWindows(t, "cat reads stdin; PowerShell cat is Get-Content")
-	res := run(t, protocol.Request{Command: "cat", Secrets: map[string]string{"S": "value-xyz"}})
+	skipOnWindows(t, "cat reads stdin")
+	setFakeWindow(t, fakeWindowOpts{value: "value-xyz"})
+	res := run(t, protocol.Request{Command: "cat", Secrets: []string{"S"}})
 	if !res.OK || res.Output != "" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
@@ -110,8 +128,15 @@ func TestRunUsesCwd(t *testing.T) {
 
 func TestRunRejectsInvalidRequestWithoutRunning(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
-	res := Run(context.Background(), protocol.Request{Version: 9, Command: "touch " + marker})
-	if res.OK || res.ExitCode != -1 || res.Error != "unsupported protocol version 9 (this nod speaks 1)" {
+	res := Run(context.Background(), protocol.Request{
+		Version: 9,
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Reason:  "test reason",
+		Command: "touch " + marker,
+		Cwd:     t.TempDir(),
+		Secrets: []string{"TOKEN"},
+	})
+	if res.OK || res.ExitCode != -1 || res.Error != "unsupported protocol version 9 (this nod speaks 2)" || res.ErrorCode != protocol.CodeInvalidRequest {
 		t.Fatalf("unexpected response: %+v", res)
 	}
 	if _, err := os.Stat(marker); err == nil {
@@ -135,8 +160,24 @@ func TestRunTruncatesLongOutputKeepingTail(t *testing.T) {
 }
 
 func TestRunReportsMissingCwd(t *testing.T) {
-	res := run(t, protocol.Request{Command: "true", Cwd: "/nonexistent/nod-dir"})
+	res := run(t, protocol.Request{Command: "true", Cwd: filepath.Join(t.TempDir(), "nonexistent", "nod-dir")})
 	if res.OK || res.ExitCode != -1 || !strings.HasPrefix(res.Error, "could not start command:") {
 		t.Fatalf("unexpected response: %+v", res)
+	}
+}
+
+// S4: redaction runs before the cut, so a value straddling the cut never
+// leaves its tail in the output; and when the capture already lost its head,
+// a partial value at the start is removed.
+func TestFinishRedactsBeforeCutAndStripsCutHead(t *testing.T) {
+	vals := []redact.Secret{{Name: "GITHUB_TOKEN", Value: "abcdefgh12345678"}}
+	captured := "abcdefgh12345678" + strings.Repeat("y", MaxOutputBytes-6)
+	out, truncated := finish(captured, false, vals)
+	if !truncated || len(out) != MaxOutputBytes || strings.Contains(out, "5678") {
+		t.Fatalf("finish leaked the value tail or cut wrong: truncated=%v len=%d head=%q", truncated, len(out), out[:20])
+	}
+	out, truncated = finish("12345678 tail\n", true, vals)
+	if !truncated || out != " tail\n" {
+		t.Fatalf("finish(cut head) = %q, %v; want %q, true", out, truncated, " tail\n")
 	}
 }

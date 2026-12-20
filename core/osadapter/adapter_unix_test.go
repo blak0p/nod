@@ -63,9 +63,6 @@ func TestWindowsPlatformIsNotSupportedOnUnixBuilds(t *testing.T) {
 	if _, _, _, err := a.Elevate(context.Background(), true, []string{"/bin/sh", "-c", "true"}, "pw"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("Elevate error = %v, want it to say %q", err, want)
 	}
-	if _, err := a.PromptCandidates(func(string) string { return "" }); err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("PromptCandidates error = %v, want it to say %q", err, want)
-	}
 	if _, err := a.ConfigureProcess(exec.Command("true")); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("ConfigureProcess error = %v, want it to say %q", err, want)
 	}
@@ -140,29 +137,6 @@ func TestUnixConfigureProcessKillsWholeTreeBehaviour(t *testing.T) {
 	}
 	if !gone(cmd.Process.Pid) {
 		t.Errorf("the shell process %d survived the cancel", cmd.Process.Pid)
-	}
-}
-
-// S7/S12: the default prompt program chain, pinned by platform, so the tests
-// pass on any host. (Moved from core/prompt with the code.)
-func TestDefaultCandidates(t *testing.T) {
-	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
-	cases := []struct {
-		name     string
-		platform Platform
-		env      map[string]string
-		want     []string
-	}{
-		{"darwin", PlatformDarwin, map[string]string{"DISPLAY": ":0"}, []string{"osascript"}},
-		{"kde", PlatformLinux, map[string]string{"WAYLAND_DISPLAY": "w", "XDG_CURRENT_DESKTOP": "KDE"}, []string{"pinentry", "kdialog", "zenity", "systemd-ask-password"}},
-		{"gnome x11", PlatformLinux, map[string]string{"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, []string{"pinentry", "zenity", "kdialog", "systemd-ask-password"}},
-		{"headless", PlatformLinux, map[string]string{}, []string{"zenity", "kdialog", "systemd-ask-password"}},
-		{"wsl runs the linux chain", PlatformWSL, map[string]string{"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, []string{"pinentry", "zenity", "kdialog", "systemd-ask-password"}},
-	}
-	for _, c := range cases {
-		if got := defaultCandidates(c.platform, env(c.env)); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: candidates = %v, want %v", c.name, got, c.want)
-		}
 	}
 }
 

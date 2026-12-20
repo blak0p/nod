@@ -4,9 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -106,7 +108,7 @@ func fakeRepo(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(agy, "plugin.json"), []byte(`{"name":"nod"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	mcp := `{"mcpServers":{"nod":{"command":"npx","args":["-y","nod-codex@__NOD_VERSION__"]}}}`
+	mcp := `{"mcpServers":{"nod":{"command":"npx","args":["-y","nod-codex@__NOD_VERSION__","--adapter","antigravity"]}}}`
 	if err := os.WriteFile(filepath.Join(agy, "mcp_config.json"), []byte(mcp), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -336,6 +338,7 @@ func TestSetupConfiguresEachAgent(t *testing.T) {
 		t.Fatalf("antigravity mcp_config.json: %v", err)
 	}
 	wantLine(t, string(mcpConfig), filepath.Join(repo, "adapters", "codex", "src", "server.js"), "antigravity mcp config")
+	wantAgyArgs(t, mcpConfig, []string{filepath.Join(repo, "adapters", "codex", "src", "server.js"), "--adapter", "antigravity"})
 	if strings.Contains(string(mcpConfig), "__NOD_CODEX_SERVER__") {
 		t.Error("antigravity mcp config kept the template placeholder")
 	}
@@ -752,7 +755,7 @@ func fakeNpm(t *testing.T, binDir, logDir string, tgz []byte) {
 	}
 }
 
-const publishedMCP = `{"mcpServers":{"nod":{"command":"npx","args":["-y","nod-codex@__NOD_VERSION__"]}}}`
+const publishedMCP = `{"mcpServers":{"nod":{"command":"npx","args":["-y","nod-codex@__NOD_VERSION__","--adapter","antigravity"]}}}`
 
 func TestSetupFromReleaseClaudeCode(t *testing.T) {
 	env, _, _, logDir := releaseEnv(t, "claude")
@@ -823,6 +826,9 @@ func TestSetupFromReleaseAntigravity(t *testing.T) {
 	}
 	wantLine(t, string(mcp), `"command": "npx"`, "mcp_config")
 	wantLine(t, string(mcp), `"nod-codex@4.5.6"`, "mcp_config")
+	if args := agyArgs(t, mcp); len(args) < 2 || args[len(args)-2] != "--adapter" || args[len(args)-1] != "antigravity" {
+		t.Errorf("release args = %v, want them to end with --adapter antigravity", args)
+	}
 	if strings.Contains(string(mcp), "__NOD_VERSION__") {
 		t.Error("placeholder left in mcp_config.json")
 	}
@@ -890,5 +896,25 @@ func TestSetupFromReleaseAntigravityDryRun(t *testing.T) {
 	wantLine(t, stdout, "npm pack nod-antigravity@0.1.0", "dry run")
 	if _, err := os.Stat(filepath.Join(home, ".gemini")); err == nil {
 		t.Error("dry run wrote files")
+	}
+}
+
+func agyArgs(t *testing.T, mcp []byte) []string {
+	t.Helper()
+	var cfg struct {
+		MCPServers map[string]struct {
+			Args []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(mcp, &cfg); err != nil {
+		t.Fatalf("mcp_config.json: %v", err)
+	}
+	return cfg.MCPServers["nod"].Args
+}
+
+func wantAgyArgs(t *testing.T, mcp []byte, want []string) {
+	t.Helper()
+	if got := agyArgs(t, mcp); !reflect.DeepEqual(got, want) {
+		t.Errorf("mcp args = %v, want %v", got, want)
 	}
 }

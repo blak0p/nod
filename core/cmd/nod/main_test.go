@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"nod/core/internal/testguard"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,6 +20,55 @@ import (
 // shellQuote single-quotes s for /bin/sh.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// v2Request builds one valid v2 request JSON object — the test adapter's
+// identity, a reason and the absolute cwd — so each CLI test varies only
+// what its case is about.
+func v2Request(command string, names []string, sudo bool, cwd string) string {
+	data, err := json.Marshal(protocol.Request{
+		Version: protocol.Version,
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Reason:  "test reason",
+		Command: command,
+		Cwd:     cwd,
+		Secrets: names,
+		Sudo:    sudo,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
+// v2RequestNoReason and v2RequestNoCwd build otherwise-valid v2 requests
+// with the field under test left empty (the validation refusals).
+func v2RequestNoReason(command, cwd string) string {
+	data, err := json.Marshal(protocol.Request{
+		Version: protocol.Version,
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Command: command,
+		Cwd:     cwd,
+		Secrets: []string{"TOKEN"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
+func v2RequestNoCwd(command, cwd string) string {
+	data, err := json.Marshal(protocol.Request{
+		Version: protocol.Version,
+		Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+		Reason:  "test reason",
+		Command: command,
+		Secrets: []string{"TOKEN"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
 }
 
 // skipOnWindows skips a test of Unix-only behaviour.
@@ -49,7 +100,10 @@ func buildNod(t *testing.T) string {
 		name = "nod.exe"
 	}
 	bin := filepath.Join(t.TempDir(), name)
-	out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput()
+	// nodtestwindow swaps only the webview opener for a fake that approves
+	// (testwindow_tag.go); no system dialog exists to fall back to, and no
+	// test ever opens a real window. Never set this tag on a release build.
+	out, err := exec.Command("go", "build", "-tags", "nodtestwindow", "-o", bin, ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("build failed: %v\n%s", err, out)
 	}
@@ -74,8 +128,9 @@ func TestCLI(t *testing.T) {
 	})
 
 	t.Run("exec redacts secrets", func(t *testing.T) {
+		dir := t.TempDir()
 		cmd := exec.Command(bin, "exec")
-		cmd.Stdin = strings.NewReader(`{"version":1,"command":"` + echoEnv("echo %s", "TOKEN") + `","secrets":{"TOKEN":"abc-999"}}`)
+		cmd.Stdin = strings.NewReader(v2Request(echoEnv("echo %s", "TOKEN"), []string{"TOKEN"}, false, dir))
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
@@ -84,7 +139,7 @@ func TestCLI(t *testing.T) {
 		if err := json.Unmarshal(out, &res); err != nil {
 			t.Fatalf("bad json %q: %v", out, err)
 		}
-		if !res.OK || lines(res.Output) != "[REDACTED]\n" || strings.Contains(string(out), "abc-999") {
+		if !res.OK || lines(res.Output) != "[REDACTED:TOKEN]\n" || strings.Contains(string(out), "abc-999") {
 			t.Fatalf("unexpected: %s", out)
 		}
 	})
@@ -106,15 +161,10 @@ func TestCLI(t *testing.T) {
 	})
 
 	t.Run("exec refuses a plain command", func(t *testing.T) {
-		marker := filepath.Join(t.TempDir(), "ran")
+		dir := t.TempDir()
+		marker := filepath.Join(dir, "ran")
 		cmd := exec.Command(bin, "exec")
-		// Marshalled, not concatenated: a Windows path's backslashes would
-		// break hand-built JSON.
-		reqJSON, err := json.Marshal(map[string]any{"version": 1, "command": "touch " + marker})
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmd.Stdin = strings.NewReader(string(reqJSON))
+		cmd.Stdin = strings.NewReader(v2Request("touch "+marker, nil, false, dir))
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
@@ -124,7 +174,7 @@ func TestCLI(t *testing.T) {
 			t.Fatalf("bad json %q: %v", out, err)
 		}
 		want := "nod is only for commands that need sudo or secrets; use your normal shell tool for this command"
-		if res.OK || res.ExitCode != -1 || res.Error != want {
+		if res.OK || res.ExitCode != -1 || res.Error != want || res.ErrorCode != protocol.CodeNotNeeded {
 			t.Fatalf("unexpected: %s", out)
 		}
 		if _, err := os.Stat(marker); err == nil {
@@ -133,14 +183,68 @@ func TestCLI(t *testing.T) {
 	})
 
 	// T8 (T1 verify finding): a malformed plain request keeps its specific
-	// validation error instead of the generic refusal; nothing runs.
+	// validation error instead of the generic refusal; nothing runs. The v2
+	// reason rules refuse a missing or invalid reason with missing_reason
+	// (S2), and every other validation failure with invalid_request. Each
+	// case's command would create a marker file if it ran: the marker must
+	// stay absent.
 	t.Run("exec reports validation errors before the plain-command refusal", func(t *testing.T) {
-		for _, tc := range []struct{ req, want string }{
-			{`{"version":2,"command":"echo hi"}`, "unsupported protocol version 2 (this nod speaks 1)"},
-			{`{"version":1,"command":"   "}`, "command is empty"},
+		for _, tc := range []struct {
+			name string
+			req  func(marker, dir string) string
+			want string
+			code string
+		}{
+			{"missing reason", func(marker, dir string) string { return v2RequestNoReason("touch "+marker, dir) }, "reason is required", protocol.CodeMissingReason},
+			{"relative cwd", func(marker, dir string) string {
+				return v2Request("touch "+marker, []string{"TOKEN"}, false, "relative/dir")
+			}, "cwd must be absolute", protocol.CodeInvalidRequest},
+			{"empty cwd", func(marker, dir string) string { return v2RequestNoCwd("touch "+marker, dir) }, "cwd is required", protocol.CodeInvalidRequest},
+			{"unknown field", func(marker, dir string) string {
+				return `{"version":2,"adapter":{"name":"a","version":"1"},"reason":"r","command":"touch ` + marker + `","cwd":"` + dir + `","secrets":["TOKEN"],"sudo_password":"pw"}`
+			}, "invalid request:", protocol.CodeInvalidRequest},
 		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				marker := filepath.Join(dir, "ran")
+				cmd := exec.Command(bin, "exec")
+				cmd.Stdin = strings.NewReader(tc.req(marker, dir))
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var res protocol.Response
+				if err := json.Unmarshal(out, &res); err != nil {
+					t.Fatalf("bad json %q: %v", out, err)
+				}
+				if res.OK || res.ExitCode != -1 || !strings.Contains(res.Error, tc.want) || res.ErrorCode != tc.code {
+					t.Errorf("got %s, want error containing %q with code %q", out, tc.want, tc.code)
+				}
+				if _, err := os.Stat(marker); err == nil {
+					t.Fatal("the refused command ran")
+				}
+			})
+		}
+	})
+
+	// S1: a version mismatch is answered before the strict decode — a v1
+	// request gets the version error, not an unknown-field error — and the
+	// message names both versions and what to update.
+	t.Run("exec refuses a version mismatch and names what to update", func(t *testing.T) {
+		for _, tc := range []struct {
+			version int
+			want    string
+		}{
+			{1, "update the nod adapter through your agent's channel"},
+			{0, "update the nod adapter through your agent's channel"},
+			{3, "the core is older, run `nod update`"},
+			{99, "the core is older, run `nod update`"},
+		} {
+			// A v1-shaped request (values in the request) must still get the
+			// version error: the version is read before the strict decode.
+			req := `{"version":` + strconv.Itoa(tc.version) + `,"command":"echo hi","secrets":{"TOKEN":"value"},"sudo_password":"pw"}`
 			cmd := exec.Command(bin, "exec")
-			cmd.Stdin = strings.NewReader(tc.req)
+			cmd.Stdin = strings.NewReader(req)
 			out, err := cmd.Output()
 			if err != nil {
 				t.Fatal(err)
@@ -149,8 +253,12 @@ func TestCLI(t *testing.T) {
 			if err := json.Unmarshal(out, &res); err != nil {
 				t.Fatalf("bad json %q: %v", out, err)
 			}
-			if res.OK || res.ExitCode != -1 || res.Error != tc.want {
-				t.Errorf("%s: got %s, want error %q", tc.req, out, tc.want)
+			if res.OK || res.ExitCode != -1 || res.ErrorCode != protocol.CodeVersionMismatch {
+				t.Errorf("version %d: got %s, want a version_mismatch response", tc.version, out)
+				continue
+			}
+			if !strings.Contains(res.Error, tc.want) || !strings.Contains(res.Error, "protocol "+strconv.Itoa(tc.version)) || !strings.Contains(res.Error, "protocol 2") {
+				t.Errorf("version %d: error %q must name both versions and %q", tc.version, res.Error, tc.want)
 			}
 		}
 	})
@@ -167,20 +275,32 @@ echo "$*" >> "` + log + `"
 shift
 for try in 1 2; do
   pw=$("$SUDO_ASKPASS" "[sudo] password:") || { echo "sudo: no password was provided" >&2; exit 1; }
-  if [ "$pw" = "right-pass" ]; then exec "$@"; fi
+  if [ "$pw" = "` + testguard.Password + `" ]; then exec "$@"; fi
   echo "Sorry, try again. got $pw" >&2
 done
 exit 1
 `
-		if err := os.WriteFile(filepath.Join(fakeDir, "sudo"), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		sudoScript := script
 		runSudo := func(password string) protocol.Response {
+			// The core window (the fake of the nodtestwindow build) answers
+			// testguard.Password; the fake sudo accepts only the password it is
+			// given, so a different one is the wrong-password case.
+			script := strings.ReplaceAll(sudoScript, testguard.Password, password)
+			if err := os.WriteFile(filepath.Join(fakeDir, "sudo"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			cmd := exec.Command(bin, "exec")
 			cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"))
 			// S3: the command text need not start with sudo; the core wraps it
 			// in the real sudo itself, so the whole shell runs as root.
-			req, _ := json.Marshal(protocol.Request{Version: 1, Command: "echo root-ok; echo $SUDO_ASKPASS_PW_LEAK", SudoPassword: password})
+			req, _ := json.Marshal(protocol.Request{
+				Version: protocol.Version,
+				Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+				Reason:  "test reason",
+				Command: "echo root-ok; echo $SUDO_ASKPASS_PW_LEAK",
+				Cwd:     fakeDir,
+				Sudo:    true,
+			})
 			cmd.Stdin = strings.NewReader(string(req))
 			out, err := cmd.Output()
 			if err != nil {
@@ -196,12 +316,12 @@ exit 1
 			return res
 		}
 
-		ok := runSudo("right-pass")
+		ok := runSudo(testguard.Password)
 		if !ok.OK || ok.Output != "root-ok\n\n" {
 			t.Fatalf("right password: %+v", ok)
 		}
-		bad := runSudo("wrong-pass")
-		if bad.Output != "Sorry, try again. got [REDACTED]\nnod askpass: password already used or unavailable\nsudo: no password was provided\n" {
+		bad := runSudo("some-other-pass")
+		if bad.Output != "Sorry, try again. got [REDACTED:sudo]\nnod askpass: password already used or unavailable\nsudo: no password was provided\n" {
 			t.Fatalf("wrong password: %+v", bad)
 		}
 		calls, _ := os.ReadFile(log)
@@ -212,9 +332,11 @@ exit 1
 	})
 
 	t.Run("exec without sudo password leaves sudo untouched", func(t *testing.T) {
+		skipOnWindows(t, "the fake prompt program is a /bin/sh script")
+		dir := t.TempDir()
 		cmd := exec.Command(bin, "exec")
 		// A secrets-only request never elevates: SUDO_ASKPASS stays untouched.
-		cmd.Stdin = strings.NewReader(`{"version":1,"command":"` + echoEnv(`echo \"[%s]\"`, "SUDO_ASKPASS") + `","secrets":{"TOKEN":"x"}}`)
+		cmd.Stdin = strings.NewReader(v2Request(echoEnv(`echo "[%s]"`, "SUDO_ASKPASS"), []string{"TOKEN"}, false, dir))
 		cmd.Env = append(os.Environ(), "SUDO_ASKPASS=")
 		out, err := cmd.Output()
 		if err != nil {
@@ -227,18 +349,11 @@ exit 1
 		}
 	})
 
-	t.Run("exec collects secrets through the prompt program", func(t *testing.T) {
-		skipOnWindows(t, "the fake prompt program is a /bin/sh script")
+	t.Run("exec collects values through the core window", func(t *testing.T) {
+		skipOnWindows(t, "the test window build answers through /bin/sh fakes")
 		dir := t.TempDir()
-		log := filepath.Join(dir, "argv.log")
-		prompt := filepath.Join(dir, "fake-prompt")
-		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> " + shellQuote(log) + "\nprintf '%s\\n' collected-cli-tok\n"
-		if err := os.WriteFile(prompt, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		cmd := exec.Command(bin, "exec")
-		cmd.Env = append(os.Environ(), "NOD_ASKPASS_PROGRAM="+prompt)
-		cmd.Stdin = strings.NewReader(`{"version":1,"command":"echo $TOKEN","collect_secrets":["TOKEN"]}`)
+		cmd.Stdin = strings.NewReader(v2Request("echo $TOKEN", []string{"TOKEN"}, false, dir))
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
@@ -247,12 +362,11 @@ exit 1
 		if err := json.Unmarshal(out, &res); err != nil {
 			t.Fatalf("bad json %q: %v", out, err)
 		}
-		if !res.OK || res.Output != "[REDACTED]\n" || strings.Contains(string(out), "collected-cli-tok") {
+		if !res.OK || res.Output != "[REDACTED:TOKEN]\n" || strings.Contains(string(out), testguard.Password) {
 			t.Fatalf("unexpected: %s", out)
 		}
-		argv, err := os.ReadFile(log)
-		if err != nil || !strings.Contains(string(argv), "TOKEN") {
-			t.Fatalf("prompt argv log = %q (%v)", argv, err)
+		if called := testguard.Called(); len(called) != 0 {
+			t.Fatalf("a system dialog program ran: %v", called)
 		}
 	})
 
@@ -268,7 +382,7 @@ echo "$*" >> "` + sudoLog + `"
 shift
 for try in 1 2; do
   pw=$("$SUDO_ASKPASS" "[sudo] password:") || { echo "sudo: no password was provided" >&2; exit 1; }
-  if [ "$pw" = "right-pass" ]; then exec "$@"; fi
+  if [ "$pw" = "` + testguard.Password + `" ]; then exec "$@"; fi
   echo "Sorry, try again. got $pw" >&2
 done
 exit 1
@@ -276,20 +390,22 @@ exit 1
 		if err := os.WriteFile(filepath.Join(fakeDir, "sudo"), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		promptLog := filepath.Join(fakeDir, "prompt-argv.log")
-		prompt := filepath.Join(fakeDir, "fake-prompt")
-		pscript := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> " + shellQuote(promptLog) + "\nprintf '%s\\n' right-pass\n"
-		if err := os.WriteFile(prompt, []byte(pscript), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		cmd := exec.Command(bin, "exec")
-		cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"), "NOD_ASKPASS_PROGRAM="+prompt)
-		cmd.Stdin = strings.NewReader(`{"version":1,"command":"echo root-ok","collect_sudo_password":true}`)
+		cmd.Env = append(os.Environ(), "PATH="+fakeDir+":"+os.Getenv("PATH"))
+		req, _ := json.Marshal(protocol.Request{
+			Version: protocol.Version,
+			Adapter: protocol.Adapter{Name: "test-adapter", Version: "0.0.0"},
+			Reason:  "test reason",
+			Command: "echo root-ok",
+			Cwd:     fakeDir,
+			Sudo:    true,
+		})
+		cmd.Stdin = strings.NewReader(string(req))
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(out), "right-pass") {
+		if strings.Contains(string(out), testguard.Password) {
 			t.Fatalf("sudo password leaked: %s", out)
 		}
 		var res protocol.Response
@@ -303,30 +419,21 @@ exit 1
 		if string(calls) != "-A /bin/sh -c echo root-ok\n" {
 			t.Fatalf("sudo calls = %q", calls)
 		}
-		argv, err := os.ReadFile(promptLog)
-		if err != nil || !strings.Contains(string(argv), "sudo password") || !strings.Contains(string(argv), "echo root-ok") {
-			t.Fatalf("prompt argv = %q (%v)", argv, err)
-		}
 	})
 
-	t.Run("exec ignores an askpass program named in the request", func(t *testing.T) {
+	t.Run("exec refuses a request that names its own prompt program", func(t *testing.T) {
 		skipOnWindows(t, "the fake prompt programs are /bin/sh scripts")
 		dir := t.TempDir()
-		benignLog := filepath.Join(dir, "benign.log")
-		benign := filepath.Join(dir, "benign-prompt")
-		if err := os.WriteFile(benign, []byte("#!/bin/sh\necho touched >> "+shellQuote(benignLog)+"\nprintf '%s\\n' collected-cli-tok\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		evilLog := filepath.Join(dir, "evil.log")
 		evil := filepath.Join(dir, "evil-prompt")
 		if err := os.WriteFile(evil, []byte("#!/bin/sh\necho touched >> "+shellQuote(evilLog)+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(bin, "exec")
-		cmd.Env = append(os.Environ(), "NOD_ASKPASS_PROGRAM="+benign)
-		// The request tries to name its own prompt program; the core must
-		// ignore it and use the configured one only.
-		req := `{"version":1,"command":"echo $TOKEN","collect_secrets":["TOKEN"],"askpass_program":"` + evil + `","prompt_program":"` + evil + `","collect_program":"` + evil + `"}`
+		// The request tries to name its own prompt program: the strict decode
+		// refuses the unknown fields, so no dialog opens at all — neither the
+		// request-chosen one nor the configured one.
+		req := `{"version":2,"adapter":{"name":"a","version":"1"},"reason":"r","command":"echo $TOKEN","cwd":"` + dir + `","secrets":["TOKEN"],"askpass_program":"` + evil + `","prompt_program":"` + evil + `","collect_program":"` + evil + `"}`
 		cmd.Stdin = strings.NewReader(req)
 		out, err := cmd.Output()
 		if err != nil {
@@ -336,14 +443,14 @@ exit 1
 		if err := json.Unmarshal(out, &res); err != nil {
 			t.Fatalf("bad json %q: %v", out, err)
 		}
-		if !res.OK || res.Output != "[REDACTED]\n" {
+		if res.OK || res.ExitCode != -1 || res.ErrorCode != protocol.CodeInvalidRequest {
 			t.Fatalf("unexpected: %s", out)
 		}
 		if _, err := os.Stat(evilLog); err == nil {
 			t.Fatal("the request-chosen prompt program ran")
 		}
-		if _, err := os.Stat(benignLog); err != nil {
-			t.Fatalf("the configured prompt program did not run: %v", err)
+		if called := testguard.Called(); len(called) != 0 {
+			t.Fatalf("a system dialog program ran: %v", called)
 		}
 	})
 
@@ -360,7 +467,7 @@ exit 1
 		cmd := exec.Command(bin, "frobnicate")
 		out, err := cmd.CombinedOutput()
 		ee, ok := err.(*exec.ExitError)
-		if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "usage: nod <version|exec|setup|update>") {
+		if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "usage: nod <version|exec|setup|update|stats>") {
 			t.Fatalf("err=%v out=%q", err, out)
 		}
 	})

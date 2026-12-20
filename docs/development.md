@@ -58,6 +58,23 @@ a real `nod` on `PATH` and a human to approve the native window. It is skipped
 without `nod`, and whenever the `CI` environment variable is set (as in CI), so
 it only runs locally.
 
+## The window guard
+
+No test may open a real approval window. Every core test package that can
+reach it (`core/runner`, `core/cmd/nod`, `core/prompt`) starts with
+`testguard.Install()` (`core/internal/testguard`) in its `TestMain`. It unsets
+`DISPLAY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS` and `SUDO_ASKPASS`,
+sets `XDG_SESSION_TYPE=tty`, replaces `window.Open` with a fake that approves
+with `fake-test-password`, and puts tripwire programs named `pinentry`,
+`zenity`, `kdialog`, `systemd-ask-password`, `osascript` and `powershell`
+first on `PATH`: the core runs none of them (S9), so any execution is recorded
+(`testguard.Called()`) and fails the test that checks it. The test binary exits
+if a tripwire resolves elsewhere. `TestNoTestCanReachARealDialogProgram`
+repeats the check. The CLI suites build the binary with `-tags nodtestwindow`,
+which only swaps the webview opener for the fake. A new test package that calls
+`runner.Run`, `prompt.CollectApproval` or `nod exec` needs the same `TestMain`
+call.
+
 ## Next
 
 [CONTRIBUTING.md](../CONTRIBUTING.md): how to send the change.

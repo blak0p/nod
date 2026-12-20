@@ -1,6 +1,7 @@
 {
   "name": "nod-opencode",
   "description": "nod plugin for OpenCode: run commands with sudo or named secrets behind nod's native approval window",
+  "version": "0.1.0",
   "license": "MIT",
   "main": "nod/index.js",
   "files": [

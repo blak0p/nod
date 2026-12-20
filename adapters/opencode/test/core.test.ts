@@ -57,7 +57,7 @@ test("runExec: aborting the signal terminates the child process tree (pid dead)"
   chmodSync(wrapper, 0o755);
 
   const controller = new AbortController();
-  const runPromise = runExec(wrapper, { version: 1, command: "true" }, controller.signal);
+  const runPromise = runExec(wrapper, { version: 2, command: "true" }, controller.signal);
   const rejection = assert.rejects(() => runPromise, /nod core run aborted/);
 
   // Wait for the child script to write its pid.
@@ -91,7 +91,7 @@ test("runExec: an already-aborted signal rejects with SpawnAbortedError and spaw
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(
-    () => runExec("/bin/does-not-exist-nod", { version: 1, command: "true" }, controller.signal),
+    () => runExec("/bin/does-not-exist-nod", { version: 2, command: "true" }, controller.signal),
     (err: unknown) => {
       assert.ok(err instanceof SpawnAbortedError);
       return true;
@@ -113,7 +113,7 @@ test("runExec: a stdin write error (EPIPE) rejects cleanly and the process stays
   // A request large enough that the stdin write spans multiple pipe chunks:
   // the child exits mid-write, so the write must surface EPIPE as an error
   // event — handled, not an uncaught exception (R3-stdin-epipe).
-  const bigRequest = { version: 1, command: "x".repeat(4 * 1024 * 1024) };
+  const bigRequest = { version: 2, command: "x".repeat(4 * 1024 * 1024) };
   await assert.rejects(
     () => runExec(wrapper, bigRequest),
     (err: unknown) => {
@@ -138,7 +138,7 @@ test("findCore: NOD_BIN selects the binary; PATH fallback when unset", async (t)
   const fakeNod = join(dir, "nod");
   writeFileSync(
     fakeNod,
-    `#!/bin/sh\nif [ "$1" = "version" ]; then echo '{"nod":"2.5.0","protocol":${PROTOCOL_VERSION}}'; exit 0; fi\nexit 1\n`,
+    `#!/bin/sh\nif [ "$1" = "version" ]; then printf '%s\\n' '{"nod":"2.5.0","protocol":${PROTOCOL_VERSION}}'; exit 0; fi\nexit 1\n`,
   );
   chmodSync(fakeNod, 0o755);
   // NOD_BIN wins.
@@ -175,21 +175,22 @@ test("findCore: not found, non-zero exit, invalid JSON, missing protocol, protoc
   );
   // Invalid JSON.
   await assert.rejects(
-    () => findCore({ NOD_BIN: write("nod-badjson", "echo 'not json'") }),
+    () => findCore({ NOD_BIN: write("nod-badjson", "printf '%s\\n' 'not json'") }),
     CoreNotFoundError,
   );
   // JSON without a numeric protocol.
   await assert.rejects(
-    () => findCore({ NOD_BIN: write("nod-noproto", "echo '{\"nod\":\"1\"}'") }),
+    () => findCore({ NOD_BIN: write("nod-noproto", "printf '%s\\n' '{\"nod\":\"1\"}'") }),
     CoreNotFoundError,
   );
   // Protocol mismatch: refuses with the exact message.
   await assert.rejects(
-    () => findCore({ NOD_BIN: write("nod-oldproto", "echo '{\"protocol\":2}'") }),
+    () => findCore({ NOD_BIN: write("nod-oldproto", "printf '%s\\n' '{\"protocol\":1}'") }),
     (err: unknown) => {
       assert.ok(err instanceof ProtocolMismatchError);
-      assert.ok(err.message.includes("requires protocol 1"));
-      assert.ok(err.message.includes("reports protocol 2"));
+      assert.ok(err.message.includes("requires protocol 2"));
+      assert.ok(err.message.includes("reports protocol 1"));
+      assert.ok(err.message.includes("`nod update`"), "an older core is updated with nod update");
       return true;
     },
   );
@@ -242,10 +243,10 @@ test("runExec: a valid JSON response is returned as-is", async (t) => {
   const wrapper = join(dir, "nod-wrapper");
   writeFileSync(
     wrapper,
-    `#!/bin/sh\nprintf '%s\\n' '{"version":1,"ok":true,"exit_code":0,"output":"hi\\n"}'\n`,
+    `#!/bin/sh\nprintf '%s\\n' '{"version":2,"ok":true,"exit_code":0,"output":"hi\\n"}'\n`,
   );
   chmodSync(wrapper, 0o755);
-  const resp = await runExec(wrapper, { version: 1, command: "true" });
+  const resp = await runExec(wrapper, { version: 2, command: "true" });
   assert.equal(resp.ok, true);
   assert.equal(resp.exit_code, 0);
   assert.equal(resp.output, "hi\n");

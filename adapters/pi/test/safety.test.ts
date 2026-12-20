@@ -6,10 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  endMarkerText,
   findUnsafeCommandChar,
   findUnsafeCommandLayout,
-  hasSudoToken,
   END_MARKER_PREFIX,
 } from "../src/safety.ts";
 
@@ -92,14 +90,3 @@ test("findUnsafeCommandLayout: padding runs and huge whitespace lines are refuse
   assert.equal(findUnsafeCommandLayout(`echo hi\n${" ".repeat(200)}\necho bye`), null);
 });
 
-test("endMarkerText: counts the command characters", () => {
-  assert.equal(endMarkerText("abc"), "(--- end of command, 3 chars ---)");
-});
-
-test("hasSudoToken: word-boundary sudo detection (warning only)", () => {
-  assert.equal(hasSudoToken("sudo whoami"), true);
-  assert.equal(hasSudoToken("sudo"), true);
-  assert.equal(hasSudoToken("apt && sudo apt update"), true);
-  assert.equal(hasSudoToken("pseudo sudoer"), false);
-  assert.equal(hasSudoToken("echo sudo_less"), false);
-});

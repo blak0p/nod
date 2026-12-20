@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -96,11 +99,113 @@ func TestCheckUpToDate(t *testing.T) {
 func TestAlreadyLatestNoDownload(t *testing.T) {
 	f := newFake(t, "NEW")
 	cfg, exe, out, _ := setup(t, f, "1.5.0")
+	// Already current: no download, but the re-pin still runs and, when
+	// nothing needs changing, says so through setup's per-agent report.
+	calls := 0
+	cfg.SetupUpgrade = func(_ io.Reader, stdout, _ io.Writer) error {
+		calls++
+		fmt.Fprint(stdout, "codex: already configured\n")
+		return nil
+	}
 	if code := Run(nil, cfg); code != 0 {
 		t.Fatalf("code %d", code)
 	}
-	if !strings.Contains(out.String(), "up to date") || read(t, exe) != "OLD" {
+	if calls != 1 {
+		t.Fatalf("SetupUpgrade calls %d, want 1", calls)
+	}
+	if !strings.Contains(out.String(), "up to date") || !strings.Contains(out.String(), "codex: already configured") || read(t, exe) != "OLD" {
 		t.Fatalf("out %q", out.String())
+	}
+	if n := atomic.LoadInt32(&f.requests); n != 1 {
+		t.Fatalf("requests %d, want only the release list", n)
+	}
+}
+
+func TestAlreadyLatestSetupFailure(t *testing.T) {
+	f := newFake(t, "NEW")
+	cfg, exe, out, errb := setup(t, f, "1.5.0")
+	cfg.SetupUpgrade = func(io.Reader, io.Writer, io.Writer) error { return errors.New("boom") }
+	if code := Run(nil, cfg); code != 1 {
+		t.Fatalf("code %d, want 1", code)
+	}
+	if !strings.Contains(out.String(), "up to date") || read(t, exe) != "OLD" {
+		t.Fatalf("out %q exe %q", out.String(), read(t, exe))
+	}
+	if want := "nod update: running setup --upgrade: boom\nnod update: the core is already 1.5.0 but re-pinning the agents failed; run `nod setup --upgrade` to retry\n"; errb.String() != want {
+		t.Fatalf("stderr %q, want %q", errb.String(), want)
+	}
+	if n := atomic.LoadInt32(&f.requests); n != 1 {
+		t.Fatalf("requests %d, want only the release list", n)
+	}
+}
+
+func TestAlreadyLatestSetupExitCodePropagates(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh script")
+	}
+	f := newFake(t, "NEW")
+	cfg, _, _, errb := setup(t, f, "1.5.0")
+	cfg.SetupUpgrade = func(io.Reader, io.Writer, io.Writer) error {
+		return exec.Command("sh", "-c", "exit 7").Run()
+	}
+	if code := Run(nil, cfg); code != 7 {
+		t.Fatalf("code %d, want setup's 7", code)
+	}
+	if want := "nod update: the core is already 1.5.0 but re-pinning the agents failed; run `nod setup --upgrade` to retry\n"; errb.String() != want {
+		t.Fatalf("stderr %q, want %q", errb.String(), want)
+	}
+}
+
+func TestCheckDoesNotRepinsAdapters(t *testing.T) {
+	for _, current := range []string{"1.4.0", "1.5.0"} {
+		f := newFake(t, "NEW")
+		cfg, exe, _, _ := setup(t, f, current)
+		called := false
+		cfg.SetupUpgrade = func(io.Reader, io.Writer, io.Writer) error { called = true; return nil }
+		if code := Run([]string{"--check"}, cfg); code != 0 || called || read(t, exe) != "OLD" {
+			t.Fatalf("current %s: code %d called %v exe %q", current, code, called, read(t, exe))
+		}
+	}
+}
+
+func TestExplicitVersionEqualToCurrentRepins(t *testing.T) {
+	f := newFake(t, "NEW")
+	cfg, exe, _, _ := setup(t, f, "1.5.0")
+	calls := 0
+	cfg.SetupUpgrade = func(io.Reader, io.Writer, io.Writer) error { calls++; return nil }
+	if code := Run([]string{"--version", "1.5.0"}, cfg); code != 0 || calls != 1 || read(t, exe) != "OLD" {
+		t.Fatalf("code %d calls %d exe %q", code, calls, read(t, exe))
+	}
+	calls = 0
+	if code := Run([]string{"--check", "--version", "1.5.0"}, cfg); code != 0 || calls != 0 {
+		t.Fatalf("check: code %d calls %d", code, calls)
+	}
+}
+
+func TestAlreadyLatestRepinsAdapters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh script")
+	}
+	logf := filepath.Join(t.TempDir(), "argv")
+	f := newFake(t, "NEW")
+	cfg, exe, out, _ := setup(t, f, "1.5.0") // current == latest in the fake
+	// The running binary is a script that records its argv and reports a
+	// per-agent re-pin, as `nod setup --upgrade` would.
+	script := "#!/bin/sh\necho \"$@\" > " + logf + "\necho \"codex: already configured\"\nexit 0\n"
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code := Run(nil, cfg); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if !strings.Contains(out.String(), "up to date") || !strings.Contains(out.String(), "codex: already configured") {
+		t.Fatalf("out %q", out.String())
+	}
+	if strings.TrimSpace(read(t, logf)) != "setup --upgrade" {
+		t.Fatalf("argv %q, want setup --upgrade", read(t, logf))
+	}
+	if read(t, exe) != script {
+		t.Fatal("binary was replaced on an already-latest run")
 	}
 	if n := atomic.LoadInt32(&f.requests); n != 1 {
 		t.Fatalf("requests %d, want only the release list", n)

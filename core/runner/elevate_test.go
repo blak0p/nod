@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"nod/core/internal/testguard"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,38 +73,30 @@ func installElevationTool(t *testing.T, dir, envDump string) string {
 
 // S5: a sudo request on a platform that confirms the elevation through the OS
 // never opens a password dialog: the command still runs, wrapped with the
-// platform's elevation tool, and no prompt program is launched.
+// platform's elevation tool, and no dialog program is launched.
 func TestRunSudoWithoutPasswordCollectionNeverPrompts(t *testing.T) {
 	skipOnWindows(t, "the fake adapter and tools run through /bin/sh")
 	dir := t.TempDir()
-	promptLog := filepath.Join(dir, "prompt.log")
-	prompt := filepath.Join(dir, "fake-prompt")
-	script := "#!/bin/sh\necho touched >> " + shellQuote(promptLog) + "\nprintf '%s\\n' should-not-be-asked\n"
-	if err := os.WriteFile(prompt, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("NOD_ASKPASS_PROGRAM", prompt)
-
 	tool := installElevationTool(t, dir, filepath.Join(dir, "unused.env"))
 	a := &nonCollectingAdapter{tool: tool}
 	t.Cleanup(osadapter.SetAdapter(a))
 
-	res := run(t, protocol.Request{Command: "echo elevated-ok", CollectSudoPassword: true})
+	res := run(t, protocol.Request{Command: "echo elevated-ok", Sudo: true})
 	if !res.OK || res.Output != "elevated-ok\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
-	if _, err := os.Stat(promptLog); err == nil {
-		t.Fatal("a password dialog opened for a sudo request")
+	if called := testguard.Called(); len(called) != 0 {
+		t.Fatalf("a dialog program ran for a sudo request: %v", called)
 	}
 	if len(a.calls) != 1 || !a.calls[0].sudo || a.calls[0].password != "" {
 		t.Fatalf("elevation calls = %+v, want one sudo call without a password", a.calls)
 	}
 }
 
-// S5: a provided sudo password is not used on a platform that confirms the
-// elevation through the OS: the command runs wrapped, and the password never
-// enters the command's environment.
-func TestRunProvidedSudoPasswordUnusedWhenOSConfirms(t *testing.T) {
+// S5: a sudo request on a platform that confirms the elevation through the OS
+// never carries a password: the command runs wrapped through the platform's
+// elevation tool, and no password artefact enters the command's environment.
+func TestRunSudoOnOSConfirmPlatformCarriesNoPassword(t *testing.T) {
 	skipOnWindows(t, "the fake adapter and tools run through /bin/sh")
 	dir := t.TempDir()
 	envDump := filepath.Join(dir, "env.dump")
@@ -111,7 +104,7 @@ func TestRunProvidedSudoPasswordUnusedWhenOSConfirms(t *testing.T) {
 	a := &nonCollectingAdapter{tool: tool}
 	t.Cleanup(osadapter.SetAdapter(a))
 
-	res := run(t, protocol.Request{Command: "echo elevated-ok", SudoPassword: "provided-pw"})
+	res := run(t, protocol.Request{Command: "echo elevated-ok", Sudo: true})
 	if !res.OK || res.Output != "elevated-ok\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
@@ -119,8 +112,8 @@ func TestRunProvidedSudoPasswordUnusedWhenOSConfirms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(dump), "provided-pw") {
-		t.Fatalf("the sudo password entered the command's environment:\n%s", dump)
+	if strings.Contains(string(dump), "SUDO_ASKPASS=") || strings.Contains(string(dump), "password") {
+		t.Fatalf("a password artefact entered the command's environment:\n%s", dump)
 	}
 }
 
@@ -169,7 +162,7 @@ func TestRunSudoRequestElevatesCommandWithoutSudoText(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	res := run(t, protocol.Request{Command: "echo as-root", SudoPassword: "pw-1234"})
+	res := run(t, protocol.Request{Command: "echo as-root", Sudo: true})
 	if !res.OK || res.Output != "as-root\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}
@@ -191,7 +184,7 @@ func TestRunSudoRequestWithSudoTextStillWorks(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	res := run(t, protocol.Request{Command: "sudo echo nested", SudoPassword: "pw-1234"})
+	res := run(t, protocol.Request{Command: "sudo echo nested", Sudo: true})
 	if !res.OK || res.Output != "nested\n" {
 		t.Fatalf("unexpected response: %+v", res)
 	}

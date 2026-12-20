@@ -5,7 +5,8 @@ An OpenCode **2.x** server plugin that registers **two tools**:
 - **`nod_sudo`** — runs a shell command **as root**. The command is executed
   elevated even when its text does not start with `sudo`.
 - **`nod_secrets`** — runs a shell command with the named **secret environment
-  variables** injected.
+  variables** injected. Commands run in sh on Linux/macOS and in PowerShell on
+  Windows; reference a secret as `$NAME` (sh) or `$env:NAME` (PowerShell).
 
 Every call of either tool opens **nod's own native approval window**
 (Run/Deny), which is the **only** approval: the plugin asks OpenCode for no
@@ -14,22 +15,22 @@ permission and registers no permission hook. The command runs through the
 replaced by `[REDACTED]`.
 
 Secret values and the sudo password **never enter OpenCode at all**: the
-plugin sends only secret NAMES and flags (`collect_secrets` /
-`collect_sudo_password`, protocol v1); the core collects the values itself in a
-native masked dialog before running the command.
+plugin sends only secret NAMES and a sudo flag (`secrets: [names]` /
+`sudo: true`, protocol v2); the core collects the values itself in a native
+masked window field before running the command.
 
 Most users should run `nod setup` instead (see the [main README](../../README.md#connect-your-agents) and [docs/adapters.md](../../docs/adapters.md)); the steps below are for installing from a checkout.
 
 ## Install the core
 
-The plugin needs the `nod` core binary (protocol v1). From the repository root:
+The plugin needs the `nod` core binary (protocol v2). From the repository root:
 
 ```sh
 cd core && go build -o ~/.local/bin/nod ./cmd/nod
 ```
 
 The plugin finds the core at `$NOD_BIN` when set, otherwise `nod` on `PATH`,
-and refuses to run anything unless `nod version` reports protocol 1. **`nod`
+and refuses to run anything unless `nod version` reports protocol 2. **`nod`
 must be on `PATH`** (or `NOD_BIN` set) for the OpenCode server process.
 
 ## Install the plugin
@@ -51,8 +52,25 @@ server treats them as npm package specs). A plugin directory without a
 
 | Tool | Arguments | Core request |
 | --- | --- | --- |
-| `nod_sudo` | `command` (required), `timeout_seconds` (optional) | `collect_sudo_password: true` |
-| `nod_secrets` | `command`, `secrets` (NAMES, at least one), `timeout_seconds` (optional) | `collect_secrets: [names]` |
+| `nod_sudo` | `command`, `reason` (required), `timeout_seconds` (optional) | `sudo: true` |
+| `nod_secrets` | `command`, `reason`, `secrets` (NAMES, at least one), `timeout_seconds` (optional) | `secrets: [names]` |
+
+**`reason` is required** on both tools: one line, at most 200 characters,
+written by the agent to say why it runs the command. nod shows it above the
+command in its window. A missing, empty, multi-line or over-long reason is
+refused and nothing runs (`error_code: "missing_reason"`).
+
+Every request is protocol v2: `version: 2`, `adapter: {name: "opencode",
+version}` (this package's version), `reason`, `command`, an absolute `cwd`
+(the session's directory; without one the call is refused and nothing runs),
+secret names, `sudo` and `timeout_seconds`. No value is ever sent.
+
+There is no compatibility with v1. On a version mismatch (a core answering
+another protocol, or `error_code: "version_mismatch"`) the tool refuses and
+says what to update: the core with `nod update`, or this plugin through
+OpenCode's plugin channel (`opencode plugin add nod-opencode@<version>`, or
+`nod setup --agents opencode`). The core's `missing_reason`, `denied`,
+`window_unavailable` and `timeout` codes come back as tool errors.
 
 The tools expose no `sudo` flag and no plain-command tool: if you need neither
 root nor secrets, use your normal shell tool. Each tool accepts exactly the
@@ -66,15 +84,15 @@ Approval is **nod's native window only**. A call **always** opens it, because
 either the sudo tool always requests the sudo password or the secrets tool
 always requests at least one named value:
 
-- **What the window shows.** The exact full command as the agent sent it, the
-  cwd, the secret NAMES (never values), and — for `nod_sudo` — `sudo` yes with
+- **What the window shows.** The agent's reason, the exact full command as the
+  agent sent it, the cwd, the secret NAMES (never values), and — for `nod_sudo` — `sudo` yes with
   a "runs as root" warning, then the masked fields and **Run/Deny**.
 - **No harness prompt.** The plugin makes no `ctx.permission.assert` request
   and registers no `permission.evaluate` hook, so OpenCode never asks
   "Allow once / Reject" on top of nod's window.
 - **Deny/cancel runs nothing.** Deny, Cancel or any failure in nod's window
   (or before it) means the command is not run. A command over the fixed limit
-  (800 bytes / 20 lines) is refused before any dialog.
+  (800 bytes / 20 lines) is refused before the window opens.
 - **Stopping.** If you stop the session before the command starts, nothing
   runs and the tool says so. If you stop while the command runs, the `nod exec`
   child is terminated (the core kills the whole process tree) and the command
@@ -84,7 +102,7 @@ always requests at least one named value:
   already starts with `sudo` still works.
 
 Per-backend window shape and limits:
-[core/README.md](../../core/README.md#the-approval-dialog).
+[core/README.md](../../core/README.md#the-approval-window-s7).
 
 The tool returns only the core's redacted output, exit code and ok flag — the
 same contract as the other adapters. The agent never sees secret values.
@@ -114,7 +132,8 @@ adapters/opencode/
     src/plugin.js             the two tools and the execute flow
     src/approval.js           the cancellation messages (no permission prompt)
     src/core.js               core detection (nod version) and nod exec
-    src/request.js            protocol v1 request (names/flags only) + result
+    src/request.js            protocol v2 request (names/flags only), response checks, result
+    src/version.js            adapter name and version (kept equal to package.json by a test)
   test/                       unit tests with a fake ctx (node --test, no deps)
   package.json                test harness only (npm test)
 ```

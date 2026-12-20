@@ -26,3 +26,10 @@ test("modeAllowsTool: unknown modes refuse (fail closed)", () => {
   assert.equal(modeAllowsTool(true, "wat" as "tui"), false);
   assert.equal(modeAllowsTool(true, undefined as unknown as "tui"), false);
 });
+
+test("no approval UI modules remain in the adapter (S9)", async () => {
+  const { existsSync } = await import("node:fs");
+  for (const f of ["approval-modal", "masked-input", "keys", "rpc-approval", "rpc"]) {
+    assert.equal(existsSync(new URL(`../src/${f}.ts`, import.meta.url)), false, `${f}.ts must be gone`);
+  }
+});

@@ -1,5 +1,6 @@
 {
   "name": "@blak0p/nod-pi",
+  "version": "0.1.0",
   "description": "nod extension for Pi: run commands with sudo or named secrets behind nod's native approval window",
   "license": "MIT",
   "files": [

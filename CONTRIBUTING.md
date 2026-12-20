@@ -30,6 +30,7 @@ Examples: `fix(setup): keep nod installed when the Claude Code re-pin fails`,
 - A behavior change comes with a test, ideally written first and seen failing.
 - Run the suite of every part you touched (core: `cd core && go vet ./... && go test ./...`; adapters: `npm test`; installer: `sh test/install/install_test.sh`). The full table is in [docs/development.md](docs/development.md).
 - Never let a test reach the real `sudo`: see the [fake-sudo caveat](docs/development.md#the-fake-sudo-caveat).
+- Never let a test open a real approval window by default: use fake cores and fake dialog programs. A test that needs the real window (and a human to answer it) runs only with `NOD_TEST_REAL_WINDOW=1`.
 - Update the docs and help text of anything you change.
 
 ## Pull requests
