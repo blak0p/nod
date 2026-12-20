@@ -99,11 +99,11 @@ approval: if it cannot open, nod refuses and runs nothing.
 |----------|-------|
 | Linux | a graphical session and `webkit2gtk-4.1` |
 | macOS | the system WebKit |
-| Windows | the Microsoft Edge WebView2 Runtime; `sudo` runs through Windows 11 `sudo` or `gsudo` and UAC confirms |
+| Windows | the Microsoft Edge WebView2 Runtime (built into Windows 11); `sudo` does not work on Windows yet, secrets do |
 | WSL | a graphical session (WSLg) and `webkit2gtk-4.1` |
 
-Tested on Linux only. macOS, Windows and WSL are implemented but untested. If
-something fails, please open an issue with your OS version and the error.
+Tested on Linux and on a clean Windows 11. macOS and WSL are implemented but
+untested. If something fails, please open an issue with your OS version and the error.
 Details: [docs/architecture.md](docs/architecture.md).
 
 ## Limits
@@ -119,7 +119,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   are not a defence against a hostile agent.
 - You can still approve without reading. The window makes it harder (full
   command, a cooldown, a scroll gate, new parts marked), not impossible.
-- Tested on Linux only. macOS, Windows and WSL are implemented but untested.
+- `sudo` does not work on Windows yet.
+- Tested on Linux and on a clean Windows 11. macOS and WSL are implemented but
+  untested.
 
 Platform notes: [docs/security.md](docs/security.md).
 

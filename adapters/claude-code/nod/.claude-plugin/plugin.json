@@ -1,6 +1,6 @@
 {
   "name": "nod",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": { "name": "blak0p" },
   "description": "nod: two tools, nod_sudo and nod_secrets. nod's native Run/Deny window is the only approval; secret values and the sudo password are collected by the nod core in a native masked dialog and never enter Claude Code"
 }

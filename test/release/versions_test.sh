@@ -11,7 +11,12 @@ FILES="core/cmd/nod/main.go
 core/setup/setup.go
 adapters/claude-code/nod/.claude-plugin/plugin.json
 adapters/antigravity/nod/plugin.json
-adapters/codex/src/server.js"
+adapters/codex/src/server.js
+adapters/claude-code/nod/hooks/register.js
+adapters/opencode/nod/src/version.js
+adapters/codex/package.json
+adapters/opencode/package.json
+adapters/pi/package.json"
 
 WORK=$(mktemp -d) || { echo "FAIL: could not create temp dir" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT

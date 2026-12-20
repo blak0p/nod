@@ -29,5 +29,10 @@ bump core/setup/setup.go "s/^\(var AdapterVersion = \"\)[^\"]*\(\".*\)/\1$new\2/
 bump adapters/claude-code/nod/.claude-plugin/plugin.json "s/^\(  \"version\": \"\)[^\"]*\(\".*\)/\1$new\2/"
 bump adapters/antigravity/nod/plugin.json "s/^\(  \"version\": \"\)[^\"]*\(\".*\)/\1$new\2/"
 bump adapters/codex/src/server.js "s/\(serverInfo: { name: \"nod\", version: \"\)[^\"]*\(\" }\)/\1$new\2/"
+bump adapters/claude-code/nod/hooks/register.js "s/^\(export const ADAPTER_VERSION = \"\)[^\"]*\(\".*\)/\1$new\2/"
+bump adapters/opencode/nod/src/version.js "s/^\(export const ADAPTER_VERSION = \"\)[^\"]*\(\".*\)/\1$new\2/"
+for pkg in codex opencode pi; do
+    bump "adapters/$pkg/package.json" "s/^\(  \"version\": \"\)[^\"]*\(\".*\)/\1$new\2/"
+done
 
 sh "$root/scripts/check-versions.sh" "$new" >/dev/null

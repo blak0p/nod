@@ -156,7 +156,7 @@ export function main(input = process.stdin, output = process.stdout) {
         reply(id, {
           protocolVersion: SUPPORTED_VERSIONS.includes(asked) ? asked : SUPPORTED_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "nod", version: "0.1.0" },
+          serverInfo: { name: "nod", version: "0.2.0" },
         });
         return;
       }

@@ -255,6 +255,7 @@ func TestSetupAllDetected(t *testing.T) {
 }
 
 func TestSetupDryRunChangesNothing(t *testing.T) {
+	withVersion(t, "0.1.0") // the expected commands below pin this version
 	env, home, _, _, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "gentle-shell", "agy")
 	code, stdout, _ := runSetup([]string{"--all-detected", "--dry-run"}, env, "")
 	if code != 0 {
@@ -282,6 +283,7 @@ func TestSetupDryRunChangesNothing(t *testing.T) {
 }
 
 func TestSetupConfiguresEachAgent(t *testing.T) {
+	withVersion(t, "0.1.0") // the expected commands below pin this version
 	env, home, _, repo, logDir := setupEnv(t, "claude", "opencode", "codex", "pi", "gentle-shell", "agy")
 	code, stdout, stderr := runSetup([]string{"--all-detected"}, env, "")
 	if code != 0 {
@@ -422,6 +424,7 @@ func TestSetupIdempotent(t *testing.T) {
 }
 
 func TestSetupFailingAgentKeepsOthers(t *testing.T) {
+	withVersion(t, "0.1.0") // the expected commands below pin this version
 	env, _, _, _, logDir := setupEnv(t, "claude", "opencode")
 	// claude fails; opencode still gets configured and the exit is non-zero.
 	if err := os.WriteFile(filepath.Join(logDir, "claude.exit"), []byte("7\n"), 0o644); err != nil {
@@ -758,6 +761,7 @@ func fakeNpm(t *testing.T, binDir, logDir string, tgz []byte) {
 const publishedMCP = `{"mcpServers":{"nod":{"command":"npx","args":["-y","nod-codex@__NOD_VERSION__","--adapter","antigravity"]}}}`
 
 func TestSetupFromReleaseClaudeCode(t *testing.T) {
+	withVersion(t, "0.1.0") // the expected commands below pin this version
 	env, _, _, logDir := releaseEnv(t, "claude")
 	code, stdout, stderr := runSetup([]string{"--agents", "claude-code"}, env, "")
 	if code != 0 {
@@ -785,6 +789,7 @@ func TestSetupFromReleaseClaudeCode(t *testing.T) {
 }
 
 func TestSetupFromReleaseClaudeCodeDryRun(t *testing.T) {
+	withVersion(t, "0.1.0") // the expected commands below pin this version
 	env, _, _, logDir := releaseEnv(t, "claude")
 	code, stdout, _ := runSetup([]string{"--agents", "claude-code", "--dry-run"}, env, "")
 	if code != 0 {
@@ -888,6 +893,7 @@ func TestSetupFromReleaseAntigravityNpmFails(t *testing.T) {
 }
 
 func TestSetupFromReleaseAntigravityDryRun(t *testing.T) {
+	withVersion(t, "0.1.0") // the expected commands below pin this version
 	env, home, _, _ := releaseEnv(t, "agy")
 	code, stdout, _ := runSetup([]string{"--agents", "antigravity", "--dry-run"}, env, "")
 	if code != 0 {
