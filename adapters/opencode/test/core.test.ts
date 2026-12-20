@@ -138,7 +138,7 @@ test("findCore: NOD_BIN selects the binary; PATH fallback when unset", async (t)
   const fakeNod = join(dir, "nod");
   writeFileSync(
     fakeNod,
-    `#!/bin/sh\nif [ "$1" = "version" ]; then echo '{"nod":"2.5.0","protocol":${PROTOCOL_VERSION}}'; exit 0; fi\nexit 1\n`,
+    `#!/bin/sh\nif [ "$1" = "version" ]; then printf '%s\\n' '{"nod":"2.5.0","protocol":${PROTOCOL_VERSION}}'; exit 0; fi\nexit 1\n`,
   );
   chmodSync(fakeNod, 0o755);
   // NOD_BIN wins.
@@ -175,17 +175,17 @@ test("findCore: not found, non-zero exit, invalid JSON, missing protocol, protoc
   );
   // Invalid JSON.
   await assert.rejects(
-    () => findCore({ NOD_BIN: write("nod-badjson", "echo 'not json'") }),
+    () => findCore({ NOD_BIN: write("nod-badjson", "printf '%s\\n' 'not json'") }),
     CoreNotFoundError,
   );
   // JSON without a numeric protocol.
   await assert.rejects(
-    () => findCore({ NOD_BIN: write("nod-noproto", "echo '{\"nod\":\"1\"}'") }),
+    () => findCore({ NOD_BIN: write("nod-noproto", "printf '%s\\n' '{\"nod\":\"1\"}'") }),
     CoreNotFoundError,
   );
   // Protocol mismatch: refuses with the exact message.
   await assert.rejects(
-    () => findCore({ NOD_BIN: write("nod-oldproto", "echo '{\"protocol\":1}'") }),
+    () => findCore({ NOD_BIN: write("nod-oldproto", "printf '%s\\n' '{\"protocol\":1}'") }),
     (err: unknown) => {
       assert.ok(err instanceof ProtocolMismatchError);
       assert.ok(err.message.includes("requires protocol 2"));

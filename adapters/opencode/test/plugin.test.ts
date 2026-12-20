@@ -358,7 +358,7 @@ test("the real findCore honors NOD_BIN (integration)", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "nod-plugin-findcore-"));
   const marker = join(dir, "invoked");
   const fakeNod = join(dir, "nod");
-  writeFileSync(fakeNod, `#!/bin/sh\necho invoked >> "${marker}"\nif [ "$1" = "version" ]; then echo '{"nod":"0.1.0","protocol":2}'; exit 0; fi\nexit 1\n`);
+  writeFileSync(fakeNod, `#!/bin/sh\necho invoked >> "${marker}"\nif [ "$1" = "version" ]; then printf '%s\\n' '{"nod":"0.1.0","protocol":2}'; exit 0; fi\nexit 1\n`);
   chmodSync(fakeNod, 0o755);
   const saved = process.env.NOD_BIN;
   process.env.NOD_BIN = fakeNod;

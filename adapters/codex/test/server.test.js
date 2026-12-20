@@ -43,10 +43,16 @@ async function waitFor(fn, ms = 5000) {
 // behaves by the command text.
 function makeEnv(t, { protocol = 2, noCore = false, versionDelay = "" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "nod-codex-test-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    // A failing test must not leave the fake core (cat/sleep) running.
+    try {
+      process.kill(Number(readFileSync(join(dir, "pid"), "utf8").trim()), "SIGKILL");
+    } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  });
   const bindir = join(dir, "bin");
   const script = `#!/bin/sh
-if [ "$1" = "version" ]; then ${versionDelay ? `sleep ${versionDelay}; ` : ""}echo '{"nod":"0.1.0","protocol":${protocol}}'; exit 0; fi
+if [ "$1" = "version" ]; then ${versionDelay ? `sleep ${versionDelay}; ` : ""}printf '%s\\n' '{"nod":"0.1.0","protocol":${protocol}}'; exit 0; fi
 echo started >> "${dir}/spawned"
 cat > "${dir}/request.json"
 echo $$ > "${dir}/pid"
@@ -54,17 +60,17 @@ cmd=$(sed -n 's/.*"command":"\\([^"]*\\)".*/\\1/p' "${dir}/request.json")
 case "$cmd" in
   sleep) exec sleep 30 ;;
   fail) printf '%s\\n' '{"version":2,"ok":false,"exit_code":3,"output":"boom [REDACTED]\\n","truncated":false,"error":""}' ;;
-  err) echo '{"version":2,"ok":false,"exit_code":-1,"output":"","truncated":false,"error":"timed out"}' ;;
-  garbage) echo 'not json' ;;
-  oldv) echo '{"version":1,"ok":false,"exit_code":0,"output":"","error":"x"}' ;;
-  newv) echo '{"version":3,"ok":true,"exit_code":0,"output":"","error":""}' ;;
-  vmis) echo '{"version":2,"ok":false,"exit_code":0,"output":"","error":"protocol mismatch: the adapter speaks protocol 1 and this core speaks protocol 2: update the nod adapter through your agent channel","error_code":"version_mismatch"}' ;;
-  tmoout) echo '{"version":2,"ok":false,"exit_code":-1,"output":"partial [REDACTED]","truncated":false,"error":"timed out","error_code":"timeout"}' ;;
-  noreason) echo '{"version":2,"ok":false,"exit_code":0,"output":"","error":"reason is required","error_code":"missing_reason"}' ;;
-  denied) echo '{"version":2,"ok":false,"exit_code":0,"output":"","error":"user denied","error_code":"denied"}' ;;
-  nowin) echo '{"version":2,"ok":false,"exit_code":0,"output":"","error":"no webkit","error_code":"window_unavailable"}' ;;
-  tmo) echo '{"version":2,"ok":false,"exit_code":-1,"output":"","error":"timed out","error_code":"timeout"}' ;;
-  trunc) echo '{"version":2,"ok":true,"exit_code":0,"output":"tail","truncated":true,"error":""}' ;;
+  err) printf '%s\\n' '{"version":2,"ok":false,"exit_code":-1,"output":"","truncated":false,"error":"timed out"}' ;;
+  garbage) printf '%s\\n' 'not json' ;;
+  oldv) printf '%s\\n' '{"version":1,"ok":false,"exit_code":0,"output":"","error":"x"}' ;;
+  newv) printf '%s\\n' '{"version":3,"ok":true,"exit_code":0,"output":"","error":""}' ;;
+  vmis) printf '%s\\n' '{"version":2,"ok":false,"exit_code":0,"output":"","error":"protocol mismatch: the adapter speaks protocol 1 and this core speaks protocol 2: update the nod adapter through your agent channel","error_code":"version_mismatch"}' ;;
+  tmoout) printf '%s\\n' '{"version":2,"ok":false,"exit_code":-1,"output":"partial [REDACTED]","truncated":false,"error":"timed out","error_code":"timeout"}' ;;
+  noreason) printf '%s\\n' '{"version":2,"ok":false,"exit_code":0,"output":"","error":"reason is required","error_code":"missing_reason"}' ;;
+  denied) printf '%s\\n' '{"version":2,"ok":false,"exit_code":0,"output":"","error":"user denied","error_code":"denied"}' ;;
+  nowin) printf '%s\\n' '{"version":2,"ok":false,"exit_code":0,"output":"","error":"no webkit","error_code":"window_unavailable"}' ;;
+  tmo) printf '%s\\n' '{"version":2,"ok":false,"exit_code":-1,"output":"","error":"timed out","error_code":"timeout"}' ;;
+  trunc) printf '%s\\n' '{"version":2,"ok":true,"exit_code":0,"output":"tail","truncated":true,"error":""}' ;;
   *) printf '%s\\n' '{"version":2,"ok":true,"exit_code":0,"output":"hello [REDACTED]\\n","truncated":false,"error":""}' ;;
 esac
 `;
@@ -148,6 +154,9 @@ async function start(t, opts) {
   const c = new Client(e.env);
   t.after(() => {
     c.proc.kill("SIGKILL");
+    c.proc.stdin.destroy();
+    c.proc.stdout.destroy();
+    c.proc.stderr.destroy();
   });
   return { c, e };
 }
@@ -500,11 +509,25 @@ test("a missing, empty, multi-line or over-long reason is refused before the cor
 test("the adapter name defaults to codex and --adapter overrides it (antigravity reuses this server)", T, async (t) => {
   const e = makeEnv(t);
   const proc = spawn(process.execPath, [SERVER, "--adapter", "antigravity"], { env: e.env, stdio: ["pipe", "pipe", "pipe"] });
-  t.after(() => proc.kill("SIGKILL"));
+  t.after(() => {
+    proc.kill("SIGKILL");
+    proc.stdin.destroy();
+    proc.stdout.destroy();
+    proc.stderr.destroy();
+  });
+  proc.stdin.on("error", () => {});
   const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "sudo", arguments: { command: "echo hi", reason: R } } };
   proc.stdin.write(`${JSON.stringify(call)}\n`);
-  await waitFor(() => existsSync(join(e.dir, "request.json")) && readFileSync(join(e.dir, "request.json"), "utf8").includes("}"));
-  const req = JSON.parse(readFileSync(join(e.dir, "request.json"), "utf8"));
+  // The fake core's `cat` may have written only part of the request: wait
+  // until it parses, and fail (fast) with a clear message if it never does.
+  const req = await waitFor(() => {
+    try {
+      return JSON.parse(readFileSync(join(e.dir, "request.json"), "utf8"));
+    } catch {
+      return undefined;
+    }
+  });
+  assert.ok(req, "the fake core received a complete JSON request");
   assert.equal(req.adapter.name, "antigravity");
 });
 
