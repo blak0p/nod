@@ -479,3 +479,11 @@ test("S1/S2: error_code values surface as clear tool errors", async () => {
     );
   }
 });
+
+test("tool descriptions state the per-OS shell and secret syntax", async () => {
+  const m = await import("../nod/src/plugin.js");
+  assert.match(m.SECRETS_TOOL_DESCRIPTION, /\$env:NAME/);
+  assert.match(m.SECRETS_TOOL_DESCRIPTION, /\$NAME/);
+  assert.match(m.SECRETS_TOOL_INPUT_SCHEMA.properties.command.description, /\$env:NAME/);
+  assert.match(m.SUDO_TOOL_DESCRIPTION, /PowerShell on Windows/);
+});

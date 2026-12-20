@@ -7,6 +7,10 @@ one `nod` server:
 - `secrets` — run a shell command with the named secrets injected as
   environment variables.
 
+Commands run in sh on Linux/macOS and in PowerShell on Windows; secrets arrive as
+environment variables named exactly as requested, referenced as `$NAME` (sh) or
+`$env:NAME` (PowerShell).
+
 Codex raises no prompt of its own for these tools: every call opens nod's own
 native Run/Deny window, and the values you are asked for are entered there, so
 they never reach Codex, the model, the adapter or the transcript. The agent only

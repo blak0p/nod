@@ -601,3 +601,11 @@ test("ProtocolMismatchError for a newer core names the exact setup command (D5)"
   assert.match(new ProtocolMismatchError(3, "antigravity").message, /`nod setup --agents antigravity`/);
   assert.match(new ProtocolMismatchError(3).message, /`nod setup --agents codex`/);
 });
+
+test("tool descriptions state the per-OS shell and secret syntax", async () => {
+  const { SECRETS_TOOL, SUDO_TOOL } = await import("../src/server.js");
+  assert.match(SECRETS_TOOL.description, /\$env:NAME/);
+  assert.match(SECRETS_TOOL.description, /\$NAME/);
+  assert.match(SECRETS_TOOL.inputSchema.properties.command.description, /\$env:NAME/);
+  assert.match(SUDO_TOOL.description, /PowerShell on Windows/);
+});

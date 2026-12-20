@@ -7,6 +7,9 @@ A native Antigravity plugin that gives `agy` two MCP tools, `sudo` and
 - `sudo` — run a shell command as root.
 - `secrets` — run a shell command with the named secrets injected.
 
+Commands run in sh on Linux/macOS and in PowerShell on Windows; reference a secret
+as `$NAME` (sh) or `$env:NAME` (PowerShell).
+
 Every call opens nod's own native Run/Deny window; Antigravity raises no prompt
 of its own. The values you are asked for are entered by you in that window, so
 they never reach Antigravity, the model, the adapter or the transcript.

@@ -37,11 +37,11 @@ export const SUDO_TOOL = {
   description:
     "Run a shell command as root. The user approves it (and types the sudo password) in nod's native window; " +
     "the password never reaches you. You only see the output, with every secret value redacted. " +
-    "You must give a `reason`: one line, at most 200 characters, saying why you run this command.",
+    "You must give a `reason`: one line, at most 200 characters, saying why you run this command. Commands run in sh on Linux/macOS and in PowerShell on Windows.",
   inputSchema: {
     type: "object",
     properties: {
-      command: { type: "string", description: "The shell command to run." },
+      command: { type: "string", description: "The shell command to run as root (sh on Linux/macOS, PowerShell on Windows)." },
       reason: REASON,
       timeout_seconds: TIMEOUT,
     },
@@ -54,18 +54,19 @@ export const SECRETS_TOOL = {
   name: "secrets",
   title: "secrets",
   description:
-    "Run a shell command with the named secrets available as environment variables ($NAME). The user types the values " +
+    "Run a shell command with the named secrets injected. The user types the values " +
     "in nod's native window; the values are never shown to you. You only see the output, with every secret value redacted. " +
-    "You must give a `reason`: one line, at most 200 characters, saying why you run this command.",
+    "You must give a `reason`: one line, at most 200 characters, saying why you run this command. " +
+    "Secrets reach the command as environment variables named exactly as requested: reference them as `$NAME` (sh, Linux/macOS) or `$env:NAME` (PowerShell, Windows). Commands run in sh on Linux/macOS and in PowerShell on Windows.",
   inputSchema: {
     type: "object",
     properties: {
-      command: { type: "string", description: "The shell command to run; refer to the values as $NAME." },
+      command: { type: "string", description: "The shell command to run, in sh on Linux/macOS or PowerShell on Windows; reference secrets as $NAME (sh) or $env:NAME (PowerShell)." },
       secrets: {
         type: "array",
         items: { type: "string" },
         minItems: 1,
-        description: "Names of the environment variables to provide (NAMES only, never values).",
+        description: "Names of the environment variables to provide, exactly as the command references them (NAMES only, never values).",
       },
       reason: REASON,
       timeout_seconds: TIMEOUT,

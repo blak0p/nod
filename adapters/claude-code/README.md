@@ -125,7 +125,7 @@ invalid reason is refused before any core call and nothing runs.
 - `nod_secrets` (`mcp__nod__nod_secrets`) — runs the command with named secrets
   injected:
   - `reason` — why you run it (required)
-  - `command` — the shell command; reference secrets as `$NAME`
+  - `command` — the shell command; reference secrets as `$NAME` (sh, Linux/macOS) or `$env:NAME` (PowerShell, Windows); commands run in sh on Linux/macOS and PowerShell on Windows
   - `secrets` — array of secret **names** (at least one; values are asked in
     the core window)
   - `timeout_seconds` — optional command timeout (minimum 1 s; default and

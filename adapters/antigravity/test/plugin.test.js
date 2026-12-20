@@ -32,3 +32,8 @@ test("the published files do not depend on the monorepo", () => {
   assert.deepEqual(files.sort(), ["install.sh", "nod"]);
   assert.ok(!readFileSync(path.join(root, "nod/mcp_config.json"), "utf8").includes("codex/src"));
 });
+
+test("shared codex server describes $env: syntax for PowerShell", async () => {
+  const { SECRETS_TOOL } = await import("../../codex/src/server.js");
+  assert.match(SECRETS_TOOL.description, /\$env:NAME/);
+});

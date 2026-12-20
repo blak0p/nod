@@ -59,13 +59,13 @@ export const SUDO_TOOL_DESCRIPTION =
   "(shown to the user above the command). nod's native window shows the exact command and " +
   "asks Run/Deny; the sudo password is typed there and never enters the chat. " +
   "The command runs elevated even when it does not start with `sudo`; the agent " +
-  "only sees the output.";
+  "only sees the output. Commands run in sh on Linux/macOS and in PowerShell on Windows.";
 export const SECRETS_TOOL_DESCRIPTION =
   "Run a shell command with secret environment variables injected. Always pass `reason`: " +
   "one line saying why you run it (shown to the user above the command). Send only the " +
   "secret NAMES; nod's native window asks Run/Deny and collects the values in a " +
   "masked field, so they never enter the chat. The agent only sees the output " +
-  "with every secret redacted.";
+  "with every secret redacted. Secrets reach the command as environment variables named exactly as requested: reference them as `$NAME` (sh, Linux/macOS) or `$env:NAME` (PowerShell, Windows). Commands run in sh on Linux/macOS and in PowerShell on Windows.";
 
 export const PROTOCOL_VERSION = 2;
 export const ADAPTER_NAME = "claude-code";
@@ -385,7 +385,7 @@ export const SUDO_INPUT_SCHEMA = {
     },
     command: {
       type: "string",
-      description: "The shell command to run as root.",
+      description: "The shell command to run as root (sh on Linux/macOS, PowerShell on Windows).",
     },
     timeout_seconds: {
       type: "number",
@@ -405,14 +405,14 @@ export const SECRETS_INPUT_SCHEMA = {
     command: {
       type: "string",
       description:
-        "The shell command to run; refer to secrets as $NAME so their values never appear in the command text.",
+        "The shell command to run, in sh on Linux/macOS or PowerShell on Windows; reference secrets as $NAME (sh) or $env:NAME (PowerShell). Values never appear in the command text.",
     },
     secrets: {
       type: "array",
       items: { type: "string" },
       minItems: 1,
       description:
-        "Env-var NAMES whose values must be injected (at least one). The values are typed into the nod approval window by the core, never in this chat.",
+        "Env-var NAMES whose values must be injected, exactly as the command references them (at least one). The values are typed into the nod approval window by the core, never in this chat.",
     },
     timeout_seconds: {
       type: "number",

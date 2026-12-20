@@ -5,7 +5,8 @@ An OpenCode **2.x** server plugin that registers **two tools**:
 - **`nod_sudo`** — runs a shell command **as root**. The command is executed
   elevated even when its text does not start with `sudo`.
 - **`nod_secrets`** — runs a shell command with the named **secret environment
-  variables** injected.
+  variables** injected. Commands run in sh on Linux/macOS and in PowerShell on
+  Windows; reference a secret as `$NAME` (sh) or `$env:NAME` (PowerShell).
 
 Every call of either tool opens **nod's own native approval window**
 (Run/Deny), which is the **only** approval: the plugin asks OpenCode for no

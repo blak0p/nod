@@ -5,7 +5,7 @@ nod exposes **two** Pi tools:
 - `nod_sudo` — run a shell command **as root** (the command is elevated even when
   it does not start with `sudo`).
 - `nod_secrets` — run a shell command with **named secret environment variables**
-  injected (refer to each secret as `$NAME`).
+  injected (refer to each secret as `$NAME` in sh on Linux/macOS or `$env:NAME` in PowerShell on Windows).
 
 Every call of either tool opens **nod's own approval window**, drawn by the core
 binary, and that window is the **only** approval, in every Pi mode (the terminal

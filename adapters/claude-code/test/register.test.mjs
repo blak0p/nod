@@ -1324,3 +1324,10 @@ test("the mod imports no Node builtin and its version matches plugin.json", () =
   assert.ok(!/^\s*import\b[^\n]*["']node:/m.test(self), "register.js imports a node: builtin");
   assert.equal(mod.ADAPTER_VERSION, PLUGIN_VERSION);
 });
+
+test("tool descriptions state the per-OS shell and secret syntax", async () => {
+  const m = await import("../nod/hooks/register.js");
+  assert.match(m.SECRETS_TOOL_DESCRIPTION, /\$env:NAME/);
+  assert.match(m.SECRETS_TOOL_DESCRIPTION, /\$NAME/);
+  assert.match(m.SUDO_TOOL_DESCRIPTION, /PowerShell on Windows/);
+});

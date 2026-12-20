@@ -21,14 +21,14 @@ export const SUDO_TOOL_DESCRIPTION =
   "Run a shell command as root, after the user approves the exact command in nod's " +
   "native window. The command is executed elevated even when it does not start with " +
   "`sudo`. The agent only sees the output. You must give a `reason`: one line, at most " +
-  "200 characters, saying why you run this command.";
+  "200 characters, saying why you run this command. Commands run in sh on Linux/macOS and in PowerShell on Windows.";
 
 export const SECRETS_TOOL_DESCRIPTION =
   "Run a shell command with secret environment variables injected, after the user " +
   "approves the exact command and secret names in nod's native window. The agent " +
   "sends only the secret NAMES: the core collects the values in masked fields of " +
   "its window and they are never shown to the agent. You must give a `reason`: one line, at " +
-  "most 200 characters, saying why you run this command.";
+  "most 200 characters, saying why you run this command. Secrets reach the command as environment variables named exactly as requested: reference them as `$NAME` (sh, Linux/macOS) or `$env:NAME` (PowerShell, Windows). Commands run in sh on Linux/macOS and in PowerShell on Windows.";
 
 const REASON_PROPERTY = {
   type: "string",
@@ -43,7 +43,7 @@ export const SUDO_TOOL_INPUT_SCHEMA = {
   properties: {
     command: {
       type: "string",
-      description: "The shell command to run as root.",
+      description: "The shell command to run as root (sh on Linux/macOS, PowerShell on Windows).",
     },
     reason: REASON_PROPERTY,
     timeout_seconds: {
@@ -61,7 +61,7 @@ export const SECRETS_TOOL_INPUT_SCHEMA = {
   properties: {
     command: {
       type: "string",
-      description: "The shell command to run; refer to secrets as $NAME.",
+      description: "The shell command to run, in sh on Linux/macOS or PowerShell on Windows; reference secrets as $NAME (sh) or $env:NAME (PowerShell).",
     },
     reason: REASON_PROPERTY,
     secrets: {
@@ -69,7 +69,7 @@ export const SECRETS_TOOL_INPUT_SCHEMA = {
       items: { type: "string" },
       minItems: 1,
       description:
-        "Env-var NAMES whose values must be injected (collected by the core in a masked field of its window, never stored, never seen by the agent).",
+        "Env-var NAMES whose values must be injected, exactly as the command references them (collected by the core in a masked field of its window, never stored, never seen by the agent).",
     },
     timeout_seconds: {
       type: "number",

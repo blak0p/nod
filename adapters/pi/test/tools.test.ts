@@ -62,3 +62,13 @@ test("descriptions say what each tool is for and mention the reason, not the rem
     assert.ok(!/modal|typed into|masked field/i.test(text));
   }
 });
+
+test("tool descriptions state the per-OS shell and secret syntax", () => {
+  const tools = register();
+  const sec = tools.find((t) => t.name === "nod_secrets");
+  const sudo = tools.find((t) => t.name === "nod_sudo");
+  assert.match(sec.description, /\$env:NAME/);
+  assert.match(sec.description, /\$NAME/);
+  assert.match(sec.parameters.properties.command.description, /\$env:NAME/);
+  assert.match(sudo.description, /PowerShell on Windows/);
+});
