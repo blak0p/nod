@@ -28,6 +28,11 @@ check core/setup/setup.go 's/^var AdapterVersion = "\([^"]*\)".*/\1/p'
 check adapters/claude-code/nod/.claude-plugin/plugin.json 's/^  "version": "\([^"]*\)".*/\1/p'
 check adapters/antigravity/nod/plugin.json 's/^  "version": "\([^"]*\)".*/\1/p'
 check adapters/codex/src/server.js 's/.*serverInfo: { name: "nod", version: "\([^"]*\)" }.*/\1/p'
+check adapters/claude-code/nod/hooks/register.js 's/^export const ADAPTER_VERSION = "\([^"]*\)".*/\1/p'
+check adapters/opencode/nod/src/version.js 's/^export const ADAPTER_VERSION = "\([^"]*\)".*/\1/p'
+for pkg in codex opencode pi; do
+    check "adapters/$pkg/package.json" 's/^  "version": "\([^"]*\)".*/\1/p'
+done
 
 if [ "$bad" -ne 0 ]; then exit 1; fi
 echo "all versions are $want"

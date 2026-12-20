@@ -65,6 +65,7 @@ func TestSetupUsageDocumentsUpgrade(t *testing.T) {
 }
 
 func TestClaudeMarketplaceDetectionIsExact(t *testing.T) {
+	withVersion(t, "0.1.0") // the expected commands below pin this version
 	env, _, _, logDir := releaseEnv(t, "claude")
 	// "nod" only appears inside another marketplace's description.
 	writeFile(t, filepath.Join(logDir, "claude.out"), "  ❯ other\n    Source: nod\n")
