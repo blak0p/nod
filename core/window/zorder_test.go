@@ -27,3 +27,33 @@ func TestPresentNeverDropsTopmost(t *testing.T) {
 		t.Fatal("winui_windows.go must never use HWND_NOTOPMOST")
 	}
 }
+
+// TestWindowsSourcePinsTopmost pins how winui_windows.go uses the z-order
+// values (no real window can run in tests): every SetWindowPos inserts after
+// HWND_TOPMOST, nothing demotes it, and WS_EX_TOPMOST is written before the
+// frame is measured.
+func TestWindowsSourcePinsTopmost(t *testing.T) {
+	b, err := os.ReadFile("winui_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	for _, bad := range []string{"swpNoZOrder", "^uintptr(1)", "NOTOPMOST", "hwndNoTopmost"} {
+		if strings.Contains(src, bad) {
+			t.Fatalf("winui_windows.go must not contain %q", bad)
+		}
+	}
+	calls := strings.Count(src, "procSetWindowPos.Call(")
+	if n := strings.Count(src, "procSetWindowPos.Call(hwnd, zOrderInsertAfter,"); n != calls || calls < 2 {
+		t.Fatalf("SetWindowPos calls=%d, topmost insert-after=%d; all must use zOrderInsertAfter", calls, n)
+	}
+	style := strings.Index(src, "exStyle = topmostExStyle(exStyle)")
+	write := strings.Index(src, "procSetWindowLongPtrW.Call(hwnd, gwlExStyle, exStyle)")
+	adjust := strings.Index(src, "procAdjustWindowRectEx.Call")
+	if style < 0 || write < style || adjust < write {
+		t.Fatal("SetFixedSize must set WS_EX_TOPMOST, write it, then call AdjustWindowRectEx")
+	}
+	if !strings.Contains(src, "zOrderFlags|swpNoActivate|swpFrameChanged") {
+		t.Fatal("SetFixedSize must pass zOrderFlags (no SWP_NOZORDER)")
+	}
+}

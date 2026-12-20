@@ -198,7 +198,7 @@ func (w winWebview) bringToFront(hwnd uintptr) {
 }
 
 // keepTopmost (re)asserts HWND_TOPMOST without moving, resizing or
-// activating. Nothing in this package ever sets HWND_NOTOPMOST.
+// activating. Nothing in this package ever demotes the window.
 func keepTopmost(hwnd uintptr) {
 	procSetWindowPos.Call(hwnd, zOrderInsertAfter, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 }
