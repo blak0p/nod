@@ -152,6 +152,7 @@ Supported: Linux, macOS, Windows and WSL (a Linux whose
 | WSL | `/bin/sh -c` | process group | as Linux |
 
 On Windows `sudo` collects no password: UAC confirms the elevation.
+The Windows approval window stays topmost until it closes, so it overlaps the app that launched it even when Windows refuses to give it the foreground.
 
 Known limitation: on Windows an unelevated `taskkill` may be denied against an
 elevated command. nod reports it in the timeout/cancel error (`could not stop

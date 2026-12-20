@@ -41,11 +41,8 @@ const (
 	swRestore        = 9
 	swpNoSize        = 0x0001
 	swpNoMove        = 0x0002
-	swpNoZOrder      = 0x0004
 	swpNoActivate    = 0x0010
 	swpFrameChanged  = 0x0020
-	hwndTopmost      = ^uintptr(0) // (HWND)-1
-	hwndNoTopmost    = ^uintptr(1) // (HWND)-2
 	monitorNearest   = 2
 	gwlStyle         = ^uintptr(15) // -16
 	gwlExStyle       = ^uintptr(19) // -20
@@ -87,6 +84,10 @@ func (w winWebview) SetFixedSize(width, height int) {
 	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyle)
 	style &^= wsMaximizeBox | wsThickFrame
 	procSetWindowLongPtrW.Call(hwnd, gwlStyle, style)
+	// Topmost from creation to close: it overlaps every other window even
+	// when Windows refuses SetForegroundWindow (foreground lock).
+	exStyle = topmostExStyle(exStyle)
+	procSetWindowLongPtrW.Call(hwnd, gwlExStyle, exStyle)
 
 	frame := rect{0, 0, int32(width), int32(height)}
 	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&frame)), style, 0, exStyle)
@@ -102,7 +103,7 @@ func (w winWebview) SetFixedSize(width, height int) {
 		work = rect{0, 0, int32(width) + frameW, int32(height) + frameH} // no monitor info: keep the size
 	}
 	x, y, ow, oh := fitWindow(int32(width), int32(height), frameW, frameH, work)
-	procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(ow), uintptr(oh), swpNoZOrder|swpNoActivate|swpFrameChanged)
+	procSetWindowPos.Call(hwnd, zOrderInsertAfter, uintptr(x), uintptr(y), uintptr(ow), uintptr(oh), zOrderFlags|swpNoActivate|swpFrameChanged)
 }
 
 // debugWindow reports (on stderr, never stdout) which foreground step worked
@@ -125,6 +126,7 @@ func (w winWebview) Present() {
 	if hwnd == 0 {
 		return
 	}
+	keepTopmost(hwnd)
 	w.bringToFront(hwnd)
 	w.focusWebview(hwnd)
 	go func() {
@@ -155,11 +157,13 @@ func (w winWebview) Present() {
 // bringToFront makes hwnd the foreground window. Windows only lets the
 // foreground process (or one it started and allowed) do that, so it tries, in
 // order: plain SetForegroundWindow; the same attached to the input queue of
-// the foreground thread (lifts the lock); a topmost toggle; and finally a
+// the foreground thread (lifts the lock); SetForegroundWindow again with the
+// window already topmost (it is never demoted); and finally a
 // synthetic ALT key press, the well-known way to release the foreground lock
 // (it reaches the foreground app as a lone Alt tap, which at most highlights
 // its menu bar; it is used only when everything else failed). If the window
-// still cannot take the front, it flashes its taskbar button.
+// still cannot take the front it stays visible because it is topmost, and it
+// flashes its taskbar button.
 func (w winWebview) bringToFront(hwnd uintptr) {
 	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
 		procShowWindow.Call(hwnd, swRestore)
@@ -174,13 +178,10 @@ func (w winWebview) bringToFront(hwnd uintptr) {
 		debugWindow("foreground via AttachThreadInput")
 		return
 	}
-	// Topmost toggle puts the window above the others without keeping it there.
-	flags := uintptr(swpNoMove | swpNoSize)
-	procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, flags)
-	procSetWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, flags)
+	keepTopmost(hwnd)
 	procSetForegroundWin.Call(hwnd)
 	if foreground(hwnd) {
-		debugWindow("foreground via topmost toggle")
+		debugWindow("foreground while topmost")
 		return
 	}
 	// Lone ALT tap (down + up) to release the foreground lock.
@@ -194,6 +195,12 @@ func (w winWebview) bringToFront(hwnd uintptr) {
 	fi := flashInfo{Hwnd: hwnd, Flags: flashwAll | flashwTimerNoFg}
 	fi.Size = uint32(unsafe.Sizeof(fi))
 	procFlashWindowEx.Call(uintptr(unsafe.Pointer(&fi)))
+}
+
+// keepTopmost (re)asserts HWND_TOPMOST without moving, resizing or
+// activating. Nothing in this package ever sets HWND_NOTOPMOST.
+func keepTopmost(hwnd uintptr) {
+	procSetWindowPos.Call(hwnd, zOrderInsertAfter, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 }
 
 func currentForeground() uintptr {
