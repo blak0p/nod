@@ -23,7 +23,7 @@ import (
 
 // nodVersion is the release of this binary, independent of the protocol.
 // It is a var so release builds can set it with -ldflags "-X main.nodVersion=X.Y.Z".
-var nodVersion = "0.1.0"
+var nodVersion = "0.2.0"
 
 // maxRequestBytes bounds the request read from stdin.
 const maxRequestBytes = 1 << 20

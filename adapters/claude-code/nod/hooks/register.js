@@ -76,7 +76,7 @@ export const MAX_REASON_CHARS = 200;
  * host may not provide Node builtins, and a static import of one would stop
  * the whole plugin from loading. A test keeps it equal to plugin.json.
  */
-export const ADAPTER_VERSION = "0.1.0";
+export const ADAPTER_VERSION = "0.2.0";
 
 /** Absolute POSIX (/x) or Windows (C:\x, C:/x, \\server\share) path. */
 function isAbsolute(p) {

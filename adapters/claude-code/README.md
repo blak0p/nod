@@ -50,7 +50,7 @@ source is the relative path `./adapters/claude-code/nod`. Adding it at a tag
 pins the plugin to that release:
 
 ```sh
-claude plugin marketplace add blak0p/nod#core-v0.1.0
+claude plugin marketplace add blak0p/nod#core-v0.2.0
 claude plugin install nod@nod
 ```
 

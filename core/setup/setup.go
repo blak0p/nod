@@ -45,7 +45,7 @@ const Usage = "usage: nod setup [--agents a,b | --all-detected] [--dry-run]\n" +
 // released together under one version, so main sets it to the core's own
 // version; every npm install is pinned to it, never "latest" (a hijacked or
 // compromised publish must not reach users on their next start).
-var AdapterVersion = "0.1.0"
+var AdapterVersion = "0.2.0"
 
 // pkg returns name pinned to AdapterVersion ("nod-codex@0.1.0").
 func pkg(name string) string { return name + "@" + AdapterVersion }
