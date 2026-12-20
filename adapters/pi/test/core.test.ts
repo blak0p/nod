@@ -57,7 +57,7 @@ test("findCore: detects the real core (nod version, no window) and verifies prot
 });
 
 test("findCore: an older core says to update the core with nod update", async () => {
-  const old = fake("old-nod", `echo '{"nod":"0.1.0","protocol":1}'`);
+  const old = fake("old-nod", `printf '%s\\n' '{"nod":"0.1.0","protocol":1}'`);
   await assert.rejects(() => findCore({ NOD_BIN: old }), (err: unknown) => {
     assert.ok(err instanceof Error);
     assert.match(err.message, /requires protocol 2/);
@@ -68,7 +68,7 @@ test("findCore: an older core says to update the core with nod update", async ()
 });
 
 test("findCore: a newer core says to update the adapter through nod setup --agents pi", async () => {
-  const newer = fake("newer-nod", `echo '{"nod":"9.9.9","protocol":3}'`);
+  const newer = fake("newer-nod", `printf '%s\\n' '{"nod":"9.9.9","protocol":3}'`);
   await assert.rejects(() => findCore({ NOD_BIN: newer }), (err: unknown) => {
     assert.ok(err instanceof Error);
     assert.match(err.message, /reports protocol 3/);
@@ -93,7 +93,7 @@ test("real core: a v1 request gets version_mismatch before any window", async ()
 });
 
 test("runExec: parses a fake core response and sends the request on stdin", async () => {
-  const echo = fake("echo-nod", `cat >/dev/null\necho '{"version":2,"ok":true,"exit_code":0,"output":"hi\\n"}'`);
+  const echo = fake("echo-nod", `cat >/dev/null\nprintf '%s\\n' '{"version":2,"ok":true,"exit_code":0,"output":"hi\\n"}'`);
   const resp = await runExec(echo, buildRequest({ command: "x", reason: "r", cwd: "/tmp", sudo: true }));
   assert.equal(resp.ok, true);
   assert.equal(resp.output, "hi\n");
@@ -102,7 +102,7 @@ test("runExec: parses a fake core response and sends the request on stdin", asyn
 test("runExec: a fake core that delays its response after reading stdin still parses", async () => {
   // Guards the stdout race: the response must be read only after stdout
   // has ended, not as soon as the child exits.
-  const delayed = fake("delayed-nod", `cat >/dev/null\nsleep 0.2\necho '{"version":2,"ok":true,"exit_code":0,"output":"hi\\n"}'`);
+  const delayed = fake("delayed-nod", `cat >/dev/null\nsleep 0.2\nprintf '%s\\n' '{"version":2,"ok":true,"exit_code":0,"output":"hi\\n"}'`);
   const resp = await runExec(delayed, buildRequest({ command: "x", reason: "r", cwd: "/tmp", sudo: true }));
   assert.equal(resp.ok, true);
   assert.equal(resp.output, "hi\n");
@@ -111,7 +111,7 @@ test("runExec: a fake core that delays its response after reading stdin still pa
 test("runExec: a core that never reads stdin still resolves from its response despite a huge payload", async () => {
   // The child exits before the 5 MB stdin is written: the write hits
   // EPIPE, which must be swallowed so the response on stdout still wins.
-  const denied = fake("denied-nod", `echo '{"version":2,"ok":false,"exit_code":-1,"output":"","error":"denied","error_code":"denied"}'`);
+  const denied = fake("denied-nod", `printf '%s\\n' '{"version":2,"ok":false,"exit_code":-1,"output":"","error":"denied","error_code":"denied"}'`);
   const resp = await runExec(denied, buildRequest({ command: "x".repeat(5_000_000), reason: "r", cwd: "/tmp" }));
   assert.equal(resp.ok, false);
   assert.equal(resp.error_code, "denied");
@@ -140,7 +140,7 @@ test("runExec: a non-JSON core output is a no-response error that does not echo 
 });
 
 test("runExec: JSON that is not a response is refused", async () => {
-  const odd = fake("odd-nod", `cat >/dev/null\necho '{"hello":1}'`);
+  const odd = fake("odd-nod", `cat >/dev/null\nprintf '%s\\n' '{"hello":1}'`);
   await assert.rejects(() => runExec(odd, { version: 2 }), /no valid response/);
 });
 
